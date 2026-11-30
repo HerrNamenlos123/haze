@@ -359,6 +359,11 @@ static hzstd_str_t namer_display(hzstd_frame_namer_t *namer, hzstd_str_t raw)
 
 static hzstd_str_t frame_display_name(hzstd_allocator_t alloc, hzstd_str_t raw)
 {
+  // A frame without a name is { NULL, 0 }. There is nothing to demangle, and
+  // copying from NULL is undefined in C even for zero bytes.
+  if (raw.length == 0) {
+    return raw;
+  }
   char *tmp = (char *)hzstd_allocate_unscanned(alloc, raw.length + 1, NULL);
   if (!tmp) {
     return raw;
