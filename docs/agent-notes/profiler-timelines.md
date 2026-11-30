@@ -2,7 +2,7 @@
 
 Per Haze thread: task runs, loop turns, collections and off-CPU stretches in the trace; the contract is docs/profiler-timelines.md.
 
-Verified 2026-11-23 on branch async-runtime, in the commit that adds the scheduler record.
+Verified 2026-11-23 on branch async-runtime, in the commit that adds the scheduler record; the oracle's dependencies 2026-11-30 against fa6082b5.
 
 - Record: hzstd_sched.c "The profiler's record of the scheduler" (per-scheduler malloc chunks, only
   while a session runs; one relaxed load otherwise). Export: `hzstd_sched_trace_end` into
@@ -22,12 +22,14 @@ Verified 2026-11-23 on branch async-runtime, in the commit that adds the schedul
 - A sleep costs two waiting loop turns: libuv runs the timer at the end of one turn, the close
   callback that readies the task in the next.
 - Windows: `samplingRate: 0` means 100 Hz; Windows samples carry the thread's CPU time (Linux: -1).
-- The oracle test (scripts/profiler-trace.test.ts) imports `@paulirish/trace_engine`, not a
-  dependency of the repository yet; bun ignores NODE_PATH, so run a copy of the test next to an
-  install of the package with REPO_ROOT pointed at the checkout. On lenovo-yoga the main
-  checkout's node_modules holds 0.0.68 since 2026-11-24 (no package.json entry names it), so the
-  gate's oracle step passes there and in worktrees linking that node_modules, and fails to import
-  anywhere else (checked 2026-11-26).
+- The oracle test (scripts/profiler-trace.test.ts, a step of scripts/run-tests.sh) imports
+  `@paulirish/trace_engine`, a devDependency at 0.0.68 exact (since 95ef8741, branch
+  async-runtime; not on main). That package asks for `third-party-web` at `*` and bun.lock is
+  gitignored, so package.json's `overrides` pins it to 0.30.0, the version the oracle passed with
+  (checked 2026-11-30: an override makes bun 1.4.0 install the named version). A node_modules
+  installed before the entry lacks the package (WSL ~/haze, 2026-11-28): run `bun install
+  --ignore-scripts`. Without the flag, bun also runs this repo's `install` script
+  (scripts/install.ts; measured 2026-11-30: bun runs a root package's `install` script).
 - Sampling more threads on Linux (measured 2026-11-26, kernel 6.19.14, a C probe): per-task perf
   events of two threads cannot share a ring (`PERF_EVENT_IOC_SET_OUTPUT` with cpu -1: EINVAL), and
   an inherited event cannot be mmapped (EINVAL). Every sampled thread needs its own event and ring,

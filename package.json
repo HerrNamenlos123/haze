@@ -43,6 +43,9 @@
     "ultracite": "7.6.2"
   },
   "name": "haze",
+  "overrides": {
+    "third-party-web": "0.30.0"
+  },
   "peerDependencies": {
     "typescript": "^5.0.0"
   },

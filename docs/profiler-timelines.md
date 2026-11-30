@@ -107,9 +107,8 @@ Allocations and samples stay as they are, per thread.
 - The trace through DevTools' trace engine (scripts/profiler-trace.test.ts): thread name and type,
   every run under its label, no bar dropped from the tree, the work's samples under its run's bar, the
   extension group with its properties, the blocking run's off-CPU time. It needs
-  `@paulirish/trace_engine` (0.0.68, exact), which the repository does not depend on yet (adding it
-  waits for the user): run from an install outside the repository until then, so it is not in
-  scripts/run-tests.sh.
+  `@paulirish/trace_engine` (0.0.68, exact), a devDependency, with its `third-party-web` pinned to
+  0.30.0 by an override; scripts/run-tests.sh runs it.
 
 ## Not in this
 
