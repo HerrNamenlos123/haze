@@ -8639,6 +8639,81 @@ export class SemanticElaborator {
     return { types: types, conflict: null };
   }
 
+  // The call's arguments with every deferred closure elaborated whose
+  // parameters left for inference get concrete types from the callee's
+  // declared parameter type once `deduced` is substituted into it; null when
+  // there is no such closure. A closure that still misses a type stays
+  // deferred.
+  private elaborateClosuresAgainstDeducedParameters(
+    collectedFunc: Collect.FunctionSymbol,
+    args: CallArguments,
+    deduced: ReadonlyMap<Collect.SymbolId, Semantic.TypeUseId>,
+    sourceloc: SourceLoc
+  ): CallArguments | null {
+    const bound = new Map<Collect.SymbolId, Semantic.ExprId>();
+    for (const [g, type] of deduced) {
+      bound.set(g, this.sr.b.datatypeUseAsValue(type, sourceloc)[1]);
+    }
+    let elaboratedAny = false;
+    const result = args.map((arg) => {
+      if (arg.exprId !== null || arg.collectExprId === undefined) {
+        return arg;
+      }
+      const inferredParams = closureParametersLeftForInference(
+        this.sr,
+        arg.collectExprId
+      );
+      const declared = collectedFunc.parameters[arg.index];
+      if (
+        inferredParams.length === 0 ||
+        declared === undefined ||
+        declared.kind !== "normal" ||
+        declared.type === null
+      ) {
+        return arg;
+      }
+      const expected = this.elaborateDeclaredParameterType(
+        collectedFunc,
+        declared.type,
+        bound
+      );
+      const expectedDef = this.sr.typeDefNodes.get(
+        this.sr.typeUseNodes.get(this.resolveAlias(expected)).type
+      );
+      if (expectedDef.variant !== Semantic.ENode.CallableDatatype) {
+        return arg;
+      }
+      const expectedFunc = this.sr.typeDefNodes.get(expectedDef.functionType);
+      assert(expectedFunc.variant === Semantic.ENode.FunctionDatatype);
+      if (
+        !inferredParams.every((i) => {
+          const p = expectedFunc.parameters[i];
+          return p !== undefined && this.isConcreteType(p.type);
+        })
+      ) {
+        return arg;
+      }
+      elaboratedAny = true;
+      return {
+        ...arg,
+        exprId: this.sr.e.expr(arg.collectExprId, {
+          gonnaInstantiateStructWithType: expected,
+          immediateCallable: declared.immediate,
+        })[1],
+      };
+    });
+    return elaboratedAny ? result : null;
+  }
+
+  // Whether a type holds no generic placeholder anywhere.
+  private isConcreteType(typeUseId: Semantic.TypeUseId): boolean {
+    const def = this.sr.typeDefNodes.get(
+      this.sr.typeUseNodes.get(this.resolveAlias(typeUseId)).type
+    );
+    assert("concrete" in def, `${Semantic.ENode[def.variant]} has no concreteness`);
+    return def.concrete;
+  }
+
   inferGenericArgumentsFromCallSite(
     functionSignatureId: Semantic.SymbolId,
     collectedFunctionSymbolId: Collect.SymbolId,
@@ -8663,15 +8738,39 @@ export class SemanticElaborator {
     // and it ignores whether the arguments have their parameters' shapes: a
     // misfit simply deduces nothing there, and the argument's conversion
     // reports it.
-    const { deductions } = this.collectCallSiteDeductions(
-      functionSignature,
-      inference.gonnaCallFunctionWithParameterValues,
-      new Map(),
-      null,
-      sourceloc
+    const deduce = (args: CallArguments) =>
+      this.resolveGenericDeductions(
+        this.collectCallSiteDeductions(
+          functionSignature,
+          args,
+          new Map(),
+          null,
+          sourceloc
+        ).deductions
+      );
+    let { types: inferredTypes, conflict } = deduce(
+      inference.gonnaCallFunctionWithParameterValues
     );
-    const { types: inferredTypes, conflict } =
-      this.resolveGenericDeductions(deductions);
+
+    // A generic only a closure's result reveals (`map`'s U) while the
+    // closure's parameters come from the other arguments (`map`'s T): the
+    // closure is elaborated against the parameter types deduced so far, and
+    // its type deduces the rest. This elaboration only feeds deduction; the
+    // call elaborates the closure again against the substituted signature.
+    if (
+      conflict === null &&
+      collectedFunc.generics.some((g) => !inferredTypes.has(g))
+    ) {
+      const withClosures = this.elaborateClosuresAgainstDeducedParameters(
+        collectedFunc,
+        inference.gonnaCallFunctionWithParameterValues,
+        inferredTypes,
+        sourceloc
+      );
+      if (withClosures !== null) {
+        ({ types: inferredTypes, conflict } = deduce(withClosures));
+      }
+    }
     if (conflict !== null) {
       const genericSym = this.sr.cc.symbolNodes.get(conflict);
       assert(genericSym.variant === Collect.ENode.GenericTypeParameterSymbol);
@@ -12807,6 +12906,48 @@ export class SemanticElaborator {
     assert(false);
   }
 
+  // A parameter type as the function declares it, in the function's own
+  // scope: its generic parameters in `bound` stand for their types (as
+  // type values), every other one stays a generic placeholder (the
+  // signature passes none).
+  private elaborateDeclaredParameterType(
+    functionSymbol: Collect.FunctionSymbol,
+    paramType: Collect.ExprId,
+    bound: ReadonlyMap<Collect.SymbolId, Semantic.ExprId>
+  ): Semantic.TypeUseId {
+    const isolatedContext = Semantic.isolateElaborationContext(
+      this.currentContext,
+      {
+        currentScope: functionSymbol.functionScope || functionSymbol.parentScope,
+        genericsScope:
+          functionSymbol.functionScope || functionSymbol.parentScope,
+        constraints: ConstraintSet.empty(),
+        instanceDeps: {
+          instanceDependsOn: new Map(),
+          structMembersDependOn: new Map(),
+          symbolDependsOn: new Map(),
+        },
+      }
+    );
+    // Remove this function's own generic substitutions so they don't leak from
+    // an outer instantiation (e.g. format_to_proxy<T=X> nested via f-strings).
+    for (const gId of functionSymbol.generics) {
+      isolatedContext.substitute.delete(gId);
+      const type = bound.get(gId);
+      if (type !== undefined) {
+        isolatedContext.substitute.set(gId, type);
+      }
+    }
+    return this.withContext(
+      {
+        context: isolatedContext,
+        inAttemptExpr: null,
+        inFunction: null,
+      },
+      () => this.elaborateDatatype(paramType, { noSubstituteGenerics: true })
+    );
+  }
+
   elaborateFunctionSignature(
     functionSymbolId: Collect.SymbolId
   ): Semantic.SymbolId {
@@ -12880,40 +13021,14 @@ export class SemanticElaborator {
           immediate: p.immediate,
         };
       } else {
-        const isolatedContext = Semantic.isolateElaborationContext(
-          this.currentContext,
-          {
-            currentScope:
-              functionSymbol.functionScope || functionSymbol.parentScope,
-            genericsScope:
-              functionSymbol.functionScope || functionSymbol.parentScope,
-            constraints: ConstraintSet.empty(),
-            instanceDeps: {
-              instanceDependsOn: new Map(),
-              structMembersDependOn: new Map(),
-              symbolDependsOn: new Map(),
-            },
-          }
-        );
-        // Remove this function's own generic substitutions so they don't leak from
-        // an outer instantiation (e.g. format_to_proxy<T=X> nested via f-strings).
-        for (const gId of functionSymbol.generics) {
-          isolatedContext.substitute.delete(gId);
-        }
-        const paramType = p.type;
-        const type = this.withContext(
-          {
-            context: isolatedContext,
-            inAttemptExpr: null,
-            inFunction: null,
-          },
-          () =>
-            this.elaborateDatatype(paramType, { noSubstituteGenerics: true })
-        );
         return {
           kind: "normal",
           name: p.name,
-          type: type,
+          type: this.elaborateDeclaredParameterType(
+            functionSymbol,
+            p.type,
+            new Map()
+          ),
           immediate: p.immediate,
         };
       }
@@ -23256,7 +23371,10 @@ export class SemanticElaborator {
     // type, inject the missing types from the expected callable type so that
     // struct-literal inference and parameter-type inference work inside the body.
     // Explicit annotations are never overwritten -- we only ever assign into a
-    // parameter slot that is still null.
+    // parameter slot that is still null. Only a concrete type is injected:
+    // generic deduction elaborates a closure against a callee parameter type
+    // whose undeduced generics are still placeholders (its result type, as
+    // in `map`'s U), and such a return type comes from the body instead.
     if (
       inference?.gonnaInstantiateStructWithType &&
       (functionSignature.returnType === null || hasInferredParams)
@@ -23270,7 +23388,10 @@ export class SemanticElaborator {
           expectedTypeDef.functionType
         );
         if (funcTypeDef.variant === Semantic.ENode.FunctionDatatype) {
-          if (functionSignature.returnType === null) {
+          if (
+            functionSignature.returnType === null &&
+            this.isConcreteType(funcTypeDef.returnType)
+          ) {
             functionSignature.returnType = funcTypeDef.returnType;
           }
           functionSignature.parameters.forEach((p, i) => {
@@ -23278,7 +23399,7 @@ export class SemanticElaborator {
               return;
             }
             const expectedParam = funcTypeDef.parameters[i];
-            if (expectedParam) {
+            if (expectedParam && this.isConcreteType(expectedParam.type)) {
               p.type = expectedParam.type;
             }
           });
@@ -24722,6 +24843,32 @@ export function IsExprDecisiveForOverloadResolution(
 // generics it needs. E.g. `watch(() => n, (v, old) => ...)`: the getter is promoted,
 // T is deduced from it, and the callback is elaborated afterwards against the
 // substituted signature exactly like any other deferred closure.
+// The positions of a lambda literal's parameters written without a type;
+// empty for any other expression.
+function closureParametersLeftForInference(
+  sr: Semantic.Context,
+  exprId: Collect.ExprId
+): number[] {
+  const expr = sr.cc.exprNodes.get(exprId);
+  if (expr.variant === Collect.ENode.ParenthesisExpr) {
+    return closureParametersLeftForInference(sr, expr.expr);
+  }
+  if (expr.variant !== Collect.ENode.CallableExpr) {
+    return [];
+  }
+  const funcSym = sr.cc.symbolNodes.get(expr.functionSymbol);
+  if (funcSym.variant !== Collect.ENode.FunctionSymbol) {
+    return [];
+  }
+  const positions: number[] = [];
+  funcSym.parameters.forEach((p, i) => {
+    if (p.kind === "normal" && p.type === null) {
+      positions.push(i);
+    }
+  });
+  return positions;
+}
+
 function isDeferredClosureArgument(
   sr: Semantic.Context,
   exprId: Collect.ExprId

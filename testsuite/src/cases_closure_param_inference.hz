@@ -259,5 +259,59 @@ mixed 5 5
 """
         );
 
+        // A generic only the closure's result reveals (map's U), while its
+        // parameters come from the other arguments (T from the array). The
+        // closure is elaborated against the parameter types deduced so far,
+        // and its result type deduces the rest.
+        s.run(
+            "a generic the closure returns is deduced once its parameters are known",
+            """
+fn same<T>(xs: []T): []T {
+    return xs.map((v) => v);
+}
+
+fn main(): int {
+    let nums: []int = [];
+    nums.push(1);
+    nums.push(2);
+    // Arithmetic on the elements: they must be ints, not just printable.
+    let plus = nums.map((v) => v + 1);
+    fmt.println(f"{plus[0] * 10 + plus[1]}");
+    let named = nums.map((v) => f"n{v}");
+    fmt.println(f"{named[0]}{named[1]}");
+
+    let top: [](str, int) = [];
+    top.push(("a", 3));
+    top.push(("b", 4));
+    let values = top.map((kv) => kv[1]);
+    fmt.println(f"{values[0] * 10 + values[1]}");
+
+    // The parameter is immediate: the narrowing holds in the closure body.
+    let off: int | none = 10;
+    if off is not none {
+        let shifted = nums.map((v) => v + off);
+        fmt.println(f"{shifted[0] * 100 + shifted[1]}");
+    }
+
+    // One closure, instantiated with two different element types.
+    let ints = same(nums);
+    fmt.println(f"{ints[0] * 10 + ints[1]}");
+    let words: []str = [];
+    words.push("x");
+    let strs = same(words);
+    fmt.println(f"{strs[0]}{strs.length}");
+    return 0;
+}
+""",
+            """
+23
+n1n2
+34
+1112
+12
+x1
+"""
+        );
+
     }
 }
