@@ -2892,7 +2892,10 @@ function collectScope(
                   currentParentScope: blockScopeId,
                 })
               : null,
-            mutability: EVariableMutability.Const,
+            // A plain binding: the names carry the written `let` or `const`.
+            // A `const` one would refuse to hold a value that cannot be
+            // frozen (an array) before the check could say it is no tuple.
+            mutability: EVariableMutability.Let,
             globalValueInitializer: null,
             variableContext: EVariableContext.FunctionLocal,
             sourceloc: astStatement.sourceloc,

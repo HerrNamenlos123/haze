@@ -124,7 +124,7 @@ implementer and waiting for the user's confirmation, **[open]** undecided.
   instantiates it a second time under the same C name.
 - `for x in t` is a counting `for` built in `forEachOverTuple`; `for comptime x in t`
   (`comptimeForEachOverTuple`) unrolls beside the pack and list unrolling.
-- `let (a, b) = t;` is desugared in `SymbolCollection.ts`: a hidden const binding, a
+- `let (a, b) = t;` is desugared in `SymbolCollection.ts`: a hidden plain binding, a
   `TupleDestructuringStatement` check (count and tuple-ness), then one variable per name from a
   constant subscript.
 - Both parsers changed together: `src/Parser/grammar/HazeParser.g4` with `src/Parser/Parser.ts`,
