@@ -35,9 +35,23 @@ implementer and waiting for the user's confirmation, **[open]** undecided.
 - **[proposal]** An element type is anything a member of a plain struct may be, with the same
   checks (no `void`; `ref` and handle types are allowed, as in a props struct).
 - **[proposal]** `==` and `!=` compare element by element, as for structs.
-- **[proposal]** A tuple literal takes the expected type from its context, element by element:
-  `let t: (i64, real) = (1, 2);` makes the literals `i64` and `real`. Without context each
-  element infers on its own, as in `let x = 1;`.
+- **[user]** A tuple being constructed converts element by element when its type comes from
+  where it goes (an annotated variable, a parameter, a return type, an element of a typed
+  array): each element takes the ordinary implicit conversion to its element type.
+  `fn f(): (int, int) { return (a, b); }` with `a: i32` and `b: u32` is valid, and so is
+  `g((a, b))` for `fn g(t: (int, int))`. Without context each element infers on its own, as in
+  `let x = 1;`.
+- **[user]** A tuple that already exists (a variable, a field, a call's result, any value that
+  is not being constructed right there) never converts to another tuple type: a `(int, int)`
+  passed as `(i32, u32)`, or a `(i32, u32)` passed as `(int, int)`, is a compile error. The way
+  to pass it is to construct a new tuple from its elements, `g((t[0], t[1]))`, which converts
+  each element by the rule above.
+- **[proposal]** "Being constructed" is a tuple literal, also inside parentheses; nested tuple
+  literals convert the same way, level by level. Only the mutability of a whole tuple value
+  may change (a copy into a `const` binding), as for a value struct.
+- **[proposal]** A tuple literal takes part in overload resolution like the call arguments it
+  is made of: it is decisive when all its elements are, and an overload whose parameter is a
+  tuple type matches it when every element converts to that parameter's element type.
 - **[user]** Generic code works with tuples like with any value type (`Box<(int, str)>`,
   deducing `A` and `B` from a `(A, B)` parameter).
 
@@ -91,6 +105,30 @@ implementer and waiting for the user's confirmation, **[open]** undecided.
 - **[proposal]** `let (a) = t;` is a syntax error: the names take the tuple's own shape, so one
   name needs its comma (`let (a,) = t;`). By the syntax rule `(a)` would only be parentheses,
   which silently binds the whole tuple. `let () = t;` is a syntax error too.
+- **[user]** `_` in place of a name binds nothing: `let (a, _) = t;`, `let (_, _) = t;`. It still
+  counts as one of the names. See `docs/placeholder.md`.
+
+## Spreading
+
+- **[user]** `f(...t)` passes the elements of the tuple `t` as separate arguments, in order:
+  `f(a, ...t, b)` with `t: (int, str)` is `f(a, t[0], t[1], b)`. It works wherever a call takes
+  arguments (functions, methods, constructors, callables, generic functions) and is resolved at
+  compile time: overloads, generic deduction and defaults see one argument per element, each a
+  value of its element type (an existing tuple's elements, so they convert as values, not as
+  literals).
+- **[user]** The elements of a spread tuple can fill a parameter pack, also mixed with other
+  arguments and with other spreads (`f(...t, ...pack)`).
+- **[proposal]** `...()` passes nothing. The tuple is evaluated exactly once: a variable, field
+  or constant subscript path is read per element; anything else (a call, a literal) is
+  evaluated into a temporary.
+- **[user]** Arguments are evaluated in their written order. Known issue (user, 2026-12-04:
+  accepted until the general fix): that temporary is evaluated before the whole call, so
+  `f(g(), ...make())` runs `make()` before `g()`. Every call argument is still emitted inline
+  into C, whose argument order is unspecified (`testsuite/src/cases_evaluation_order.hz`). The
+  fix evaluates every argument into a temporary in source order, and the spread's temporary
+  takes its place among them.
+- **[proposal]** Spreading anything that is neither a tuple nor a parameter pack is a compile
+  error, as before.
 
 ## Loops
 
@@ -131,19 +169,26 @@ implementer and waiting for the user's confirmation, **[open]** undecided.
   and `compiler/haze-parser/src/parser.hz` (including two lookahead fixes: a lambda's tuple
   return type, and a tuple type followed by an arrow). `scripts/parser-equivalence.ts` and
   `src/Parser/Parser.test.ts` guard them.
-- Error codes H7227 to H7236.
+- Construction converts in `Conversion.ts` (`buildConversionPlan`, plan
+  `tuple-literal-elements`): a `StructLiteralExpr` of a tuple type is rebuilt as the target type,
+  each element through the ordinary implicit plan; any other tuple expression is refused
+  (H7239). `IsExprDecisiveForOverloadResolution` makes a tuple literal decisive exactly when its
+  elements are, so a lambda element waits for the parameter type.
+- Spreading extends the pack spread (`expandSpreadArguments`, docs/agent-notes/parameter-pack-spread.md):
+  `...t` becomes `t[i]` subscripts; a tuple that is not a stable path is bound by
+  `bindTemporary` (shared with `bindDispatchReceiver`), found during the call through
+  `syntheticScopeToVariableMap` under its hidden name, and `callExpr` wraps the call in a block
+  after that binding.
+- Error codes H7227 to H7236 and H7239 (H7237 and H7238 are the placeholder's).
 
 ## Open questions
 
 - Q1: `()` is the empty tuple (unit), not an empty union?
 - Q2: `T.elements` as the name of the element-type array?
-- Q3: Nested destructuring (`let ((a, b), c) = t;`) and placeholders (`let (a, _) = t;`): now,
-  later, never?
-- Q4: Spreading a tuple into arguments (`f(...t)`, as with packs): wanted?
-- Q5: In scope now or later: printing (`fmt.println(t)` as `(1, "a")`), JSON, hashing and map
-  keys, tuples in reactive state?
-- Q6: Implicit conversion of a tuple value to another tuple type element by element (a
-  `(int, int)` variable passed as `(i64, real)`)? Literals convert in any case (see above).
+- Q3: Nested destructuring (`let ((a, b), c) = t;`): now, later, never? (Placeholders were
+  answered on 2026-12-04: `docs/placeholder.md`.)
+- Q5: In scope now or later: JSON, hashing and map keys, tuples in reactive state? (Printing
+  exists since ea05a099: `fmt` prints `(1,"a")`.)
 - **[user]** `const` means deeply immutable. Known bug, not fixed yet (user, 2026-12-04: not
   now): `const t = (1, 2); t[0] = 3;` compiles, exactly as `const p = P { x: 1 }; p.x = 3;` does
   for a value struct. The fix goes into the shared assignment check, for structs and tuples

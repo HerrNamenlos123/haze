@@ -254,7 +254,7 @@ export enum HazeErrorCode {
   StackrefOnGlobal = 7188, // 'let stackref' is not allowed at global scope
   WriteToByValueCapture = 7189, // Cannot write to a variable captured by value; the closure only holds a copy
   WriteAfterByValueCapture = 7190, // Variable captured by value by a closure above is assigned afterwards; the closure would hold a stale copy
-  SpreadOperandNotParameterPack = 7191, // Only a parameter pack can be spread with '...'
+  SpreadOperandNotPackOrTuple = 7191, // Only a parameter pack or a tuple can be spread with '...'
   SpreadNotAllowedHere = 7192, // '...' spread is only allowed inside a call argument list
   ParameterPackPassedWithoutSpread = 7193, // A parameter pack cannot be passed as a single argument; spread it with '...'
   ImmediateOnlyOnParameters = 7194, // 'immediate' is only allowed on a parameter's type
@@ -297,6 +297,9 @@ export enum HazeErrorCode {
   TupleDestructuringNotATuple = 7234, // Only a tuple can be destructured
   TupleDestructuringCountMismatch = 7235, // Destructuring binds '' names, but the tuple has '' elements
   TupleDynamicIndexWrite = 7236, // An element of a tuple can only be written through an index known at compile time
+  PlaceholderCannotBeRead = 7237, // '_' is a placeholder that binds nothing; it cannot be read or assigned
+  PlaceholderNamesNoDeclaration = 7238, // Only a variable can be declared as '_'; nothing else can be named '_'
+  TupleValueDoesNotConvert = 7239, // An existing tuple never converts to another tuple type; construct a new one from its elements
   ThisDistroPackageManagerNotSupportedYetPlease = 8001, // This Distro/Package Manager is not supported yet, please report
   DeadCodeDetectedAndStripped = 9001, // Dead code detected and stripped
   EmbeddedFileSizeMBExceeds50MB = 9002, // Embedded file size ( MB) exceeds 50 MB:

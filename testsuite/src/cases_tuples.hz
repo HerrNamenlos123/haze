@@ -13,6 +13,9 @@
 //   * `t.length`, `T.length`, `T.elements` (the element types) and
 //     `T.category`; `let (a, b) = t;`; `for x in t` (the union) and
 //     `for comptime x in t` (each exact type).
+//   * A tuple being constructed converts element by element to the type it
+//     goes to; a tuple that already exists never converts to another tuple
+//     type. `f(...t)` passes the elements as arguments, packs included.
 //   * Everything checkable at compile time fails the compile: an index known
 //     at compile time that names no element, a destructuring that does not
 //     fit, a write through a run-time index, the empty tuple's missing
@@ -405,5 +408,159 @@ fn main(): int {
             "tuples: void is no element type",
             "fn f(x: (void, int)) {} fn main(): int { return 0; }",
             [testsuite.mustHave(errorcodes.Code.TupleElementIsVoid)]);
+
+        s.run(
+            "tuples: construction converts element by element, spreading",
+            """
+fn second(t: (i32, u32)): u32 { return t[1]; }
+fn total(t: (int, int)): int { return t[0] + t[1]; }
+fn widened(): (int, int) {
+    let a: i32 = 3;
+    let b: u32 = 4;
+    return (a, b);
+}
+fn deep(t: ((i64, i64), int)): i64 { return t[0][0] + t[0][1]; }
+fn pick(t: (i32, u32)): str { return "tuple"; }
+fn pick(s: str): str { return "str"; }
+fn apply(p: ((x: int) => int, int)): int { return p[0](p[1]); }
+
+fn describe(a: int, b: str, c: bool): str { return f"{a}/{b}/{c}"; }
+fn count(values: ...): int { return values.length; }
+fn joinAll(values: ...): str {
+    let text = "";
+    for comptime v in values { text = text + f"{v};"; }
+    return text;
+}
+fn firstOf<A, B>(a: A, b: B): A { return a; }
+fn withDefault(a: int, b: int = 100): int { return a + b; }
+fn nothing(): void {}
+fn takesNothing(): int { return 5; }
+
+ref struct Log { text: str = ""; }
+fn made(log: Log): (int, str) {
+    log.text = log.text + "m";
+    return (7, "seven");
+}
+
+struct Point {
+    x: int;
+    y: int;
+    fn sum(): int { return this.x + this.y; }
+    fn plus(dx: int, dy: int): int { return this.x + this.y + dx + dy; }
+}
+
+struct Holder { pair: (int, str); }
+
+// Each is called once; the order of the calls is not checked (a spread
+// tuple's temporary runs before the call, see expandSpreadArguments).
+ref struct Calls { n: int = 0; }
+fn tick(c: Calls): int { c.n++; return 9; }
+fn madeCounted(c: Calls): (int, str) { c.n++; return (7, "seven"); }
+fn pointOf(c: Calls): Point { c.n++; return Point { x: 1, y: 2 }; }
+fn ints(c: Calls): (int, int) { c.n++; return (10, 20); }
+fn three(a: int, b: int, c: str): str { return f"{a}/{b}/{c}"; }
+
+fn forward(values: ...): str { return describe(...values); }
+
+fn spreadInPack(values: ...): int {
+    let inner = (1, 2);
+    return count(...values, ...inner);
+}
+
+fn main(): int {
+    // ── a tuple being constructed takes its type from where it goes ────────
+    let x: i32 = 1;
+    let a: i32 = 5;
+    let b: u32 = 6;
+    let typed: (i64, real) = (1, 2);
+    let list: [](int, int) = [(a, b), (1, 2)];
+    fmt.println(f"construct {second((x, 2))} {total((a, b))} {widened()[1]} {deep(((a, 2), 3))} {typed[1]} {list[0][1]}");
+    fmt.println(f"overloads {pick((x, 2))} {pick("s")} {apply(((v) => v * 3, 5))}");
+    let existing: (i32, u32) = (a, b);
+    fmt.println(f"rebuilt {total((existing[0], existing[1]))}");
+
+    // ── spreading: each element is one argument ────────────────────────────
+    let t = (1, "two");
+    let holder = Holder { pair: (3, "three") };
+    let p = Point { x: 1, y: 2 };
+    let xy = (10, 20);
+    fmt.println(describe(...t, true));
+    fmt.println(describe(...holder.pair, false));
+    fmt.println(f"packs {count(...t, 3, ...t)} {count(...())} {joinAll(...t, ...(true,))} {forward(...t, false)} {spreadInPack(...t)}");
+    fmt.println(f"calls {firstOf(...t)} {withDefault(...(1,))} {withDefault(...(1, 2))} {p.plus(...xy)} {takesNothing(...())}");
+
+    // ── a tuple that is not a plain path is evaluated once ─────────────────
+    let log = Log {};
+    fmt.println(describe(...made(log), true));
+    nothing(...());
+    let n = count(...made(log), ...made(log));
+    fmt.println(f"once {log.text} {n}");
+    let calls = Calls {};
+    fmt.println(f"mixed {three(tick(calls), ...madeCounted(calls))} {pointOf(calls).plus(...ints(calls))} {calls.n}");
+    return 0;
+}
+""",
+            """
+construct 2 11 4 7 2 6
+overloads tuple str 15
+rebuilt 11
+1/two/true
+3/three/false
+packs 5 0 1;two;true; 1/two/false 4
+calls 1 101 3 33 5
+7/seven/true
+once mmm 4
+mixed 9/7/seven 33 4
+""");
+
+        s.compileFails(
+            "tuples: an existing tuple is not converted for a parameter",
+            "fn total(t: (int, int)): int { return t[0]; } fn main(): int { let a: i32 = 1; let b: u32 = 2; let t: (i32, u32) = (a, b); return total(t); }",
+            [testsuite.mustHave(errorcodes.Code.TupleValueDoesNotConvert)]);
+
+        s.compileFails(
+            "tuples: an existing tuple is not converted, also where every element would fit",
+            "fn second(t: (i32, u32)): u32 { return t[1]; } fn main(): int { let t: (int, int) = (1, 2); second(t); return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleValueDoesNotConvert)]);
+
+        s.compileFails(
+            "tuples: an existing tuple is not converted for an annotated variable",
+            "fn main(): int { let a: i32 = 1; let t: (i32, i32) = (a, a); let u: (int, int) = t; return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleValueDoesNotConvert)]);
+
+        s.compileFails(
+            "tuples: an existing tuple is not converted for a return type",
+            "fn f(t: (i32, i32)): (int, int) { return t; } fn main(): int { return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleValueDoesNotConvert)]);
+
+        s.compileFails(
+            "tuples: a call's tuple result is not converted",
+            "fn make(): (i32, i32) { let a: i32 = 1; return (a, a); } fn total(t: (int, int)): int { return t[0]; } fn main(): int { return total(make()); }",
+            [testsuite.mustHave(errorcodes.Code.TupleValueDoesNotConvert)]);
+
+        s.compileFails(
+            "tuples: a constructed tuple converts each element only implicitly",
+            "fn f(t: (i32,)): int { return 0; } fn main(): int { let big = 5; return f((big,)); }",
+            [testsuite.mustHave(errorcodes.Code.NoSuitableConversionFound)]);
+
+        s.compileFails(
+            "tuples: a constructed tuple keeps its element count",
+            "fn f(t: (int, int)): int { return 0; } fn main(): int { return f((1, 2, 3)); }",
+            [testsuite.mustHave(errorcodes.Code.NoSuitableConversionFound)]);
+
+        s.compileFails(
+            "tuples: only a tuple or a pack can be spread",
+            "fn f(a: int): int { return a; } fn main(): int { let x: []int = [1]; return f(...x); }",
+            [testsuite.mustHave(errorcodes.Code.SpreadOperandNotPackOrTuple)]);
+
+        s.compileFails(
+            "tuples: spread elements count as arguments",
+            "fn f(a: int): int { return a; } fn main(): int { let t = (1, 2); return f(...t); }",
+            [testsuite.mustHave(errorcodes.Code.ThisCallRequiresArgumentsButWereGiven)]);
+
+        s.compileFails(
+            "tuples: each spread element converts like an argument",
+            "fn f(a: int, b: int): int { return a; } fn main(): int { let t = (1, \"x\"); return f(...t); }",
+            [testsuite.mustHave(errorcodes.Code.NoSuitableConversionFound)]);
     }
 }

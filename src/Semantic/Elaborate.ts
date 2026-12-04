@@ -197,6 +197,15 @@ type UnionDispatchReceiver = DispatchReceiver & {
   variants: UnionDispatchVariant[];
 };
 
+// A value evaluated once into a hidden local: `statement` binds it, and every
+// read goes through `symbol` (or, from collected code, its `name`).
+type BoundTemporary = {
+  name: string;
+  symbol: Semantic.SymbolId;
+  statement: Semantic.StatementId;
+  value: Semantic.ExprId;
+};
+
 // A member accessed across a union, resolved on every variant but not yet
 // combined.
 type UnionDispatch = {
@@ -1508,62 +1517,92 @@ export class SemanticElaborator {
     assert(false, "Unhandled intrinsic type: " + intrinsicExpr.intrinsicType);
   }
 
-  // `f(a, ...pack, b)` -> `f(a, pack[0], pack[1], ..., b)`.
+  // `f(a, ...pack, b)` -> `f(a, pack[0], pack[1], ..., b)`, and the same for
+  // a tuple `...t` (docs/tuples.md).
   //
-  // Spreading is a pure desugaring on the collected tree: every `...pack`
-  // argument is replaced by one synthetic `pack[i]` subscript per element,
-  // which the existing comptime pack indexing then resolves to the i-th pack
-  // parameter. Everything downstream (overload resolution, generic deduction,
+  // Spreading is a pure desugaring on the collected tree: every spread
+  // argument is replaced by one synthetic `x[i]` subscript per element, which
+  // the existing comptime pack and tuple indexing then resolve to the i-th
+  // element. Everything downstream (overload resolution, generic deduction,
   // the callee's own pack, optional parameters, conversions) therefore sees a
   // plain argument list and needs no knowledge of spreads: forwarding through
   // several layers of `values: ...` works the same as writing the arguments
   // out by hand, and a mismatch between the expanded types and the callee's
   // parameters fails exactly like a hand-written call would.
   //
+  // A tuple must be evaluated once. A stable path (a variable, a field) is
+  // re-read per element like a pack; anything else is evaluated into a
+  // temporary, bound before the call and found by its hidden name while the
+  // call is elaborated (see callExpr). That temporary runs before the call's
+  // other arguments: wrong for left-to-right order, like every call argument
+  // until all of them are evaluated into temporaries in source order (the
+  // known issue of cases_evaluation_order.hz), which must then place this one
+  // in order too.
+  //
   // The returned node is a detached copy when anything was expanded; the
   // original call expression is never mutated, because the same collected
-  // call is elaborated once per instantiation and each may see a pack of a
-  // different length.
-  expandSpreadArguments(callExpr: Collect.ExprCallExpr): Collect.ExprCallExpr {
+  // call is elaborated once per instantiation and each may see a pack or a
+  // tuple of a different length.
+  expandSpreadArguments(callExpr: Collect.ExprCallExpr): {
+    call: Collect.ExprCallExpr;
+    temporaries: BoundTemporary[];
+  } {
     if (
       !callExpr.arguments.some(
         (a) => this.sr.cc.exprNodes.get(a).variant === Collect.ENode.SpreadExpr
       )
     ) {
-      return callExpr;
+      return { call: callExpr, temporaries: [] };
     }
 
     const expanded: Collect.ExprId[] = [];
-    for (const argId of callExpr.arguments) {
+    const temporaries: BoundTemporary[] = [];
+    callExpr.arguments.forEach((argId, position) => {
       const arg = this.sr.cc.exprNodes.get(argId);
       if (arg.variant !== Collect.ENode.SpreadExpr) {
         expanded.push(argId);
-        continue;
+        return;
       }
 
-      // An untyped literal (`...[1, 2]`, `...{ a: 1 }`) cannot be a pack and
-      // would only fail later with an unrelated inference error.
+      // An untyped literal (`...[1, 2]`, `...{ a: 1 }`) cannot be a pack or
+      // a tuple and would only fail later with an unrelated inference error.
       if (!IsExprDecisiveForOverloadResolution(this.sr, arg.expr)) {
         throw new CompilerError(
-          `Only a parameter pack can be spread with '...'`,
+          `Only a parameter pack or a tuple can be spread with '...'`,
           arg.sourceloc,
-          HazeErrorCode.SpreadOperandNotParameterPack
+          HazeErrorCode.SpreadOperandNotPackOrTuple
         );
       }
-      const [operand] = this.expr(arg.expr, undefined);
+      const [operand, operandId] = this.expr(arg.expr, undefined);
       const operandType = this.sr.typeDefNodes.get(
-        this.sr.typeUseNodes.get(operand.type).type
+        this.sr.typeUseNodes.get(this.resolveAlias(operand.type)).type
       );
-      if (operandType.variant !== Semantic.ENode.ParameterPackDatatype) {
+      let elementCount: number;
+      let source = arg.expr;
+      if (operandType.variant === Semantic.ENode.ParameterPackDatatype) {
+        assert(operandType.parameters);
+        elementCount = operandType.parameters.length;
+      } else if (operandType.variant === Semantic.ENode.TupleDatatype) {
+        elementCount = operandType.elements.length;
+        if (!this.isStableLvaluePath(operandId)) {
+          const temporary = this.bindTemporary(operandId, arg.sourceloc);
+          temporaries.push(temporary);
+          source = Collect.makeExpr(this.sr.cc, {
+            variant: Collect.ENode.SymbolValueExpr,
+            name: temporary.name,
+            genericArgs: [],
+            sourceloc: arg.sourceloc,
+          })[1];
+        }
+      } else {
         throw new CompilerError(
-          `Only a parameter pack can be spread with '...', but this expression is of type '${Semantic.serializeTypeUseWithAliasAKA(this.sr, operand.type)}'`,
+          `Only a parameter pack or a tuple can be spread with '...', but this expression is of type '${Semantic.serializeTypeUseWithAliasAKA(this.sr, operand.type)}'`,
           arg.sourceloc,
-          HazeErrorCode.SpreadOperandNotParameterPack
+          HazeErrorCode.SpreadOperandNotPackOrTuple
         );
       }
-      assert(operandType.parameters);
 
-      for (let i = 0; i < operandType.parameters.length; i++) {
+      for (let i = 0; i < elementCount; i++) {
         const [_, indexId] = Collect.makeExpr(this.sr.cc, {
           variant: Collect.ENode.LiteralExpr,
           literal: { type: EPrimitive.int, value: BigInt(i), unit: null },
@@ -1571,15 +1610,18 @@ export class SemanticElaborator {
         });
         const [__, elementId] = Collect.makeExpr(this.sr.cc, {
           variant: Collect.ENode.ArraySubscriptExpr,
-          expr: arg.expr,
+          expr: source,
           indices: [{ type: "index", value: indexId }],
           sourceloc: arg.sourceloc,
         });
         expanded.push(elementId);
       }
-    }
+    });
 
-    return { ...callExpr, arguments: expanded };
+    return {
+      call: { ...callExpr, arguments: expanded },
+      temporaries: temporaries,
+    };
   }
 
   // A pack can only travel through a call by being spread; handing the whole
@@ -1687,10 +1729,63 @@ export class SemanticElaborator {
   }
 
   callExpr(
+    collectedCall: Collect.ExprCallExpr,
+    inference: Semantic.Inference
+  ): [Semantic.Expression, Semantic.ExprId] {
+    const { call, temporaries } = this.expandSpreadArguments(collectedCall);
+    if (temporaries.length === 0) {
+      return this.expandedCallExpr(call, inference);
+    }
+
+    // The spread tuples' temporaries are found by their hidden names, in this
+    // scope and only while the call is elaborated (see expandSpreadArguments);
+    // the call then runs after their bindings.
+    const scope = this.currentContext.currentScope;
+    const existing = this.sr.syntheticScopeToVariableMap.get(scope);
+    const names = existing ?? new Map<string, Semantic.SymbolId>();
+    if (!existing) {
+      this.sr.syntheticScopeToVariableMap.set(scope, names);
+    }
+    for (const t of temporaries) {
+      names.set(t.name, t.symbol);
+    }
+    try {
+      const [callResult, callResultId] = this.expandedCallExpr(
+        call,
+        inference
+      );
+      const flow = Semantic.FlowResult.empty();
+      let writes = Semantic.WriteResult.empty();
+      for (const t of temporaries) {
+        const value = this.sr.exprNodes.get(t.value);
+        flow.addExitFlows(value.flow);
+        writes = writes.withAll(value.writes);
+      }
+      flow.addAll(callResult.flow);
+      writes = writes.withAll(callResult.writes);
+      return this.sr.b.blockScopeExpr(
+        this.sr.b.blockScope(
+          temporaries.map((t) => t.statement),
+          callResultId,
+          collectedCall.sourceloc
+        )[1],
+        flow,
+        writes
+      );
+    } finally {
+      for (const t of temporaries) {
+        names.delete(t.name);
+      }
+      if (!existing) {
+        this.sr.syntheticScopeToVariableMap.delete(scope);
+      }
+    }
+  }
+
+  private expandedCallExpr(
     callExpr: Collect.ExprCallExpr,
     inference: Semantic.Inference
   ): [Semantic.Expression, Semantic.ExprId] {
-    callExpr = this.expandSpreadArguments(callExpr);
     const collectedExpr = this.sr.cc.exprNodes.get(callExpr.calledExpr);
 
     // Detect if the callee is a non-generic struct type called with generic args.
@@ -16229,6 +16324,23 @@ export class SemanticElaborator {
       };
     }
 
+    const temporary = this.bindTemporary(unionId, sourceloc);
+    return {
+      prelude: [temporary.statement],
+      ref: () => this.sr.b.symbolValue(temporary.symbol, sourceloc)[1],
+      isTemporary: true,
+      source: source,
+      sourceId: unionId,
+    };
+  }
+
+  // A hidden local holding a value evaluated once, and the statement that
+  // binds it; the caller places that statement before every read.
+  private bindTemporary(
+    valueId: Semantic.ExprId,
+    sourceloc: SourceLoc
+  ): BoundTemporary {
+    const value = this.sr.exprNodes.get(valueId);
     const [tempVariable, tempVariableId] = this.sr.b.addSymbol(this.sr, {
       variant: Semantic.ENode.VariableSymbol,
       comptime: false,
@@ -16242,27 +16354,26 @@ export class SemanticElaborator {
       name: makeTempName(),
       sourceloc: sourceloc,
       parentSymbolId: null,
-      // Resolved so that the tag checks see the union itself, not an alias.
-      type: this.resolveAlias(source.type),
+      // Resolved so that the tag checks see a union itself, not an alias.
+      type: this.resolveAlias(value.type),
       consumed: false,
       variableContext: EVariableContext.FunctionLocal,
     });
-    const binding = this.sr.b.addStatement(this.sr, {
+    const statement = this.sr.b.addStatement(this.sr, {
       variant: Semantic.ENode.VariableStatement,
       name: tempVariable.name,
       comptime: false,
       sourceloc: sourceloc,
-      value: unionId,
+      value: valueId,
       intrinsicTakeAddrOfValue: false,
       stackrefInit: null,
       variableSymbol: tempVariableId,
     })[1];
     return {
-      prelude: [binding],
-      ref: () => this.sr.b.symbolValue(tempVariableId, sourceloc)[1],
-      isTemporary: true,
-      source: source,
-      sourceId: unionId,
+      name: tempVariable.name,
+      symbol: tempVariableId,
+      statement: statement,
+      value: valueId,
     };
   }
 
@@ -19781,8 +19892,11 @@ export class SemanticElaborator {
 
         // The loop variable is a copy of each element. For nocopy elements
         // that is a second binding (§9.2); they are used in place through
-        // `arr[i]` instead (§8).
-        if (Conversion.isNocopyUse(this.sr, elementTypeUse)) {
+        // `arr[i]` instead (§8). A `_` loop variable binds nothing.
+        if (
+          !s.loopVariableIsPlaceholder &&
+          Conversion.isNocopyUse(this.sr, elementTypeUse)
+        ) {
           throw new CompilerError(
             `'for ${s.loopVariable} in ...' would copy every element, and '${Semantic.serializeTypeUse(this.sr, elementTypeUse)}' is 'nocopy'. Iterate by index and use the elements in place: 'for (let i = 0; i < arr.length; i++) { arr[i]... }'.`,
             s.sourceloc,
@@ -22276,6 +22390,9 @@ export class SemanticElaborator {
     s: Collect.ForEachStatement,
     tuple: Semantic.TupleDatatypeDef
   ) {
+    if (s.loopVariableIsPlaceholder) {
+      return;
+    }
     for (const element of tuple.elements) {
       if (Conversion.isNocopyUse(this.sr, element)) {
         throw new CompilerError(
@@ -24859,7 +24976,7 @@ export function isTypeConcrete(sr: Semantic.Context, id: Semantic.TypeUseId) {
 export function IsExprDecisiveForOverloadResolution(
   sr: Semantic.Context,
   exprId: Collect.ExprId
-) {
+): boolean {
   const expr = sr.cc.exprNodes.get(exprId);
 
   switch (expr.variant) {
@@ -24869,6 +24986,14 @@ export function IsExprDecisiveForOverloadResolution(
 
     case Collect.ENode.ParenthesisExpr: {
       return IsExprDecisiveForOverloadResolution(sr, expr.expr);
+    }
+
+    // A tuple literal is made of call arguments, as it were: it can be
+    // elaborated on its own exactly when each element can (docs/tuples.md).
+    case Collect.ENode.TupleLiteralExpr: {
+      return expr.elements.every((e) =>
+        IsExprDecisiveForOverloadResolution(sr, e)
+      );
     }
 
     // A callable with no explicit return type annotation, or with any parameter

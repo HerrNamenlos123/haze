@@ -226,7 +226,7 @@ fn main(): int {
     return f(...p);
 }
 """,
-            [testsuite.mustHave(errorcodes.Code.SpreadOperandNotParameterPack)]);
+            [testsuite.mustHave(errorcodes.Code.SpreadOperandNotPackOrTuple)]);
 
         s.compileFails(
             "spread: a parameter pack cannot be spread into a brace literal",
