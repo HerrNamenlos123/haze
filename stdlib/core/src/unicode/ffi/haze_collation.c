@@ -68,29 +68,50 @@
 #include <stdlib.h>
 #include <string.h>
 
-// A growable byte buffer for one level of a sort key. Plain malloc: a key is
-// built, copied out once and thrown away, so the GC never needs to see it.
+// A growable byte buffer for one level of a sort key. It starts in a buffer
+// of the caller's (on the stack, inside haze_collation_levels_t), so a
+// comparison of ordinary texts allocates nothing; a level that outgrows it
+// moves to malloc. Either way the GC never sees it: a key is built, compared
+// or copied out once, and thrown away.
 typedef struct {
   unsigned char* data;
   size_t length;
   size_t capacity;
+  bool onHeap;
 } haze_collation_bytes_t;
+
+static void haze_collation_bytes_init(haze_collation_bytes_t* b, unsigned char* buffer, size_t capacity)
+{
+  b->data = buffer;
+  b->length = 0;
+  b->capacity = capacity;
+  b->onHeap = false;
+}
 
 static void haze_collation_bytes_reserve(haze_collation_bytes_t* b, size_t extra)
 {
   if (b->length + extra <= b->capacity) {
     return;
   }
-  size_t capacity = b->capacity ? b->capacity * 2 : 64;
+  size_t capacity = b->capacity * 2;
   while (capacity < b->length + extra) {
     capacity *= 2;
   }
-  unsigned char* data = (unsigned char*)realloc(b->data, capacity);
+  unsigned char* data;
+  if (b->onHeap) {
+    data = (unsigned char*)realloc(b->data, capacity);
+  } else {
+    data = (unsigned char*)malloc(capacity);
+    if (data && b->length) {
+      memcpy(data, b->data, b->length);
+    }
+  }
   if (!data) {
     abort();
   }
   b->data = data;
   b->capacity = capacity;
+  b->onHeap = true;
 }
 
 static void haze_collation_bytes_push(haze_collation_bytes_t* b, unsigned char byte)
@@ -99,17 +120,38 @@ static void haze_collation_bytes_push(haze_collation_bytes_t* b, unsigned char b
   b->data[b->length++] = byte;
 }
 
+// The three levels of one text's sort key. The inline buffers fit texts of
+// roughly 100 characters (3, 2 and 1 bytes per collation element); longer
+// ones spill to malloc. Holds pointers into itself: initialized in place by
+// haze_collation_levels_init and never copied.
 typedef struct {
   haze_collation_bytes_t primary;
   haze_collation_bytes_t secondary;
   haze_collation_bytes_t tertiary;
+  unsigned char primaryInline[384];
+  unsigned char secondaryInline[256];
+  unsigned char tertiaryInline[128];
 } haze_collation_levels_t;
+
+static void haze_collation_levels_init(haze_collation_levels_t* levels)
+{
+  haze_collation_bytes_init(&levels->primary, levels->primaryInline, sizeof(levels->primaryInline));
+  haze_collation_bytes_init(&levels->secondary, levels->secondaryInline, sizeof(levels->secondaryInline));
+  haze_collation_bytes_init(&levels->tertiary, levels->tertiaryInline, sizeof(levels->tertiaryInline));
+}
+
+static void haze_collation_bytes_free(haze_collation_bytes_t* b)
+{
+  if (b->onHeap) {
+    free(b->data);
+  }
+}
 
 static void haze_collation_levels_free(haze_collation_levels_t* levels)
 {
-  free(levels->primary.data);
-  free(levels->secondary.data);
-  free(levels->tertiary.data);
+  haze_collation_bytes_free(&levels->primary);
+  haze_collation_bytes_free(&levels->secondary);
+  haze_collation_bytes_free(&levels->tertiary);
 }
 
 static void haze_collation_append_weights(haze_collation_levels_t* levels, uint32_t p, uint32_t s, uint32_t t)
@@ -300,14 +342,21 @@ static void haze_collation_append_number(haze_collation_levels_t* levels, const 
   }
 }
 
-// Decodes `text` (invalid bytes as U+FFFD) and normalizes it to NFD. Returns
-// a malloc'd array the caller frees, and its length in *count.
-static int32_t* haze_collation_nfd(hzstd_str_t text, size_t* count)
+// Decodes `text` (invalid bytes as U+FFFD) and normalizes it to NFD, into
+// `buffer` (of `bufferCapacity` code points) while it fits, else into malloc
+// memory. Returns the array, which the caller frees when it is not `buffer`,
+// and its length in *count.
+static int32_t* haze_collation_nfd(hzstd_str_t text, size_t* count, int32_t* buffer, size_t bufferCapacity)
 {
   size_t capacity = (size_t)text.length + 8;
-  int32_t* out = (int32_t*)malloc(capacity * sizeof(int32_t));
-  if (!out) {
-    abort();
+  int32_t* out = buffer;
+  if (capacity <= bufferCapacity) {
+    capacity = bufferCapacity;
+  } else {
+    out = (int32_t*)malloc(capacity * sizeof(int32_t));
+    if (!out) {
+      abort();
+    }
   }
   size_t length = 0;
   hzstd_int_t offset = 0;
@@ -326,7 +375,15 @@ static int32_t* haze_collation_nfd(hzstd_str_t text, size_t* count)
     }
     if (length + (size_t)n > capacity) {
       capacity = (length + (size_t)n) * 2;
-      int32_t* grown = (int32_t*)realloc(out, capacity * sizeof(int32_t));
+      int32_t* grown;
+      if (out == buffer) {
+        grown = (int32_t*)malloc(capacity * sizeof(int32_t));
+        if (grown && length) {
+          memcpy(grown, out, length * sizeof(int32_t));
+        }
+      } else {
+        grown = (int32_t*)realloc(out, capacity * sizeof(int32_t));
+      }
       if (!grown) {
         abort();
       }
@@ -360,11 +417,13 @@ static int32_t* haze_collation_nfd(hzstd_str_t text, size_t* count)
   return out;
 }
 
+// Appends the sort key levels of `text` to `levels` (initialized by
+// haze_collation_levels_init).
 static void haze_collation_build(hzstd_str_t text, hzstd_bool_t numeric, haze_collation_levels_t* levels)
 {
-  memset(levels, 0, sizeof(*levels));
   size_t count = 0;
-  int32_t* cps = haze_collation_nfd(text, &count);
+  int32_t cpsOnStack[128];
+  int32_t* cps = haze_collation_nfd(text, &count, cpsOnStack, sizeof(cpsOnStack) / sizeof(cpsOnStack[0]));
 
   unsigned char digitsOnStack[64];
   unsigned char* digits = digitsOnStack;
@@ -422,7 +481,9 @@ static void haze_collation_build(hzstd_str_t text, hzstd_bool_t numeric, haze_co
   if (digits != digitsOnStack) {
     free(digits);
   }
-  free(cps);
+  if (cps != cpsOnStack) {
+    free(cps);
+  }
 }
 
 // The three levels as one key: primary, 0x00, secondary, 0x00, tertiary.
@@ -465,6 +526,7 @@ static hzstd_int_t haze_collation_compare_bytes(const unsigned char* a, size_t a
 hzstd_str_t haze_unicode_collation_key(hzstd_str_t text, hzstd_bool_t numeric)
 {
   haze_collation_levels_t levels;
+  haze_collation_levels_init(&levels);
   haze_collation_build(text, numeric, &levels);
   size_t length = haze_collation_key_length(&levels);
   // Atomic: a key is bytes, nothing in it for the collector to scan.
@@ -480,27 +542,46 @@ hzstd_int_t haze_unicode_compare_collation_keys(hzstd_str_t a, hzstd_str_t b)
                                       (size_t)b.length);
 }
 
+// Compares level by level, which is the same as comparing the two keys
+// haze_unicode_collation_key writes: a key is primary, 0x00, secondary, 0x00,
+// tertiary, every weight of a level is the same width (3, 2 or 1 bytes) with
+// a non-zero first byte, so two keys first differ inside the first level that
+// differs, and where one level is a prefix of the other, its 0x00 separator
+// sorts it first, exactly as the shorter level does here. Nothing is
+// allocated unless a text outgrows the inline buffers.
 hzstd_int_t haze_unicode_collate(hzstd_str_t a, hzstd_str_t b, hzstd_bool_t numeric)
 {
   haze_collation_levels_t levelsA;
   haze_collation_levels_t levelsB;
+  haze_collation_levels_init(&levelsA);
+  haze_collation_levels_init(&levelsB);
   haze_collation_build(a, numeric, &levelsA);
   haze_collation_build(b, numeric, &levelsB);
-  size_t lengthA = haze_collation_key_length(&levelsA);
-  size_t lengthB = haze_collation_key_length(&levelsB);
-  unsigned char* keyA = (unsigned char*)malloc(lengthA);
-  unsigned char* keyB = (unsigned char*)malloc(lengthB);
-  if (!keyA || !keyB) {
-    abort();
+  hzstd_int_t result = haze_collation_compare_bytes(levelsA.primary.data, levelsA.primary.length,
+                                                    levelsB.primary.data, levelsB.primary.length);
+  if (result == 0) {
+    result = haze_collation_compare_bytes(levelsA.secondary.data, levelsA.secondary.length, levelsB.secondary.data,
+                                          levelsB.secondary.length);
   }
-  haze_collation_write_key(&levelsA, keyA);
-  haze_collation_write_key(&levelsB, keyB);
-  hzstd_int_t result = haze_collation_compare_bytes(keyA, lengthA, keyB, lengthB);
-  free(keyA);
-  free(keyB);
+  if (result == 0) {
+    result = haze_collation_compare_bytes(levelsA.tertiary.data, levelsA.tertiary.length, levelsB.tertiary.data,
+                                          levelsB.tertiary.length);
+  }
   haze_collation_levels_free(&levelsA);
   haze_collation_levels_free(&levelsB);
   return result;
+}
+
+// haze_unicode_collate, and where that finds the texts equal, their bytes:
+// 0 only for identical texts, so the order is total (array.sortByAlphabet).
+hzstd_int_t haze_unicode_compare_alphabetically(hzstd_str_t a, hzstd_str_t b, hzstd_bool_t numeric)
+{
+  hzstd_int_t result = haze_unicode_collate(a, b, numeric);
+  if (result != 0) {
+    return result;
+  }
+  return haze_collation_compare_bytes((const unsigned char*)a.data, (size_t)a.length, (const unsigned char*)b.data,
+                                      (size_t)b.length);
 }
 
 hzstd_str_t haze_unicode_collation_version(void)

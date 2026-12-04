@@ -285,6 +285,8 @@ export enum HazeErrorCode {
   DeclarationNamedContext = 7222, // 'context' names the current context and cannot be declared
   CptrToFunction = 7223, // A 'cptr' cannot be converted to a function type
   FunctionToCptrNeedsExplicitCast = 7224, // A function converts to 'cptr' only with an explicit 'as cptr'
+  FixedArrayInPlaceMethodNeedsLvalue = 7225, // '' changes a fixed array in place, so it needs the array's own storage
+  FixedArrayInPlaceMethodGenericArguments = 7226, // '' on a fixed array takes no generic arguments
   TupleIndexOutOfRange = 7227, // Index '' is out of range for the tuple '' of length ''
   TupleIndexNotInteger = 7228, // A tuple index must be an integer
   TupleEmptyHasNoElement = 7229, // The empty tuple has no element, so there is no element type

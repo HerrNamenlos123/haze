@@ -1,5 +1,4 @@
 import app
-import unicode
 import text_document
 import textedit_behavior
 import vim_behavior

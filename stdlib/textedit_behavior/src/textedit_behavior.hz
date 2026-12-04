@@ -1,5 +1,3 @@
-import unicode
-
 // For this entire module, the convention is that
 // "lineIndex" and "lineNumber"
 // are both used, whereas "lineIndex" is the 0-based array index,

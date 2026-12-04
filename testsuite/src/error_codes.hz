@@ -283,6 +283,8 @@ namespace errorcodes {
         DeclarationNamedContext = 7222,
         CptrToFunction = 7223,
         FunctionToCptrNeedsExplicitCast = 7224,
+        FixedArrayInPlaceMethodNeedsLvalue = 7225,
+        FixedArrayInPlaceMethodGenericArguments = 7226,
         TupleIndexOutOfRange = 7227,
         TupleIndexNotInteger = 7228,
         TupleEmptyHasNoElement = 7229,

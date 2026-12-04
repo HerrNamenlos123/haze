@@ -10,7 +10,6 @@ type = "lib"
 textedit_behavior = { path = "../textedit_behavior" }
 # For stepping the caret by grapheme cluster rather than by byte -- see
 # textinput.hzui's columnAtX.
-unicode = { path = "../unicode" }
 ui_components = { path = "../ui_components" }
 ui_elements = { path = "../ui_elements" }
 ui_styling = { path = "../ui_styling" }

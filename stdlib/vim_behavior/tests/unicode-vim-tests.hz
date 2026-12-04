@@ -1,4 +1,3 @@
-import unicode
 import textedit_behavior
 import vim_behavior
 

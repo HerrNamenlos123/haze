@@ -8,7 +8,7 @@ Order (`compareVaultOrder` in haze-notes/src/vault.hz, mirroring the web app tec
 1. Folders first.
 2. Names starting with `^\d{2}[-.]\d{2}[-.]\d{4}` by JS `new Date(y, m-1, d)` day (rollover; month 00; years 0-99 = 19xx).
 3. Dated names before undated ones.
-4. The rest by `localeCompare("de", {numeric:true})` (here `unicode.collationKey(name, { numeric: true })`, stdlib/unicode haze_collation.c).
+4. The rest by `localeCompare("de", {numeric:true})` (here `unicode.collationKey(name, { numeric: true })`, stdlib/core/src/unicode/ffi/haze_collation.c).
 
 The reference comparator returns 0 for equal dates and for names that collate equal ("a01"/"a1"); its stable sort then keeps readdir order, which Node/libuv sorts by strcmp on Linux. So both ties go by byte order (`compareBytes`); equal dates do NOT use the name collation.
 

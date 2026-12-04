@@ -16679,10 +16679,18 @@ export class SemanticElaborator {
       return null;
     }
 
-    const [object] = this.expr(collectedExpr.expr, undefined);
+    const [object, objectId] = this.expr(collectedExpr.expr, undefined);
     const objectTypeDef = this.sr.typeDefNodes.get(
       this.sr.typeUseNodes.get(this.resolveAlias(object.type)).type
     );
+    if (objectTypeDef.variant === Semantic.ENode.FixedArrayDatatype) {
+      return this.tryResolveFixedArrayInPlaceCall(
+        collectedExpr,
+        callExpr,
+        objectId,
+        inference
+      );
+    }
     if (objectTypeDef.variant !== Semantic.ENode.DynamicArrayDatatype) {
       return null;
     }
@@ -16700,6 +16708,96 @@ export class SemanticElaborator {
       sourceloc: callExpr.sourceloc,
     });
     return this.callExpr(rewritten, inference);
+  }
+
+  /**
+   * `a.sort(f)` where `a` is a fixed array.
+   *
+   * A fixed array is a value, so a standard library function only ever gets
+   * a copy of it. A method that changes the array in place has a fixed-array
+   * form instead, `array.fixedArray<Name>` (stdlib/core/src/array.hz), that
+   * takes the array type and its element type explicitly and returns the
+   * changed copy. The call becomes
+   *
+   *   a = array.fixedArraySort<typeof(a), typeof(a).elementType>(a, f)
+   *
+   * (`typeof` only reads the type; nothing is evaluated for it). `a` is read
+   * and written once each, so it must name the same storage both times
+   * without side effects: a stable lvalue path (variables, fields, elements
+   * at a variable or constant index). The value of the call is the
+   * assignment's, the sorted array, where the dynamic-array form gives void.
+   *
+   * Returns null when the method has no fixed-array form, which leaves the
+   * call to ordinary member resolution, as before fixed arrays had any.
+   */
+  private tryResolveFixedArrayInPlaceCall(
+    collectedExpr: Collect.MemberAccessExpr,
+    callExpr: Collect.ExprCallExpr,
+    objectId: Semantic.ExprId,
+    inference: Semantic.Inference
+  ): [Semantic.Expression, Semantic.ExprId] | null {
+    const name = collectedExpr.memberName;
+    const fixedName = `fixedArray${name.charAt(0).toUpperCase()}${name.slice(1)}`;
+    const fixedId = Semantic.tryFindBuiltinSymbolByName(
+      this.sr,
+      `array.${fixedName}`,
+      collectedExpr.sourceloc
+    );
+    if (fixedId === null) {
+      return null;
+    }
+    if (collectedExpr.genericArgs.length > 0) {
+      throw new CompilerError(
+        `'${name}' on a fixed array takes no generic arguments`,
+        collectedExpr.sourceloc,
+        HazeErrorCode.FixedArrayInPlaceMethodGenericArguments
+      );
+    }
+    if (!this.isStableLvaluePath(objectId)) {
+      throw new CompilerError(
+        `'${name}' changes a fixed array in place, so it needs the array's own storage: a variable, a field, or an element at a variable or constant index. Bind anything else to a variable first.`,
+        collectedExpr.sourceloc,
+        HazeErrorCode.FixedArrayInPlaceMethodNeedsLvalue
+      );
+    }
+
+    const loc = collectedExpr.sourceloc;
+    const arrayType = Collect.makeExpr(this.sr.cc, {
+      variant: Collect.ENode.TypeOfExpr,
+      expr: collectedExpr.expr,
+      sourceloc: loc,
+    })[1];
+    const elementType = Collect.makeExpr(this.sr.cc, {
+      variant: Collect.ENode.MemberAccessExpr,
+      expr: Collect.makeExpr(this.sr.cc, {
+        variant: Collect.ENode.TypeOfExpr,
+        expr: collectedExpr.expr,
+        sourceloc: loc,
+      })[1],
+      memberName: "elementType",
+      genericArgs: [],
+      sourceloc: loc,
+    })[1];
+    const calleeId = Collect.makeExpr(this.sr.cc, {
+      variant: Collect.ENode.ExplicitSymbolValueExpr,
+      symbol: fixedId,
+      genericArgs: [arrayType, elementType],
+      sourceloc: loc,
+    })[1];
+    const callId = Collect.makeExpr(this.sr.cc, {
+      variant: Collect.ENode.ExprCallExpr,
+      calledExpr: calleeId,
+      arguments: [collectedExpr.expr, ...callExpr.arguments],
+      sourceloc: callExpr.sourceloc,
+    })[1];
+    const assignmentId = Collect.makeExpr(this.sr.cc, {
+      variant: Collect.ENode.ExprAssignmentExpr,
+      expr: collectedExpr.expr,
+      value: callId,
+      operation: EAssignmentOperation.Rebind,
+      sourceloc: callExpr.sourceloc,
+    })[1];
+    return this.expr(assignmentId, inference);
   }
 
   tryResolveTypeReflectionCall(

@@ -269,6 +269,43 @@ function fromDwarfdump(text: string): string[] {
 
 const PATH_LINE = /^path /;
 
+/**
+ * dwarfline's rows without the sequences llvm-dwarfdump leaves out. LLVM's parser skips a
+ * sequence whose address was set to the tombstone -1 (all ones for the unit's address size) up
+ * to its end_sequence: the line program of a function the linker dropped (stdlib/core/haze.toml
+ * points those at -1). dwarfline returns every row as stated, so they are dropped here: a
+ * sequence whose first row is at the tombstone. One that only starts there after an advance
+ * would still be compared, and fail loud.
+ */
+function withoutTombstonedSequences(lines: string[]): string[] {
+  const all64 = (1n << 64n) - 1n;
+  const out: string[] = [];
+  let tombstone = all64;
+  let inSequence = false;
+  let dead = false;
+  for (const line of lines) {
+    if (line.startsWith("unit ")) {
+      tombstone = / address_size 4\b/.test(line) ? 0xffffffffn : all64;
+      inSequence = false;
+      dead = false;
+    } else if (line.startsWith("row ")) {
+      const fields = line.split(" ");
+      if (!inSequence) {
+        dead = BigInt(fields[1]) === tombstone;
+        inSequence = true;
+      }
+      if (fields.includes("end_sequence")) {
+        inSequence = false;
+      }
+      if (dead) {
+        continue;
+      }
+    }
+    out.push(line);
+  }
+  return out;
+}
+
 /** Compares one ELF file; returns null when identical, else what differs. */
 async function compare(elf: string): Promise<string | null> {
   const [mine, theirs] = await Promise.all([
@@ -281,9 +318,9 @@ async function compare(elf: string): Promise<string | null> {
   if (theirs.status !== 0 || /warning|error/i.test(theirs.stderr)) {
     return `llvm-dwarfdump: ${theirs.stderr.trim()}`;
   }
-  const mineLines = mine.stdout
-    .split(/\r?\n/)
-    .filter((l) => l && !PATH_LINE.test(l));
+  const mineLines = withoutTombstonedSequences(
+    mine.stdout.split(/\r?\n/).filter((l) => l && !PATH_LINE.test(l))
+  );
   const theirLines = fromDwarfdump(theirs.stdout);
   const n = Math.max(mineLines.length, theirLines.length);
   for (let i = 0; i < n; i++) {
@@ -297,7 +334,10 @@ async function compare(elf: string): Promise<string | null> {
 /**
  * The resolved paths, against llvm-symbolizer: for rows whose address no other row of the same
  * unit has (so both pick the same row), in DWARF 5 units (before 5, directory 0 is the
- * compilation directory, which only .debug_info names: see README.md).
+ * compilation directory, which only .debug_info names: see README.md), and only in sequences
+ * that start below their end. A sequence that does not states no code (a function the linker
+ * dropped, at the tombstone -1, wraps around): llvm-symbolizer drops it (Sequence::isValid),
+ * as the profiler does.
  */
 async function comparePaths(elf: string, dump: string): Promise<string | null> {
   const queries: { address: string; expected: string }[] = [];
@@ -306,6 +346,18 @@ async function comparePaths(elf: string, dump: string): Promise<string | null> {
   let rows: string[][] = [];
   const flush = () => {
     if (version >= 5) {
+      const live: string[][] = [];
+      let sequence: string[][] = [];
+      for (const r of rows) {
+        sequence.push(r);
+        if (r.includes("end_sequence")) {
+          if (BigInt(sequence[0][1]) < BigInt(r[1])) {
+            live.push(...sequence);
+          }
+          sequence = [];
+        }
+      }
+      rows = live;
       const count = new Map<string, number>();
       for (const r of rows) {
         count.set(r[1], (count.get(r[1]) ?? 0) + 1);

@@ -2336,6 +2336,10 @@ typedef struct {
   // the current sequence's rows begin, backfilled with its end address once
   // the end_sequence row is seen.
   size_t sequence_start;
+  // The current sequence's first address, of any row (also one left out for
+  // its path), and whether it has one yet.
+  uint64_t sequence_low;
+  bool sequence_has_row;
   // The current unit's file paths by file index, resolved once per unit (an
   // empty one could not be resolved: its rows are left out).
   hzstd_str_t *paths;
@@ -2346,11 +2350,23 @@ static int hzstd_profiling_dwarf_add_row(void *user, const dwarfline_row *row)
 {
   hzstd_profiling_line_builder_t *b = user;
   if (row->flags & DWARFLINE_END_SEQUENCE) {
+    // A sequence that does not start below its end states no code: the line
+    // program of a function the linker dropped, pointed at the tombstone -1
+    // (stdlib/core/haze.toml), so that its addresses wrap around below its
+    // start. LLVM's readers drop such a sequence too (Sequence::isValid).
+    if (!b->sequence_has_row || b->sequence_low >= row->address) {
+      b->count = b->sequence_start;
+    }
     for (size_t k = b->sequence_start; k < b->count; k++) {
       b->lines[k].sequence_end = row->address;
     }
     b->sequence_start = b->count;
+    b->sequence_has_row = false;
     return 0;
+  }
+  if (!b->sequence_has_row) {
+    b->sequence_low = row->address;
+    b->sequence_has_row = true;
   }
   if (row->file >= b->path_count || b->paths[row->file].length == 0) {
     return 0;
@@ -2414,6 +2430,7 @@ static void hzstd_profiling_dwarf_build_line_table(void)
                          : HZSTD_STRING(NULL, 0);
       }
       b.sequence_start = b.count;
+      b.sequence_has_row = false;
       dwarfline_run(&sections, &unit, hzstd_profiling_dwarf_add_row, &b);
       offset = unit.next_offset;
     }

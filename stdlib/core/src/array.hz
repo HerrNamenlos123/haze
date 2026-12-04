@@ -11,6 +11,18 @@
 // error when nothing matches -- is the ordinary call machinery. Adding an array
 // method means adding a function here.
 //
+// Fixed arrays (`[N]T`) are values, so a function here would only ever see a
+// copy of one. A method that changes the array in place gets a second form
+// for them, named `fixedArray` + the method name (`fixedArraySort` for
+// `sort`), which takes the array's type A and element type T explicitly,
+// works on its copy and returns it. On a fixed array that is a variable, a
+// field or an element, `a.sort(...)` compiles to
+//
+//     a = array.fixedArraySort<typeof(a), typeof(a).elementType>(a, ...)
+//
+// (tryResolveArrayExtensionCall again). Methods without such a form are not
+// available on fixed arrays.
+//
 // Note: overloads here are resolved by argument TYPE, not by closure arity --
 // a `(value: T) => U` and a `(value: T, index: int) => U` overload of the same
 // name are ambiguous at every call site (H7060). An index-taking variant needs
@@ -52,67 +64,250 @@ export namespace array {
         return result;
     }
 
-    // Sorts the array in place, by `compare(a, b)`: negative when a goes
-    // first, positive when b does, 0 when either may. Stable -- elements that
-    // compare 0 keep their order -- so a sort by one key after a sort by
-    // another orders by both.
+    // === Sorting =================================================
     //
-    // A bottom-up merge sort, O(n log n) comparisons, with one scratch array
-    // of n elements.
-    export fn sort<T>(items: []T, compare: immediate (a: T, b: T) => int) {
-        let count = items.length;
-        if count < 2 {
-            return;
-        }
-        let source: []T = [];
-        source.reserve(count);
-        for item in items {
-            source.push(item);
-        }
-        let target: []T = [];
-        target.reserve(count);
-        let width = 1;
-        while width < count {
-            target.clear();
-            let start = 0;
-            while start < count {
-                let middle = start + width < count ? start + width : count;
-                let end = start + width * 2 < count ? start + width * 2 : count;
-                let left = start;
-                let right = middle;
-                while left < middle && right < end {
-                    // Bound to locals: an indexed element of a value-struct
-                    // array passed straight into a call generates bad C.
-                    let a = source[left];
-                    let b = source[right];
-                    // Only a strictly smaller right element goes first,
-                    // which is what keeps the sort stable.
-                    if compare(b, a) < 0 {
-                        target.push(b);
-                        right += 1;
-                    } else {
-                        target.push(a);
-                        left += 1;
-                    }
-                }
-                while left < middle {
-                    target.push(source[left]);
-                    left += 1;
-                }
-                while right < end {
-                    target.push(source[right]);
-                    right += 1;
-                }
-                start = end;
-            }
-            let swap = source;
-            source = target;
-            target = swap;
-            width = width * 2;
-        }
-        for (let i = 0; i < count; i++) {
-            items[i] = source[i];
-        }
+    // Every sort here is the same algorithm, powersort (powersort.hz): stable,
+    // in place, O(n) for input that is already sorted, O(n log n) otherwise.
+
+    /**
+     * Options for {@link sort} and {@link sortByNumber}.
+     *
+     * Every field has a default, so pass only what you change:
+     * `nums.sortByNumber({ descending: true })`.
+     */
+    export struct SortOptions {
+        /**
+         * Sort from last to first: the largest number first, or first what
+         * the comparator puts last. Defaults to `false`.
+         *
+         * Elements that compare equal still keep their original order, so
+         * this is not the same as sorting and then reversing the array.
+         *
+         * @example
+         * let scores: []int = [3, 10, 7];
+         * scores.sortByNumber({ descending: true });
+         * // scores is now [10, 7, 3]
+         *
+         * @example
+         * // Equal keys keep their order in both directions:
+         * let tasks: []Task = [
+         *     { name: "a", priority: 1 },
+         *     { name: "b", priority: 2 },
+         *     { name: "c", priority: 1 },
+         * ];
+         * tasks.sort((x: Task, y: Task) => x.priority - y.priority, { descending: true });
+         * // b, a, c: "a" stays before "c"
+         */
+        descending: bool = false;
+    }
+
+    /**
+     * Sorts the array in place, in the order `compare` defines.
+     *
+     * `compare(a, b)` returns a negative number when `a` goes before `b`, a
+     * positive number when `b` goes before `a`, and `0` when either order is
+     * fine. Only the sign counts, so `(a: int, b: int) => a - b` sorts
+     * integers smallest first. There is no default order: every sort says
+     * what it sorts by. For numbers and text, {@link sortByNumber} and
+     * {@link sortByAlphabet} are ready-made.
+     *
+     * The sort is stable: elements that compare `0` keep their original
+     * order. So sorting by one key and then by another orders by the second
+     * key, and by the first among equals.
+     *
+     * Works on dynamic arrays (`[]T`) and on fixed arrays (`[N]T`) alike.
+     *
+     * Cost: an array that is already sorted, or sorted backwards, takes one
+     * comparison per element and allocates nothing, and neither does any
+     * array of fewer than 64 elements. Anything else gets one scratch array
+     * the size of the array and at most about n * log2(n) comparisons.
+     *
+     * If `compare` panics, the array still holds every one of its elements,
+     * partly sorted.
+     *
+     * @param compare The order: negative, `0` or positive, as above.
+     * @param options See {@link SortOptions}.
+     *
+     * @example
+     * let nums: []int = [5, 3, 9, 1];
+     * nums.sort((a: int, b: int) => a - b);
+     * // [1, 3, 5, 9]
+     *
+     * @example
+     * // By a field, longest name first:
+     * people.sort((a: Person, b: Person) => a.name.length - b.name.length, { descending: true });
+     *
+     * @example
+     * // By two keys: sort by the second key first, then by the main one.
+     * people.sort((a: Person, b: Person) => a.age - b.age);
+     * people.sort((a: Person, b: Person) => a.team - b.team);
+     * // by team, and by age within each team
+     *
+     * @example
+     * // A fixed array is sorted in place too:
+     * let corners: [4]int = [4, 1, 3, 2];
+     * corners.sort((a: int, b: int) => a - b);
+     * // [1, 2, 3, 4]
+     */
+    export fn sort<T>(items: []T, compare: immediate (a: T, b: T) => int, options: SortOptions = {}) {
+        let stackref box = Box<[]T>(items);
+        powersort.sortBox<[]T, T>(box, compare, options.descending);
+    }
+
+    /**
+     * Sorts numbers in place by their value, smallest first.
+     *
+     * The order is the number line, `-3 < 0 < 2.5 < 10`, never the order of
+     * their digits as text: `[10, 9, 1]` becomes `[1, 9, 10]`, not
+     * `[1, 10, 9]`.
+     *
+     * Every integer and floating point type works: `int`, `i8` to `i64`, `u8`
+     * to `u64`, `usize`, `f32`, `f64` and `real`. Any other element type is a
+     * compile error, and nothing is ever converted to a number: sort other
+     * types with {@link sort} and a comparator.
+     *
+     * Floating point: `-0.0` and `0.0` are the same number, so they keep
+     * their order; infinities go to the ends. NaN is not a number and has no
+     * place on the number line: an array holding one panics, before anything
+     * has moved.
+     *
+     * Stable, works on fixed arrays too, and costs what {@link sort} costs.
+     *
+     * @param options See {@link SortOptions}.
+     *
+     * @example
+     * let prices: []real = [9.5, -1, 100, 0.25];
+     * prices.sortByNumber();
+     * // [-1, 0.25, 9.5, 100]
+     *
+     * @example
+     * let ids: []u64 = [30, 4, 200];
+     * ids.sortByNumber({ descending: true });
+     * // [200, 30, 4]
+     */
+    export fn sortByNumber<T>(items: []T, options: SortOptions = {}) {
+        let stackref box = Box<[]T>(items);
+        powersort.byNumber<[]T, T>(box, options.descending);
+    }
+
+    /**
+     * Options for {@link sortByAlphabet}.
+     *
+     * Every field has a default, so pass only what you change:
+     * `names.sortByAlphabet({ numeric: true })`.
+     */
+    export struct AlphabetSortOptions {
+        /**
+         * Sort from Z to A. Defaults to `false`.
+         *
+         * The whole order is turned around, ties included: `"Banana"` now
+         * comes before `"banana"`. Texts that are byte for byte the same keep
+         * their original order.
+         *
+         * @example
+         * let words: []str = ["pear", "Apple", "fig"];
+         * words.sortByAlphabet({ descending: true });
+         * // ["pear", "fig", "Apple"]
+         */
+        descending: bool = false;
+
+        /**
+         * Compare runs of digits by their numeric value, so that `"file2"`
+         * comes before `"file10"`. Defaults to `false`, where digits are
+         * compared one character at a time like letters, and `"file10"`
+         * comes before `"file2"` (as `"1"` comes before `"2"`).
+         *
+         * A number is a run of decimal digits, of any script. Only its value
+         * counts, which has consequences:
+         * - Leading zeros do not count: `"02"` and `"2"` are equally large
+         *   (and then ordered by their bytes, `"02"` first).
+         * - A sign or a decimal point is not part of the number. `"-10"` and
+         *   `"-5"` compare as 10 and 5, so `"-5"` comes first; `"1.10"` and
+         *   `"1.5"` compare as 1, 10 and 1, 5, so `"1.5"` comes first. That is
+         *   right for version numbers and wrong for decimals: sort numbers
+         *   with {@link sortByNumber}.
+         *
+         * @example
+         * let files: []str = ["file10.txt", "file2.txt", "file1.txt"];
+         * files.sortByAlphabet({ numeric: true });
+         * // ["file1.txt", "file2.txt", "file10.txt"]
+         *
+         * @example
+         * let versions: []str = ["1.10", "1.9", "1.2"];
+         * versions.sortByAlphabet({ numeric: true });
+         * // ["1.2", "1.9", "1.10"]
+         */
+        numeric: bool = false;
+    }
+
+    /**
+     * Sorts text in place the way people expect it in a dictionary or a
+     * file list.
+     *
+     * Letters go by the alphabet, whatever their case or accents:
+     * `"apple" < "Banana" < "cherry"`, never `"Banana" < "apple"` the way a
+     * byte order has it. Case and accents only decide between texts that
+     * differ in nothing else (`"banana" < "Banana"`, `"apfel" < "Äpfel"`),
+     * and texts that are equal even then are ordered by their bytes. So the
+     * result depends only on which texts are in the array, never on the
+     * order they came in.
+     *
+     * The order is the Unicode Collation Algorithm over CLDR's root
+     * collation (see `unicode.collate()`): the order ICU and JavaScript's
+     * `Intl.Collator` use for every language without rules of its own,
+     * German and English among them. It is the same on every machine: it
+     * never depends on the system's or the user's locale, and its table is
+     * built into Haze (`unicode.collationVersion()`). Languages with an
+     * alphabet order of their own (Swedish puts "ä" after "z") are not
+     * supported yet.
+     *
+     * Only `str` and `String` arrays: any other element type is a compile
+     * error, and nothing is ever turned into text implicitly. Sort other
+     * types with {@link sort} and a comparator, for example by a text field
+     * with `unicode.compareAlphabetically()`, which is this same order.
+     *
+     * Stable, works on fixed arrays too, and costs what {@link sort} costs;
+     * each comparison reads both texts in place and allocates nothing for
+     * texts up to about 100 characters.
+     *
+     * @param options See {@link AlphabetSortOptions}.
+     *
+     * @example
+     * let words: []str = ["banana", "Äpfel", "cherry", "apple", "Banana"];
+     * words.sortByAlphabet();
+     * // ["Äpfel", "apple", "banana", "Banana", "cherry"]
+     *
+     * @example
+     * // By a text field, with the same order:
+     * people.sort((a: Person, b: Person) => unicode.compareAlphabetically(a.name, b.name));
+     */
+    export fn sortByAlphabet<T>(items: []T, options: AlphabetSortOptions = {}) {
+        let stackref box = Box<[]T>(items);
+        powersort.byAlphabet<[]T, T>(box, options.descending, options.numeric);
+    }
+
+    // The fixed-array forms of the in-place sorts (see the top of this
+    // file). The compiler calls them; A is the array type, T its element.
+
+    export fn fixedArraySortByAlphabet<A, T>(items: A, options: AlphabetSortOptions = {}): A {
+        static_assert(A.category == meta.TypeCategory.Array, "array.fixedArraySortByAlphabet() is the fixed-array form of sortByAlphabet(); call sortByAlphabet() on the array");
+        let stackref box = Box<A>(items);
+        powersort.byAlphabet<A, T>(box, options.descending, options.numeric);
+        return box.value;
+    }
+
+    export fn fixedArraySort<A, T>(items: A, compare: immediate (a: T, b: T) => int, options: SortOptions = {}): A {
+        static_assert(A.category == meta.TypeCategory.Array, "array.fixedArraySort() is the fixed-array form of sort(); call sort() on the array");
+        let stackref box = Box<A>(items);
+        powersort.sortBox<A, T>(box, compare, options.descending);
+        return box.value;
+    }
+
+    export fn fixedArraySortByNumber<A, T>(items: A, options: SortOptions = {}): A {
+        static_assert(A.category == meta.TypeCategory.Array, "array.fixedArraySortByNumber() is the fixed-array form of sortByNumber(); call sortByNumber() on the array");
+        let stackref box = Box<A>(items);
+        powersort.byNumber<A, T>(box, options.descending);
+        return box.value;
     }
 
     // Append one element.

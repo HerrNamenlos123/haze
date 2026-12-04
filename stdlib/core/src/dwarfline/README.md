@@ -65,9 +65,18 @@ oracle is the pinned LLVM (`~/.haze/global/bin`), the same version on every mach
 * **Fixtures** (`tests/fixtures/`): built here with the pinned clang for x86-64, AArch64, i386,
   PowerPC64 and PowerPC (ELF64 and ELF32, both byte orders), DWARF 2 to 5 and DWARF64, `-O0` and
   `-O2`, with `#line` directives like Haze's. Every unit, directory, file and row is compared with
-  `llvm-dwarfdump --debug-line`, and the resolved paths with `llvm-symbolizer`.
+  `llvm-dwarfdump --debug-line`, and the resolved paths with `llvm-symbolizer`. Sequences of
+  dropped code (below) are left out of both comparisons as LLVM leaves them out: from the rows, a
+  sequence that starts at the tombstone; from the paths, one that does not start below its end
+  (`Sequence::isValid`).
 * **Real executables**: every ELF executable under `__haze__` and `testsuite/.work`, compared the
   same way. On Windows there are none (it builds PE files), and the runner says so.
+
+Dropped code: core links with `--gc-sections` and points the debug info of every dropped function
+at the tombstone -1 (`stdlib/core/haze.toml`), so its sequence wraps around and starts above its
+end. This library still returns those rows, exactly as stated (so does `llvm-dwarfdump
+--debug-line`); a reader that maps addresses drops such sequences, as LLVM does and as
+`hzstd_profiling_dwarf_add_row` does. lld's default tombstone, 0, would put them over live code.
 
 `tests/dump.c` prints what the library reads in the line format the runner also derives from
 `llvm-dwarfdump`, so a difference names the first line that differs.

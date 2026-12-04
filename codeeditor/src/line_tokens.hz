@@ -1,5 +1,4 @@
 import text_document
-import unicode
 
 // Syntax colouring for one document: grammar tokens from the syntax engine,
 // the language server's semantic tokens, and bracket nesting depth, cached per

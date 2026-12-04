@@ -1,4 +1,3 @@
-import unicode
 import textedit_behavior
 
 // Drives the editing engine headlessly over the POINTER selection API

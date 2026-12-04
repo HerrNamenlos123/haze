@@ -1,5 +1,7 @@
 # unicode
 
+Part of core: the `unicode` namespace needs no import and no dependency.
+
 Unicode grapheme cluster and codepoint handling for Haze, backed by
 [utf8proc](https://github.com/JuliaStrings/utf8proc) 2.10.0 (Unicode 16.0).
 
@@ -39,8 +41,6 @@ A cursor must move over it as **one** character. That is a grapheme cluster
 ## Typical use
 
 ```haze
-import unicode
-
 // Cursor movement -- returns byte offsets that are cluster-aligned.
 let right = unicode.nextClusterOffset(line, cursor);
 let left  = unicode.previousClusterOffset(line, cursor);
@@ -106,11 +106,13 @@ let order = unicode.compareCollationKeys(keyA, keyB);
 
 `collate` returns 0 for strings that differ only where the order does not
 look (with `numeric`, "a01" and "a1"; precomposed and decomposed accents), so
-break such ties yourself when a sort must be deterministic.
+break such ties yourself when a sort must be deterministic, or use
+`unicode.compareAlphabetically`, which breaks them by the bytes (the order of
+`array.sortByAlphabet`).
 
-The table (`src/ffi/haze_collation_data.h`, about 270 KB compiled) is
-generated from CLDR's `allkeys_CLDR.txt` by `tools/gen-collation.ts`; the
-algorithm and what it leaves out are described in `src/ffi/haze_collation.c`.
+The table (`ffi/haze_collation_data.h`, about 270 KB compiled) is
+generated from CLDR's `allkeys_CLDR.txt` by `stdlib/core/tools/gen-collation.ts`;
+the algorithm and what it leaves out are described in `ffi/haze_collation.c`.
 It was checked against ICU 78.2 (Electron 42's `Intl.Collator("de")`, with
 and without `numeric`) on 1,000,000 random pairs. They were drawn from Latin
 with accents and umlauts, Greek, Cyrillic, Thai, Lao, Tibetan, Hangul, CJK,
@@ -135,5 +137,5 @@ block before its extensions, as UCA's implicit weights do.
 
 ## License
 
-utf8proc is MIT licensed; see `src/ffi/UTF8PROC_LICENSE.md`. The collation
+utf8proc is MIT licensed; see `ffi/UTF8PROC_LICENSE.md`. The collation
 table is derived from Unicode CLDR data, under the Unicode License v3.

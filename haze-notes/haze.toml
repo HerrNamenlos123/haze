@@ -78,7 +78,6 @@ crc32c = { path = "../stdlib/crc32c" }
 binfile = { path = "../stdlib/binfile" }
 hzui = { path = "../stdlib/hzui" }
 pdf = { path = "../stdlib/pdf" }
-unicode = { path = "../stdlib/unicode" }
 
 [plugins]
 hzui = { path = "../stdlib/hzui" }

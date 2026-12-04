@@ -60,6 +60,7 @@ fn main(): int {
     cases_immediate.register(suite);
     cases_primitive_constructors.register(suite);
     cases_array_methods.register(suite);
+    cases_sort.register(suite);
     cases_array_capacity.register(suite);
     cases_reactive_cell_storage.register(suite);
     cases_recursive_optional_array.register(suite);

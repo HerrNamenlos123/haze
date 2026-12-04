@@ -1,4 +1,4 @@
-// Tests for the unicode module.
+// Tests for the unicode namespace (stdlib/core/src/unicode).
 //
 // The cases below are chosen so that each one would fail under a *different*
 // wrong implementation:
@@ -9,7 +9,6 @@
 //   - no state reset : the two-flags case fails (regional indicators pair up
 //                      in twos, so a stale state merges all four into one)
 
-import unicode
 
 // "🇦🇹" -- Austrian flag: 2 regional indicators, 8 bytes, 1 cluster.
 fn flagAT(): str { return "🇦🇹"; }
@@ -298,4 +297,99 @@ fn test_collation_keys_agree_with_collate() {
             assert(direct == viaKeys);
         }
     }
+}
+
+// Texts longer than collate()'s stack buffers (128 code points, about 100
+// characters per level) spill to the heap mid-build; the result must not
+// change. Long equal prefixes put the difference past the spill.
+fn test_collation_long_texts_agree_with_keys() {
+    let base = "";
+    for (let i = 0; i < 300; i++) {
+        base = f"{base}abä";
+    }
+    let texts: []str = [f"{base}a", f"{base}b", f"{base}A", f"{base}Ä", base, f"{base}1", f"{base}10", f"{base}9"];
+    for x in texts {
+        for y in texts {
+            for (let mode = 0; mode < 2; mode++) {
+                let options = unicode.CollationOptions { numeric: mode == 1 };
+                let direct = unicode.collate(x, y, options);
+                let viaKeys = unicode.compareCollationKeys(unicode.collationKey(x, options), unicode.collationKey(y, options));
+                assert(direct == viaKeys);
+            }
+        }
+    }
+    assert(unicode.collate(f"{base}a", f"{base}b") < 0);
+    assert(unicode.collate(f"{base}A", f"{base}b") < 0);
+    assert(unicode.collate(f"{base}9", f"{base}10", { numeric: true }) < 0);
+}
+
+// The base letters decide first; the umlaut only breaks a tie. ICU's root
+// order agrees (Intl.Collator("de"): Äpfel, apple, banana).
+fn test_collation_accent_only_breaks_ties() {
+    assert(unicode.collate("Äpfel", "apple") < 0);
+    assert(unicode.collate("apple", "banana") < 0);
+    assert(unicode.collate("apfel", "Äpfel") < 0);
+}
+
+// `prefix` followed by one raw byte, which need not be valid UTF-8. (A
+// "\xff" literal is the character U+00FF, two bytes of valid UTF-8.)
+fn withByte(prefix: str, byte: u8): str {
+    let text = String(prefix);
+    text.append(byte);
+    return text.cloneString();
+}
+
+// compareAlphabetically: collate(), then bytes. 0 only for identical texts.
+fn test_compare_alphabetically_is_total() {
+    // Equal for collate(), told apart by their bytes ('0' < '1').
+    assert(unicode.collate("a01", "a1", { numeric: true }) == 0);
+    assert(unicode.compareAlphabetically("a01", "a1", { numeric: true }) < 0);
+    assert(unicode.compareAlphabetically("a1", "a01", { numeric: true }) > 0);
+    // Canonically equivalent spellings of the same letter: precomposed
+    // (C3 A4) and a + combining diaeresis (61 CC 88).
+    let precomposed = "ä";
+    let decomposed = "ä";
+    assert(unicode.collate(precomposed, decomposed) == 0);
+    assert(unicode.compareAlphabetically(decomposed, precomposed) < 0);
+    assert(unicode.compareAlphabetically(precomposed, decomposed) > 0);
+    // Invalid UTF-8 reads as U+FFFD; different bytes still differ.
+    let invalidA = withByte("x", 0xFF);
+    let invalidB = withByte("x", 0xFE);
+    assert(unicode.collate(invalidA, invalidB) == 0);
+    assert(unicode.compareAlphabetically(invalidB, invalidA) < 0);
+    // Different texts keep collate()'s order.
+    assert(unicode.compareAlphabetically("apple", "Banana") < 0);
+    assert(unicode.compareAlphabetically("banana", "Banana") < 0);
+    assert(unicode.compareAlphabetically("same", "same") == 0);
+    assert(unicode.compareAlphabetically("", "") == 0);
+}
+
+// Runs every test above: scripts/run-stdlib-test.sh stdlib/core/tests/unicode-tests.hz
+fn main(): int {
+    test_byte_length_is_still_bytes();
+    test_character_count_differs_from_byte_count();
+    test_codepoint_count_is_its_own_thing();
+    test_precomposed_and_decomposed_both_count_as_one_character();
+    test_forward_movement_crosses_whole_clusters();
+    test_backward_movement_crosses_whole_clusters();
+    test_movement_is_symmetric();
+    test_cluster_start_snaps_interior_offsets();
+    test_cluster_start_is_idempotent();
+    test_out_of_range_offsets_are_clamped();
+    test_crlf_is_one_cluster();
+    test_display_width_counts_columns_not_characters();
+    test_character_index_round_trip();
+    test_invalid_utf8_never_hangs();
+    test_valid_utf8_accepted();
+    test_utf16_conversion_round_trips();
+    test_word_classification_handles_non_ascii();
+    test_collation_ignores_case_and_accents_until_a_tie();
+    test_collation_orders_character_groups();
+    test_collation_numeric_compares_digit_runs_by_value();
+    test_collation_keys_agree_with_collate();
+    test_collation_long_texts_agree_with_keys();
+    test_collation_accent_only_breaks_ties();
+    test_compare_alphabetically_is_total();
+    fmt.println("unicode tests passed");
+    return 0;
 }

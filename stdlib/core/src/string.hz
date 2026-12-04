@@ -257,3 +257,23 @@ namespace fmt {
         format_to(writer, value.cloneString(), args);
     }
 }
+namespace unicode {
+    /**
+     * {@link compareAlphabetically} for two Strings. Reads both texts where
+     * they are, in either phase of their buffers: nothing is copied, and the
+     * texts never leave this call.
+     *
+     * @example
+     * lines.sortByAlphabet(); // a []String: uses this
+     */
+    export fn compareAlphabetically(a: String, b: String, options: CollationOptions = {}): int {
+        let result = 0;
+        let numeric = options.numeric;
+        __c__("""
+            hzstd_str_t textA = HZSTD_STRING((const char*)a->_buffer._data, a->_buffer._length);
+            hzstd_str_t textB = HZSTD_STRING((const char*)b->_buffer._data, b->_buffer._length);
+            result = haze_unicode_compare_alphabetically(textA, textB, numeric);
+        """);
+        return result;
+    }
+}

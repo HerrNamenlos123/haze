@@ -98,4 +98,5 @@ and against which commit it was verified; re-check a note against the code befor
 - [Arenas, scanned and unscanned memory](arenas-scanned-unscanned.md) - two chunk chains, ChunkPolicy, measure/sizedFor, ccstr labels, unscanned = bytes only
 - [Element memory cost](ui-element-memory-cost.md) - 0.8 KB per div, 0.4 KB per text, 1.7 KB per component, pinned by element-memory-tests; per-kind runtime data, concepts made by first use; how to measure
 - [Child identity](ui-child-identity.md) - children found by id from the cursor; an undeclared child is gone and comes back new; refPublished; canvas GPU leak
+- [Built-in sort](builtin-sort.md) - sort/sortByNumber/sortByAlphabet = powersort on a stackref Box; fixed arrays via the fixedArray<Name> rewrite (H7225/H7226); compare-then-write keeps every element; costs; traps
 - [Overload resolution with generics](overload-resolution-generics.md) - tiers, one walk for deduction/matching/ranking, conversions only at the top level in the implicit tier, explicit generics, struct members chosen in the struct's context, deduction gaps

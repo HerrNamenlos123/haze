@@ -1,6 +1,5 @@
 
 import language_server_protocol
-import unicode
 
 // --- Architecture ------------------------------------------------------
 //

@@ -1,0 +1,414 @@
+// Powersort: the one sorting algorithm behind array.sort(),
+// array.sortByNumber() and array.sortByAlphabet() (array.hz). Nothing here is
+// meant to be called directly; it is exported only because the generic
+// functions in array.hz are instantiated in the caller's module, and an
+// exported generic can only call exported helpers.
+//
+// The algorithm is CPython's list.sort since 3.11: Tim Peters' run detection,
+// binary insertion and galloping merges, with the merge order of powersort
+// (Munro and Wild, "Nearly-Optimal Mergesorts", 2018), which provably keeps
+// the merge tree within a constant of the best one. In steps:
+//
+//   1. Find the next run the array already holds: ascending, or strictly
+//      descending (reversed in place; strictly, so equal elements never trade
+//      places). Extend a run shorter than minimumRun() to that length by
+//      binary insertion.
+//   2. Give the boundary between the previous run and the new one its
+//      "power" (boundaryPower()), and merge pending runs while the boundary
+//      below has a higher power. Powers on the pending stack stay strictly
+//      increasing, which bounds it by log2(n) + 2 entries.
+//   3. At the end, merge what is pending, top first.
+//
+// What every caller can rely on:
+//   - Stable: elements the comparator calls equal keep their order.
+//   - Adaptive: a sorted or strictly descending array costs n - 1
+//     comparisons and allocates nothing; fewer runs mean less work.
+//   - O(n log n) comparisons in the worst case.
+//   - Memory: one scratch array the size of the array, created only once two
+//     runs exist (so never for fewer than 64 elements, which become one run by
+//     binary insertion), and reused by every merge.
+//   - Never a lost or duplicated element: every step compares first and writes
+//     after (a merge goes into the scratch array and is copied back once all
+//     its comparisons are done). So a comparator that panics, or one that is
+//     not a consistent order, leaves the array a permutation of its input;
+//     only the order is then unspecified.
+//
+// The comparator only ever counts by its sign, and only "< 0" is asked:
+// a goes before b exactly when compare(a, b) < 0.
+//
+// The array is reached through a `stackref Box<A>`: A is either a dynamic
+// array (the box holds its handle, so writes reach the caller's array) or a
+// fixed array (the box holds a copy that array.hz copies back). That is how a
+// stack array is referenced at all (R&D/Storage Classes and References.md
+// 3.4), and it gives both kinds one code path.
+
+export namespace powersort {
+    // Whether `a` goes before `b`.
+    export fn less<T>(a: T, b: T, compare: immediate (a: T, b: T) => int, descending: bool): bool {
+        if descending {
+            return compare(b, a) < 0;
+        }
+        return compare(a, b) < 0;
+    }
+
+    // array.sortByNumber(): T must be a number type, and is never converted.
+    export fn byNumber<A, T>(items: stackref Box<A>, descending: bool) {
+        static_assert(
+            T is int || T is i8 || T is i16 || T is i32 || T is i64
+                || T is u8 || T is u16 || T is u32 || T is u64 || T is usize
+                || T is f32 || T is f64 || T is real,
+            f"sortByNumber() sorts numbers only, and '{T.prettyName}' is not a number type. Nothing is converted to a number implicitly: use sort() with a comparator."
+        );
+        if comptime T is f32 || T is f64 || T is real {
+            // IEEE: NaN is the one value unequal to itself. It has no place on
+            // the number line, and it would make the order inconsistent.
+            for (let i = 0; i < items.value.length; i++) {
+                let value: T = items.value[i];
+                if value != value {
+                    sys.panic(f"sortByNumber(): element {i} is NaN, which has no place in a numeric order");
+                }
+            }
+        }
+        sortBox<A, T>(items, (a: T, b: T) => a < b ? -1 : (b < a ? 1 : 0), descending);
+    }
+
+    // array.sortByAlphabet(): T must be str or String, and nothing is ever
+    // turned into text.
+    export fn byAlphabet<A, T>(items: stackref Box<A>, descending: bool, numeric: bool) {
+        static_assert(
+            T is str || T is String,
+            f"sortByAlphabet() sorts text only (str or String), and '{T.prettyName}' is neither. Nothing is turned into text implicitly: use sort() with a comparator, e.g. unicode.compareAlphabetically() on a field."
+        );
+        let options = unicode.CollationOptions { numeric: numeric };
+        sortBox<A, T>(items, (a: T, b: T) => unicode.compareAlphabetically(a, b, options), descending);
+    }
+
+    // Sorts items.value in place. See the top of this file.
+    export fn sortBox<A, T>(items: stackref Box<A>, compare: immediate (a: T, b: T) => int, descending: bool) {
+        let count = items.value.length;
+        if count < 2 {
+            return;
+        }
+        let minRun = minimumRun(count);
+        let first = nextRun<A, T>(items, 0, count, minRun, compare, descending);
+        if first == count {
+            return;
+        }
+
+        // Two runs or more, so merges follow. Every merge writes its output
+        // here by index, and the last one merges the whole array: filled
+        // once to the array's length (with copies of its own elements, as
+        // a generic T has no other value), it is never grown or pushed to.
+        let scratch: []T = [];
+        scratch.reserve(count);
+        for (let i = 0; i < count; i++) {
+            let element: T = items.value[i];
+            scratch.push(element);
+        }
+
+        // The pending runs, bottom to top: start, length, and the power of
+        // the boundary to the run above. 70 entries: powers are strictly
+        // increasing up the stack and at most log2(count) + 1.
+        let starts = createStaticArray<int, 70>(0);
+        let lengths = createStaticArray<int, 70>(0);
+        let powers = createStaticArray<int, 70>(0);
+        lengths[0] = first;
+        let pending = 1;
+        let minGallop = 7;
+
+        let start = first;
+        while start < count {
+            let length = nextRun<A, T>(items, start, count, minRun, compare, descending);
+            let power = boundaryPower(starts[pending - 1], lengths[pending - 1], length, count);
+            while pending > 1 && powers[pending - 2] > power {
+                let lower = pending - 2;
+                let upper = pending - 1;
+                minGallop = mergeRuns<A, T>(items, scratch, starts[lower], starts[upper], starts[upper] + lengths[upper], minGallop, compare, descending);
+                lengths[lower] = lengths[lower] + lengths[upper];
+                pending -= 1;
+            }
+            assert(pending < 2 || powers[pending - 2] < power, "powersort: boundary powers must increase up the stack");
+            assert(pending < 70, "powersort: pending run stack overflow");
+            powers[pending - 1] = power;
+            starts[pending] = start;
+            lengths[pending] = length;
+            pending += 1;
+            start += length;
+        }
+
+        while pending > 1 {
+            let lower = pending - 2;
+            let upper = pending - 1;
+            minGallop = mergeRuns<A, T>(items, scratch, starts[lower], starts[upper], starts[upper] + lengths[upper], minGallop, compare, descending);
+            lengths[lower] = lengths[lower] + lengths[upper];
+            pending -= 1;
+        }
+    }
+
+    // The shortest run worth merging, between 32 and 64: count's six highest
+    // bits, plus one if any lower bit is set, so that count / minimumRun is
+    // just at or below a power of two (Tim Peters' listsort.txt). Below 64
+    // it is count itself: the whole array becomes one run.
+    export fn minimumRun(count: int): int {
+        let n = count;
+        let lowBitSet = 0;
+        while n >= 64 {
+            if n % 2 == 1 {
+                lowBitSet = 1;
+            }
+            n = n / 2;
+        }
+        return n + lowBitSet;
+    }
+
+    // Powersort's power of the boundary between the run [start, start +
+    // firstLength) and the run after it, of secondLength: the depth at which
+    // the two runs' midpoints, as fractions of count, first differ in binary.
+    // Emulates those fractions bit by bit, without division (CPython's
+    // powerloop). Every value stays below 2 * count.
+    export fn boundaryPower(start: int, firstLength: int, secondLength: int, count: int): int {
+        let a = 2 * start + firstLength;
+        let b = a + firstLength + secondLength;
+        let power = 0;
+        while true {
+            power += 1;
+            if a >= count {
+                a -= count;
+                b -= count;
+            } else if b >= count {
+                break;
+            }
+            a = a * 2;
+            b = b * 2;
+        }
+        return power;
+    }
+
+    // The run that starts at `start`, made ascending and at least
+    // min(minRun, count - start) long. Returns its length.
+    export fn nextRun<A, T>(items: stackref Box<A>, start: int, count: int, minRun: int, compare: immediate (a: T, b: T) => int, descending: bool): int {
+        let end = start + 1;
+        if end < count {
+            let first: T = items.value[start];
+            let second: T = items.value[end];
+            end += 1;
+            if less<T>(second, first, compare, descending) {
+                while end < count {
+                    let previous: T = items.value[end - 1];
+                    let next: T = items.value[end];
+                    if !less<T>(next, previous, compare, descending) {
+                        break;
+                    }
+                    end += 1;
+                }
+                reverse<A, T>(items, start, end);
+            } else {
+                while end < count {
+                    let previous: T = items.value[end - 1];
+                    let next: T = items.value[end];
+                    if less<T>(next, previous, compare, descending) {
+                        break;
+                    }
+                    end += 1;
+                }
+            }
+        }
+        let length = end - start;
+        if length < minRun {
+            let forced = count - start < minRun ? count - start : minRun;
+            insertionSort<A, T>(items, start, end, start + forced, compare, descending);
+            length = forced;
+        }
+        return length;
+    }
+
+    export fn reverse<A, T>(items: stackref Box<A>, start: int, end: int) {
+        let low = start;
+        let high = end - 1;
+        while low < high {
+            let swap: T = items.value[low];
+            items.value[low] = items.value[high];
+            items.value[high] = swap;
+            low += 1;
+            high -= 1;
+        }
+    }
+
+    // Inserts items[sorted, end) one by one into the sorted items[start,
+    // sorted). Each element's place is found by binary search before anything
+    // moves, after any equal elements already there (stable).
+    export fn insertionSort<A, T>(items: stackref Box<A>, start: int, sorted: int, end: int, compare: immediate (a: T, b: T) => int, descending: bool) {
+        let next = sorted;
+        while next < end {
+            let pivot: T = items.value[next];
+            let low = start;
+            let high = next;
+            while low < high {
+                let middle = low + (high - low) / 2;
+                let probe: T = items.value[middle];
+                if less<T>(pivot, probe, compare, descending) {
+                    high = middle;
+                } else {
+                    low = middle + 1;
+                }
+            }
+            let k = next;
+            while k > low {
+                items.value[k] = items.value[k - 1];
+                k -= 1;
+            }
+            items.value[low] = pivot;
+            next += 1;
+        }
+    }
+
+    // Whether `element` counts as going before `key` in gallop(): with
+    // `orEqual`, every element not after the key; else only those strictly
+    // before it.
+    export fn goesBefore<T>(element: T, key: T, orEqual: bool, compare: immediate (a: T, b: T) => int, descending: bool): bool {
+        if orEqual {
+            return !less<T>(key, element, compare, descending);
+        }
+        return less<T>(element, key, compare, descending);
+    }
+
+    // How many of the sorted items[base, base + length) go before `key`
+    // (goesBefore). An exponential search from `base`, then a binary search:
+    // O(log k) comparisons for a result of k.
+    export fn gallop<A, T>(key: T, items: stackref Box<A>, base: int, length: int, orEqual: bool, compare: immediate (a: T, b: T) => int, descending: bool): int {
+        // At least `found` elements go before the key; `probe` is the next
+        // count to test.
+        let found = 0;
+        let probe = 1;
+        while probe <= length {
+            let element: T = items.value[base + probe - 1];
+            if !goesBefore<T>(element, key, orEqual, compare, descending) {
+                break;
+            }
+            found = probe;
+            probe = probe * 2 + 1;
+        }
+        let low = found;
+        let high = probe <= length ? probe - 1 : length;
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let element: T = items.value[base + middle];
+            if goesBefore<T>(element, key, orEqual, compare, descending) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        return low;
+    }
+
+    // Merges the sorted neighbours items[start, middle) and items[middle,
+    // end). What already sits in place is found by galloping and left alone:
+    // the left run's elements not after the right run's first, and the right
+    // run's elements not before the left run's last. The rest is merged into
+    // `scratch` (at least as long as the array) and copied back, so the
+    // array is only written once every comparison of the merge is done.
+    //
+    // While one side keeps winning, the merge gallops (finds how far that
+    // side goes in one search) instead of comparing one pair at a time.
+    // `minGallop` is how many wins in a row switch to galloping; it adapts to
+    // how well galloping pays off and is returned for the next merge.
+    export fn mergeRuns<A, T>(items: stackref Box<A>, scratch: []T, start: int, middle: int, end: int, minGallop: int, compare: immediate (a: T, b: T) => int, descending: bool): int {
+        let firstRight: T = items.value[middle];
+        let low = start + gallop<A, T>(firstRight, items, start, middle - start, true, compare, descending);
+        if low == middle {
+            return minGallop;
+        }
+        let lastLeft: T = items.value[middle - 1];
+        let high = middle + gallop<A, T>(lastLeft, items, middle, end - middle, false, compare, descending);
+
+        let out = 0;
+        let threshold = minGallop;
+        let left = low;
+        let right = middle;
+        while left < middle && right < high {
+            let leftWins = 0;
+            let rightWins = 0;
+            while left < middle && right < high && leftWins < threshold && rightWins < threshold {
+                let a: T = items.value[left];
+                let b: T = items.value[right];
+                // Only a strictly smaller right element goes first: stable.
+                if less<T>(b, a, compare, descending) {
+                    scratch[out] = b;
+                    out += 1;
+                    right += 1;
+                    rightWins += 1;
+                    leftWins = 0;
+                } else {
+                    scratch[out] = a;
+                    out += 1;
+                    left += 1;
+                    leftWins += 1;
+                    rightWins = 0;
+                }
+            }
+
+            while left < middle && right < high {
+                // The left elements not after the right's next one go first.
+                let b: T = items.value[right];
+                let fromLeft = gallop<A, T>(b, items, left, middle - left, true, compare, descending);
+                for (let k = 0; k < fromLeft; k++) {
+                    scratch[out] = items.value[left + k];
+                    out += 1;
+                }
+                left += fromLeft;
+                if left >= middle {
+                    break;
+                }
+                // items[left] is now strictly after b.
+                scratch[out] = b;
+                out += 1;
+                right += 1;
+                if right >= high {
+                    break;
+                }
+
+                // The right elements strictly before the left's next one.
+                let a: T = items.value[left];
+                let fromRight = gallop<A, T>(a, items, right, high - right, false, compare, descending);
+                for (let k = 0; k < fromRight; k++) {
+                    scratch[out] = items.value[right + k];
+                    out += 1;
+                }
+                right += fromRight;
+                if right >= high {
+                    break;
+                }
+                // items[right] is now not before a.
+                scratch[out] = a;
+                out += 1;
+                left += 1;
+
+                if fromLeft < 7 && fromRight < 7 {
+                    // Galloping stopped paying off: back to pairs, and make
+                    // it harder to come back.
+                    threshold += 1;
+                    break;
+                }
+                if threshold > 1 {
+                    threshold -= 1;
+                }
+            }
+        }
+        while left < middle {
+            scratch[out] = items.value[left];
+            out += 1;
+            left += 1;
+        }
+        while right < high {
+            scratch[out] = items.value[right];
+            out += 1;
+            right += 1;
+        }
+
+        for (let k = 0; k < out; k++) {
+            items.value[low + k] = scratch[k];
+        }
+        return threshold;
+    }
+}
