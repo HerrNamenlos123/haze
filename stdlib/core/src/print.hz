@@ -150,7 +150,7 @@ namespace fmt {
                 }
                 // No trailing comma. Except when there is only one element.
                 if i != T.elements.length - 1 || T.elements.length == 1 {
-                    format_to(writer, ",", {});
+                    format_to(writer, ", ", {});
                 }
             }
             format_to(writer, ")", {});
