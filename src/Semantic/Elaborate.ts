@@ -16798,22 +16798,44 @@ export class SemanticElaborator {
     const objectTypeDef = this.sr.typeDefNodes.get(
       this.sr.typeUseNodes.get(this.resolveAlias(object.type)).type
     );
+    const receiverGeneric = this.arrayMethodReceiverGenericIndex(extensionId);
     if (objectTypeDef.variant === Semantic.ENode.FixedArrayDatatype) {
-      return this.tryResolveFixedArrayInPlaceCall(
+      const inPlace = this.tryResolveFixedArrayInPlaceCall(
         collectedExpr,
         callExpr,
         objectId,
         inference
       );
-    }
-    if (objectTypeDef.variant !== Semantic.ENode.DynamicArrayDatatype) {
+      // A method that takes the array type generically (`sum<A>(items: A)`)
+      // takes a fixed array too, by value like any argument: it only reads.
+      if (inPlace !== null || receiverGeneric === null) {
+        return inPlace;
+      }
+    } else if (objectTypeDef.variant !== Semantic.ENode.DynamicArrayDatatype) {
       return null;
+    }
+
+    // The receiver's type is never written at the call: `x.sumAs<u64>()`
+    // gives S, and A, the generic the receiver is typed by, is typeof(x).
+    // Without written arguments deduction finds the same A by itself.
+    let genericArgs = collectedExpr.genericArgs;
+    if (receiverGeneric !== null && genericArgs.length > 0) {
+      const receiverType = Collect.makeExpr(this.sr.cc, {
+        variant: Collect.ENode.TypeOfExpr,
+        expr: collectedExpr.expr,
+        sourceloc: collectedExpr.sourceloc,
+      })[1];
+      genericArgs = [
+        ...genericArgs.slice(0, receiverGeneric),
+        receiverType,
+        ...genericArgs.slice(receiverGeneric),
+      ];
     }
 
     const calleeId = Collect.makeExpr(this.sr.cc, {
       variant: Collect.ENode.ExplicitSymbolValueExpr,
       symbol: extensionId,
-      genericArgs: collectedExpr.genericArgs,
+      genericArgs: genericArgs,
       sourceloc: collectedExpr.sourceloc,
     })[1];
     const [rewritten] = Collect.makeExpr(this.sr.cc, {
@@ -16823,6 +16845,46 @@ export class SemanticElaborator {
       sourceloc: callExpr.sourceloc,
     });
     return this.callExpr(rewritten, inference);
+  }
+
+  /**
+   * The index of the generic parameter an array method's first parameter,
+   * the receiver, is typed by (`A` in `fn sumAs<S, A>(items: A)`), or null
+   * when the receiver has a concrete shape such as `[]T`, or the name is an
+   * overload set.
+   */
+  private arrayMethodReceiverGenericIndex(
+    extensionId: Collect.SymbolId
+  ): number | null {
+    let symbol = this.sr.cc.symbolNodes.get(extensionId);
+    if (
+      symbol.variant === Collect.ENode.FunctionOverloadGroupSymbol &&
+      symbol.overloads.size === 1
+    ) {
+      symbol = this.sr.cc.symbolNodes.get([...symbol.overloads][0]);
+    }
+    if (symbol.variant !== Collect.ENode.FunctionSymbol) {
+      return null;
+    }
+    const receiver = symbol.parameters[0];
+    if (!receiver || receiver.kind !== "normal" || receiver.type === null) {
+      return null;
+    }
+    const typeExpr = this.sr.cc.exprNodes.get(receiver.type);
+    if (
+      typeExpr.variant !== Collect.ENode.SymbolValueExpr ||
+      typeExpr.genericArgs.length > 0
+    ) {
+      return null;
+    }
+    const index = symbol.generics.findIndex((g) => {
+      const generic = this.sr.cc.symbolNodes.get(g);
+      return (
+        generic.variant === Collect.ENode.GenericTypeParameterSymbol &&
+        generic.name === typeExpr.name
+      );
+    });
+    return index === -1 ? null : index;
   }
 
   /**
@@ -16842,8 +16904,10 @@ export class SemanticElaborator {
    * at a variable or constant index). The value of the call is the
    * assignment's, the sorted array, where the dynamic-array form gives void.
    *
-   * Returns null when the method has no fixed-array form, which leaves the
-   * call to ordinary member resolution, as before fixed arrays had any.
+   * Returns null when the method has no fixed-array form; the caller then
+   * passes the array by value to a method typed by the array type itself
+   * (`sum<A>(items: A)`), and leaves anything else to ordinary member
+   * resolution.
    */
   private tryResolveFixedArrayInPlaceCall(
     collectedExpr: Collect.MemberAccessExpr,
@@ -18005,9 +18069,9 @@ export class SemanticElaborator {
                 unsafe: inference?.unsafe,
               }
             );
-            const resultFlow = Semantic.FlowResult.empty();
-            resultFlow.addAll(conditionExpr.flow);
-            resultFlow.addAll(flow);
+            // The condition runs, then the block: in sequence, so a block that
+            // always returns does not fall through.
+            const resultFlow = this.sequenceControlFlow(conditionExpr.flow, flow);
             const resultWrites = Semantic.WriteResult.empty();
             resultWrites.addAll(conditionExpr.writes);
             resultWrites.addAll(writes);
@@ -18041,10 +18105,10 @@ export class SemanticElaborator {
                   unsafe: inference?.unsafe,
                 }
               );
-              const resultFlow = Semantic.FlowResult.empty();
-              resultFlow.addAll(conditionExpr.flow);
-              resultFlow.addAll(elifConditionExpr.flow);
-              resultFlow.addAll(flow);
+              const resultFlow = this.sequenceControlFlow(
+                this.sequenceControlFlow(conditionExpr.flow, elifConditionExpr.flow),
+                flow
+              );
               const resultWrites = Semantic.WriteResult.empty();
               resultWrites.addAll(conditionExpr.writes);
               resultWrites.addAll(elifConditionExpr.writes);
@@ -18068,14 +18132,13 @@ export class SemanticElaborator {
                 unsafe: inference?.unsafe,
               }
             );
-            const resultFlow = Semantic.FlowResult.empty();
-            resultFlow.addAll(conditionExpr.flow);
-            // Add flows from all elseif conditions that were checked but not taken
+            let resultFlow = conditionExpr.flow;
+            // Every elseif condition was checked but not taken, then the block ran
             for (const elif of s.elseif) {
               const [elifConditionExpr] = this.expr(elif.condition!, undefined);
-              resultFlow.addAll(elifConditionExpr.flow);
+              resultFlow = this.sequenceControlFlow(resultFlow, elifConditionExpr.flow);
             }
-            resultFlow.addAll(flow);
+            resultFlow = this.sequenceControlFlow(resultFlow, flow);
             const resultWrites = Semantic.WriteResult.empty();
             resultWrites.addAll(conditionExpr.writes);
             // Add writes from all elseif conditions that were checked but not taken

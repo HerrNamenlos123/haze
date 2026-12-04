@@ -730,14 +730,19 @@ namespace json {
 
                 // Now parse it
                 assert(ffi.hzstd_json_is_object(node));
-                let proxy = (Node { allocator: allocator, data: node })[discriminatorField];
-                if !proxy {
+                // The tag is read straight from the node: Node[...] is always
+                // Ok and to<str>() panics, so neither can report a malformed
+                // document as an Error. The tag is a str literal (asserted
+                // above).
+                let tagNode = ffi.hzstd_json_get_object_item(allocator, node, discriminatorField);
+                if !tagNode {
                     return Error { error: () => f"JSON type mismatch: Expected discriminated union '{T.prettyName}', but the discriminator value is missing" };
                 }
-                let discriminatorValue = proxy.to<typeof(T.variants[0][discriminatorField]).baseType>();
-                if !discriminatorValue {
+                let discriminator = ffi.hzstd_json_get_string_value(allocator, tagNode);
+                if !discriminator.found {
                     return Error { error: () => f"JSON type mismatch: Expected discriminated union '{T.prettyName}', but the discriminator value is not a string" };
                 }
+                let discriminatorValue = discriminator.value;
                 for comptime Variant in T.variants {
                     assert(Variant[discriminatorField].category == meta.TypeCategory.Literal);
                     if discriminatorValue == Variant[discriminatorField].literalValue {

@@ -20,8 +20,12 @@
 //
 //     a = array.fixedArraySort<typeof(a), typeof(a).elementType>(a, ...)
 //
-// (tryResolveArrayExtensionCall again). Methods without such a form are not
-// available on fixed arrays.
+// (tryResolveArrayExtensionCall again). A method that only reads takes the
+// array type itself as a generic, `fn sum<A>(items: A)`, and so serves both
+// kinds: a fixed array arrives as a copy. The compiler fills A from the
+// receiver, also when the call writes other generics (`x.sumAs<u64>()` is
+// `array.sumAs<u64, typeof(x)>(x)`). Other methods are not available on
+// fixed arrays.
 //
 // Note: overloads here are resolved by argument TYPE, not by closure arity --
 // a `(value: T) => U` and a `(value: T, index: int) => U` overload of the same
@@ -62,6 +66,83 @@ export namespace array {
             }
         }
         return result;
+    }
+
+    /**
+     * The sum of all elements: an `int` for integer arrays, a `real` for
+     * float arrays (`f32`, `f64`, `real`). Works on fixed arrays too.
+     *
+     * Only number arrays can be summed; anything else is a compile error.
+     * `u64` and `usize` do not fit in an `int`, so they need {@link sumAs}.
+     * The sum panics when it overflows, like any integer arithmetic. An
+     * empty array sums to 0.
+     *
+     * @example
+     * let bytes: []u8 = [200, 100];
+     * bytes.sum(); // 300, an int
+     * let prices: [2]f64 = [1.5, 2.25];
+     * prices.sum(); // 3.75, a real
+     */
+    export fn sum<A>(items: A) {
+        if comptime A.elementType is f32 || A.elementType is f64 || A.elementType is real {
+            return sumAs<real, A>(items);
+        } else {
+            return sumAs<int, A>(items);
+        }
+    }
+
+    /**
+     * The sum of all elements, added up in the number type S and returned as
+     * one. Works on fixed arrays too.
+     *
+     * S and the element type must be number types, else it is a compile
+     * error. Integer elements must convert to S without loss (no `int` into
+     * a `u8`, no float into an integer); float elements into a float S are
+     * converted, so summing `f64` as `f32` rounds. The sum panics when it
+     * overflows S. An empty array sums to 0.
+     *
+     * @example
+     * let sizes: []u64 = [1, 2, 3];
+     * sizes.sumAs<u64>(); // 6
+     * let prices: []f64 = [1.5, 2.25];
+     * prices.sumAs<f64>(); // 3.75
+     */
+    export fn sumAs<S, A>(items: A): S {
+        // A is the array type, so one function serves dynamic and fixed
+        // arrays alike: a fixed array arrives as a copy, all a read needs.
+        static_assert(
+            A.category == meta.TypeCategory.DynamicArray || A.category == meta.TypeCategory.Array,
+            f"sum() and sumAs() add up the elements of an array, and '{A.prettyName}' is not one."
+        );
+        static_assert(
+            A.elementType is int || A.elementType is i8 || A.elementType is i16 || A.elementType is i32 || A.elementType is i64
+                || A.elementType is u8 || A.elementType is u16 || A.elementType is u32 || A.elementType is u64 || A.elementType is usize
+                || A.elementType is f32 || A.elementType is f64 || A.elementType is real,
+            f"sum() adds numbers only, and '{A.elementType.prettyName}' is not a number type."
+        );
+        static_assert(
+            S is int || S is i8 || S is i16 || S is i32 || S is i64
+                || S is u8 || S is u16 || S is u32 || S is u64 || S is usize
+                || S is f32 || S is f64 || S is real,
+            f"sumAs<S>() adds into a number type, and '{S.prettyName}' is not one."
+        );
+        let total: S = 0;
+        if comptime (S is f32 || S is f64 || S is real)
+            && (A.elementType is f32 || A.elementType is f64 || A.elementType is real) {
+            // Floats of different precision never mix implicitly (H7086);
+            // asking for S is the explicit choice.
+            for item in items {
+                total += item as S;
+            }
+        } else {
+            for item in items {
+                // Each element converts to S by the implicit rules: widening
+                // only, never a float into an integer.
+                let value: S = item;
+                total += value;
+            }
+        }
+        return total;
     }
 
     // === Sorting =================================================

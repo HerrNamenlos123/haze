@@ -17,6 +17,52 @@ namespace cases_json_parse_errors {
 
     export fn register(s: mut testsuite.Suite) {
 
+        // The discriminator checks once read the tag through Node[...] (always
+        // Ok) and to<str>() (panics), so both their Errors were dead code.
+        s.run(
+            "json parse errors: a discriminator that is not a string is an Error, not a panic",
+            """
+struct Cat {
+    kind: "cat";
+    lives: int;
+}
+
+struct Dog {
+    kind: "dog";
+    name: str;
+}
+
+[[json.discriminator="kind"]]
+type Pet = Cat | Dog;
+
+struct Home {
+    pets: []Pet = [];
+}
+
+fn show(label: str, text: str) {
+    let parsed = json.parse<Home>(text);
+    if parsed {
+        fmt.println(f"{label}: parsed {parsed.pets.length}");
+    } else {
+        // The union's printed name carries the case's module prefix.
+        let message = f"{parsed}";
+        let namesUnion = message.contains("Expected discriminated union '") && message.contains(".Pet'");
+        let missing = message.contains("but the discriminator value is missing");
+        let notString = message.contains("but the discriminator value is not a string");
+        fmt.println(f"{label}: error union={namesUnion} missing={missing} notString={notString}");
+    }
+}
+
+fn main(): int {
+    show("number tag", \"\"\"{"pets": [{"kind": 5, "lives": 9}]}\"\"\");
+    show("no tag", \"\"\"{"pets": [{"lives": 9}]}\"\"\");
+    show("valid", \"\"\"{"pets": [{"kind": "cat", "lives": 9}, {"kind": "dog", "name": "Rex"}]}\"\"\");
+    return 0;
+}
+""",
+            "number tag: error union=true missing=false notString=true\nno tag: error union=true missing=true notString=false\nvalid: parsed 2\n"
+        );
+
         s.run(
             "json parse errors: empty, truncated and invalid input fail with an offset",
             """
