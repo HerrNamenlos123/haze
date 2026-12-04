@@ -198,3 +198,21 @@ export ref struct LinearMap<K, V> {
         return result;
     }
 }
+
+namespace fmt {
+    // TODO: This would be the perfect usecase for constraints,
+    // to specify that for this function to work, K must be convertible to a string or
+    // have a formatter, otherwise the map also cannot be serialized. Without this, we must accept
+    // that the map does not compile when K is not formattable. Same for V actually.
+    export fn format_to<K, V>(writer: mut stackref ByteBuffer, value: LinearMap<K, V>, args: FormatArgs) {
+        format_to_proxy(writer, "{", {});
+        for (let i = 0; i < value.keys.length; i++) {
+            format_to_proxy(writer, "    ", {});
+            format_to_proxy(writer, value.keys[i], {});
+            format_to_proxy(writer, ": ", {});
+            format_to_proxy(writer, value.values[i], {});
+            format_to_proxy(writer, "\n", {});
+        }
+        format_to_proxy(writer, "}\n", {});
+    }
+}
