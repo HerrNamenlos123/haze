@@ -135,6 +135,9 @@ namespace fmt {
         else if comptime T.category == meta.TypeCategory.Tuple {
             format_to(writer, "(", {});
             for comptime Element, i in T.elements {
+                // This str handling is not enough, we need to carry flags through,
+                // because if the str is wrapped in any other element like reactive or union, it would still 
+                // get printed without quotes.
                 if comptime Element is str {
                     // TODO: This is actually incorrect for escape characters and we would have to preformat each element
                     // and use string escaping to make it correct
@@ -155,6 +158,9 @@ namespace fmt {
         else if comptime T.category == meta.TypeCategory.Array || T.category == meta.TypeCategory.DynamicArray {
             format_to_proxy<str>(writer, "[", {});
             for element, i in value {
+                // This str handling is not enough, we need to carry flags through,
+                // because if the str is wrapped in any other element like reactive or union, it would still 
+                // get printed without quotes.
                 if comptime element is str {
                     // TODO: This is actually incorrect for escape characters and we would have to preformat each element
                     // and use string escaping to make it correct
