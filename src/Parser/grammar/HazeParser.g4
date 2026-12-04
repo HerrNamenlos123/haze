@@ -137,7 +137,17 @@ typeExprPrimary
     | literal // Literal types such as 5, true or "Foo"
     | TYPEOF LB expr RB
     | LB typeExpr RB
+    | tupleType
     | anonStructType
+    ;
+
+// A tuple type (docs/tuples.md): `()` is the empty tuple, `(T,)` has one
+// element, `(A, B)` two. `(T)` without a comma is only parentheses (the
+// alternative above). Its own rule, so that no accessor of typeExprPrimary
+// turns into a list.
+tupleType
+    : LB RB
+    | LB typeExpr COMMA (typeExpr (COMMA typeExpr)* COMMA?)? RB
     ;
 
 // A structurally-typed struct written inline: `{ x: real, y: real }`.
@@ -277,6 +287,7 @@ primaryExpr
     // whichever is listed first, so `lambda` has to come first here.
     : lambda
     | LB expr RB
+    | tupleExpr
     | doScope
     | TYPE typeExpr
     | TYPEOF LB expr RB
@@ -285,6 +296,14 @@ primaryExpr
     | arrayExpr
     | braceExpr
     | nameExpr
+    ;
+
+// A tuple value (docs/tuples.md), the same shapes as `tupleType`. A lambda's
+// parameter list and a call's argument list keep their meaning: `lambda` is
+// tried first, and arguments are parsed by `argList`, never by this rule.
+tupleExpr
+    : LB RB
+    | LB expr COMMA (expr (COMMA expr)* COMMA?)? RB
     ;
 
 subscriptExpr
@@ -446,6 +465,10 @@ expr
 
 variableCreation
     : variableMutabilitySpecifier stackref=STACKREF? comptime=COMPTIME? id (((COLON typeExpr)? EQUALS expr) | (COLON typeExpr)) SEMI? #VariableCreationStatementRule
+    // `let (a, b) = t;` binds every element of a tuple (docs/tuples.md). The
+    // names take the tuple's own shape: one name needs its comma, `(a,)`,
+    // since `(a)` would only be parentheses.
+    | variableMutabilitySpecifier LB id COMMA (id (COMMA id)* COMMA?)? RB (COLON typeExpr)? EQUALS expr SEMI? #TupleDestructuringStatementRule
     ;
 
 ifStatementConditionImpl

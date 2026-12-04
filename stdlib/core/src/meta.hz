@@ -21,6 +21,7 @@ namespace meta {
             hzstd_meta_type_category_dynamic_array = 16,
             hzstd_meta_type_category_deep = 17,
             hzstd_meta_type_category_tagged_union = 18,
+            hzstd_meta_type_category_tuple = 19,
         }
     }
 
@@ -44,5 +45,6 @@ namespace meta {
         DynamicArray = ffi.hzstd_meta_type_category_dynamic_array,
         Deep = ffi.hzstd_meta_type_category_deep,
         TaggedUnion = ffi.hzstd_meta_type_category_tagged_union,
+        Tuple = ffi.hzstd_meta_type_category_tuple,
     }
 }

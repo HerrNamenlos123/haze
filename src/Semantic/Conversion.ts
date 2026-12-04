@@ -1956,9 +1956,11 @@ export namespace Conversion {
         }
 
         // A value struct is copied into the const binding: no other reference
-        // to the copy can exist, so freezing it is always safe.
+        // to the copy can exist, so freezing it is always safe. A tuple is
+        // always such a value (docs/tuples.md).
         if (
-          resolvedSourceTypeDef.variant === Semantic.ENode.StructDatatype &&
+          (resolvedSourceTypeDef.variant === Semantic.ENode.StructDatatype ||
+            resolvedSourceTypeDef.variant === Semantic.ENode.TupleDatatype) &&
           resolvedSourceTypeUse.storage === EStorageClass.Value &&
           resolvedTargetTypeUse.mutability === EDatatypeMutability.Const
         ) {
@@ -3381,6 +3383,8 @@ export namespace Conversion {
       }
     } else if (def.variant === Semantic.ENode.FixedArrayDatatype) {
       result = isNocopyUse(sr, def.datatype);
+    } else if (def.variant === Semantic.ENode.TupleDatatype) {
+      result = def.elements.some((e) => isNocopyUse(sr, e));
     } else if (def.variant === Semantic.ENode.UntaggedUnionDatatype) {
       result = def.members.some((m) => isNocopyUse(sr, m));
     } else if (def.variant === Semantic.ENode.TaggedUnionDatatype) {
@@ -3407,6 +3411,7 @@ export namespace Conversion {
       case Semantic.ENode.StructDatatype:
         return use.storage === EStorageClass.Value && isNocopyType(sr, use.type);
       case Semantic.ENode.FixedArrayDatatype:
+      case Semantic.ENode.TupleDatatype:
       case Semantic.ENode.UntaggedUnionDatatype:
       case Semantic.ENode.TaggedUnionDatatype:
         // Always stored inline: the definition decides.
@@ -3638,6 +3643,11 @@ export namespace Conversion {
 
       case Semantic.ENode.FixedArrayDatatype:
         return typeSupportsComparison(sr, def.datatype, inProgress);
+
+      case Semantic.ENode.TupleDatatype:
+        return def.elements.every((e) =>
+          typeSupportsComparison(sr, e, inProgress)
+        );
 
       case Semantic.ENode.DynamicArrayDatatype:
       case Semantic.ENode.SliceDatatype:

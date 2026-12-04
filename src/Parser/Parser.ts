@@ -58,6 +58,9 @@ import {
   type ASTOptionalChainingExprMemberAccess,
   type ASTParam,
   type ASTParenthesisExpr,
+  type ASTTupleDestructuringStatement,
+  type ASTTupleLiteralExpr,
+  type ASTTupleTypeExpr,
   type ASTPostIncrExpr,
   type ASTPreIncrExpr,
   type ASTSpreadExpr,
@@ -193,6 +196,9 @@ import {
   type TypeExprContext,
   type TypeExprModifiedContext,
   type TypeExprPrimaryContext,
+  type TupleDestructuringStatementRuleContext,
+  type TupleExprContext,
+  type TupleTypeContext,
   type TypeExprSimpleContext,
   type TypeExprUnionContext,
   VariableConstContext,
@@ -556,6 +562,7 @@ class ASTBuilder extends HazeParserListener {
     ctx:
       | GlobalVariableDefinitionContext
       | VariableCreationStatementRuleContext
+      | TupleDestructuringStatementRuleContext
       | StructMemberContext
       | StructMemberInferredContext
   ): EVariableMutability {
@@ -1063,10 +1070,10 @@ class ASTBuilder extends HazeParserListener {
       return;
     }
 
-    if (ctx.anonStructType()) {
+    if (ctx.anonStructType() || ctx.tupleType()) {
       if (produced.length !== 1) {
         throw new InternalError(
-          "TypeExprPrimary anonStructType stack mismatch"
+          "TypeExprPrimary anonStructType/tupleType stack mismatch"
         );
       }
       this.stack.push(produced[0]);
@@ -1074,6 +1081,32 @@ class ASTBuilder extends HazeParserListener {
     }
 
     throw new InternalError("TypeExprPrimary produced unexpected children");
+  };
+
+  exitTupleType = (ctx: TupleTypeContext) => {
+    const start = this.getMark(ctx);
+    const produced = this.stack.splice(start);
+    if (produced.length !== ctx.typeExpr().length) {
+      throw new InternalError("TupleType stack mismatch");
+    }
+    this.stack.push({
+      variant: "TupleTypeExpr",
+      elements: produced as ASTExpr[],
+      sourceloc: this.loc(ctx),
+    } satisfies ASTTupleTypeExpr);
+  };
+
+  exitTupleExpr = (ctx: TupleExprContext) => {
+    const start = this.getMark(ctx);
+    const produced = this.stack.splice(start);
+    if (produced.length !== ctx.expr().length) {
+      throw new InternalError("TupleExpr stack mismatch");
+    }
+    this.stack.push({
+      variant: "TupleLiteralExpr",
+      elements: produced as ASTExpr[],
+      sourceloc: this.loc(ctx),
+    } satisfies ASTTupleLiteralExpr);
   };
 
   exitTypeExprSimple = (ctx: TypeExprSimpleContext) => {
@@ -2312,9 +2345,9 @@ class ASTBuilder extends HazeParserListener {
       return;
     }
 
-    if (ctx.doScope()) {
+    if (ctx.doScope() || ctx.tupleExpr()) {
       if (produced.length !== 1) {
-        throw new InternalError("PrimaryExpr doScope stack mismatch");
+        throw new InternalError("PrimaryExpr doScope/tupleExpr stack mismatch");
       }
 
       this.stack.push(produced[0]);
@@ -3048,6 +3081,32 @@ class ASTBuilder extends HazeParserListener {
       expr: expr,
       variableContext: EVariableContext.FunctionLocal,
     } satisfies ASTVariableDefinitionStatement);
+  };
+
+  exitTupleDestructuringStatementRule = (
+    ctx: TupleDestructuringStatementRuleContext
+  ) => {
+    const start = this.getMark(ctx);
+    const produced = this.stack.splice(start);
+
+    let i = 0;
+    let datatype: ASTExpr | undefined;
+    if (ctx.typeExpr()) {
+      datatype = produced[i++] as ASTExpr;
+    }
+    const expr = produced[i++] as ASTExpr;
+    if (i !== produced.length) {
+      throw new InternalError("TupleDestructuringStatementRule stack mismatch");
+    }
+
+    this.stack.push({
+      variant: "TupleDestructuringStatement",
+      mutability: this.mutability(ctx),
+      names: ctx.id().map((id) => id.getText()),
+      datatype: datatype,
+      expr: expr,
+      sourceloc: this.loc(ctx),
+    } satisfies ASTTupleDestructuringStatement);
   };
 
   exitVariableCreationStatement = (ctx: VariableCreationStatementContext) => {

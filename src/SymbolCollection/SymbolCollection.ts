@@ -14,6 +14,7 @@ import {
   type ASTStructMemberDefinition,
   type ASTSymbolDefinition,
   type ASTSymbolImport,
+  type ASTSymbolValueExpr,
   type ASTTaggedUnionTypeExpr,
   type ASTAliasDef,
   type ASTTypeDef,
@@ -53,7 +54,7 @@ import {
   type SourceLoc,
 } from "../shared/Errors";
 import { HazeErrorCode } from "../shared/ErrorCodes";
-import { makeTempId } from "../shared/store";
+import { makeTempId, makeTempName } from "../shared/store";
 
 const RESERVED_METHOD_NAMES = ["toString", "clone", "freezeClone"];
 
@@ -221,6 +222,10 @@ export namespace Collect {
     AttemptExpr,
     PreIncrExpr,
     PostIncrExpr,
+    // Tuples (docs/tuples.md)
+    TupleTypeDefinitionExpr,
+    TupleLiteralExpr,
+    TupleDestructuringStatement,
     // Specials
     ModuleImport,
     SymbolImport,
@@ -646,8 +651,20 @@ export namespace Collect {
     value: Collect.ExprId | null;
   };
 
+  // `let (a, b) = t;` is collected as three steps: the tuple bound to a
+  // hidden variable, this check, then one variable per name, initialized
+  // from a constant subscript of the hidden one. The check runs first, so
+  // that a wrong count names the destructuring and not a subscript.
+  export type TupleDestructuringStatement = BaseStatement & {
+    variant: ENode.TupleDestructuringStatement;
+    // The hidden variable, read.
+    tuple: Collect.ExprId;
+    nameCount: number;
+  };
+
   export type Statements =
     | ExprStatement
+    | TupleDestructuringStatement
     | InlineCStatement
     | ReturnStatement
     | RaiseStatement
@@ -670,7 +687,8 @@ export namespace Collect {
     | Omit<ForStatement, "owningScope">
     | Omit<ForEachStatement, "owningScope">
     | Omit<WhileStatement, "owningScope">
-    | Omit<VariableDefinitionStatement, "owningScope">;
+    | Omit<VariableDefinitionStatement, "owningScope">
+    | Omit<TupleDestructuringStatement, "owningScope">;
 
   /// ===============================================================
   /// ===                      Expressions                        ===
@@ -942,6 +960,20 @@ export namespace Collect {
     sourceloc: SourceLoc;
   };
 
+  // `()`, `(T,)`, `(A, B)` in type position (docs/tuples.md).
+  export type TupleTypeDefinitionExpr = {
+    variant: ENode.TupleTypeDefinitionExpr;
+    elements: Collect.ExprId[];
+    sourceloc: SourceLoc;
+  };
+
+  // `()`, `(a,)`, `(a, b)` as a value (docs/tuples.md).
+  export type TupleLiteralExpr = {
+    variant: ENode.TupleLiteralExpr;
+    elements: Collect.ExprId[];
+    sourceloc: SourceLoc;
+  };
+
   export type DynamicArrayTypeDefinitionExpr = {
     variant: ENode.DynamicArrayTypeDefinitionExpr;
     datatype: Collect.ExprId;
@@ -999,6 +1031,8 @@ export namespace Collect {
     | TaggedUnionTypeDefinitionExpr
     | PreIncrExpr
     | AnonStructTypeExpr
+    | TupleTypeDefinitionExpr
+    | TupleLiteralExpr
     | PostIncrExpr;
 
   export type ModuleImport = {
@@ -2844,6 +2878,102 @@ function collectScope(
         break;
       }
 
+      case "TupleDestructuringStatement": {
+        // See Collect.TupleDestructuringStatement.
+        const hiddenName = makeTempName();
+        const [, hiddenSymbolId] = defineVariableSymbol(
+          cc,
+          {
+            variant: Collect.ENode.VariableSymbol,
+            name: hiddenName,
+            comptime: false,
+            type: astStatement.datatype
+              ? collectExpr(cc, astStatement.datatype, {
+                  currentParentScope: blockScopeId,
+                })
+              : null,
+            mutability: EVariableMutability.Const,
+            globalValueInitializer: null,
+            variableContext: EVariableContext.FunctionLocal,
+            sourceloc: astStatement.sourceloc,
+          },
+          blockScopeId
+        );
+        addStatement(cc, blockScopeId, {
+          variant: Collect.ENode.VariableDefinitionStatement,
+          sourceloc: astStatement.sourceloc,
+          value: collectExpr(cc, astStatement.expr, {
+            currentParentScope: blockScopeId,
+          }),
+          comptime: false,
+          intrinsicTakeAddrOfValue: false,
+          stackref: false,
+          variableSymbol: hiddenSymbolId,
+        });
+        const readHidden = (): ASTSymbolValueExpr => ({
+          variant: "SymbolValueExpr",
+          name: hiddenName,
+          generics: [],
+          sourceloc: astStatement.sourceloc,
+        });
+        addStatement(cc, blockScopeId, {
+          variant: Collect.ENode.TupleDestructuringStatement,
+          sourceloc: astStatement.sourceloc,
+          tuple: collectExpr(cc, readHidden(), {
+            currentParentScope: blockScopeId,
+          }),
+          nameCount: astStatement.names.length,
+        });
+        astStatement.names.forEach((name, index) => {
+          const [, symbolId] = defineVariableSymbol(
+            cc,
+            {
+              variant: Collect.ENode.VariableSymbol,
+              name: name,
+              comptime: false,
+              type: null,
+              mutability: astStatement.mutability,
+              globalValueInitializer: null,
+              variableContext: EVariableContext.FunctionLocal,
+              sourceloc: astStatement.sourceloc,
+            },
+            blockScopeId
+          );
+          addStatement(cc, blockScopeId, {
+            variant: Collect.ENode.VariableDefinitionStatement,
+            sourceloc: astStatement.sourceloc,
+            value: collectExpr(
+              cc,
+              {
+                variant: "ArraySubscriptExpr",
+                expr: readHidden(),
+                indices: [
+                  {
+                    type: "index",
+                    value: {
+                      variant: "LiteralExpr",
+                      literal: {
+                        type: EPrimitive.int,
+                        unit: null,
+                        value: BigInt(index),
+                      },
+                      sourceloc: astStatement.sourceloc,
+                    },
+                  },
+                ],
+                sourceloc: astStatement.sourceloc,
+              },
+              { currentParentScope: blockScopeId }
+            ),
+            comptime: false,
+            intrinsicTakeAddrOfValue: false,
+            stackref: false,
+            variableSymbol: symbolId,
+          });
+        });
+        break;
+      }
+
       case "VariableDefinitionStatement": {
         const [_, variableSymbolId] = defineVariableSymbol(
           cc,
@@ -3923,6 +4053,22 @@ function collectExpr(
     // =================================================================================================================
     // =================================================================================================================
 
+    case "TupleTypeExpr": {
+      return Collect.makeExpr(cc, {
+        variant: Collect.ENode.TupleTypeDefinitionExpr,
+        elements: item.elements.map((e) => collectExpr(cc, e, args)),
+        sourceloc: item.sourceloc,
+      })[1];
+    }
+
+    case "TupleLiteralExpr": {
+      return Collect.makeExpr(cc, {
+        variant: Collect.ENode.TupleLiteralExpr,
+        elements: item.elements.map((e) => collectExpr(cc, e, args)),
+        sourceloc: item.sourceloc,
+      })[1];
+    }
+
     case "BinaryUnionTypeExpr": {
       return Collect.makeExpr(cc, {
         variant: Collect.ENode.UntaggedUnionTypeDefinitionExpr,
@@ -4225,6 +4371,13 @@ export function printCollectedDatatype(
       );
     }
 
+    case Collect.ENode.TupleTypeDefinitionExpr: {
+      const elements = type.elements.map((e) => printCollectedDatatype(cc, e));
+      return elements.length === 1
+        ? `(${elements[0]},)`
+        : `(${elements.join(", ")})`;
+    }
+
     case Collect.ENode.TaggedUnionTypeDefinitionExpr: {
       return (
         `${type.nodiscard ? "nodiscard " : ""}union {` +
@@ -4366,6 +4519,13 @@ export const printCollectedExpr = (
   switch (expr.variant) {
     case Collect.ENode.ParenthesisExpr: {
       return `(${printCollectedExpr(cc, expr.expr)})`;
+    }
+
+    case Collect.ENode.TupleLiteralExpr: {
+      const elements = expr.elements.map((e) => printCollectedExpr(cc, e));
+      return elements.length === 1
+        ? `(${elements[0]},)`
+        : `(${elements.join(", ")})`;
     }
 
     case Collect.ENode.BlockScopeExpr: {
@@ -4528,6 +4688,7 @@ export const printCollectedExpr = (
 
     case Collect.ENode.DynamicArrayTypeDefinitionExpr:
     case Collect.ENode.UntaggedUnionTypeDefinitionExpr:
+    case Collect.ENode.TupleTypeDefinitionExpr:
     case Collect.ENode.CallableTypeDefinitionExpr:
     case Collect.ENode.FunctionTypeDefinitionExpr:
     case Collect.ENode.TaggedUnionTypeDefinitionExpr: {
@@ -4692,6 +4853,13 @@ export const printCollectedStatement = (
 
     case Collect.ENode.InlineCStatement: {
       print(`__c__(${printCollectedExpr(cc, statement.expr)})`);
+      break;
+    }
+
+    case Collect.ENode.TupleDestructuringStatement: {
+      print(
+        `destructure ${printCollectedExpr(cc, statement.tuple)} into ${statement.nameCount}`
+      );
       break;
     }
 

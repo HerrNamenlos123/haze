@@ -420,6 +420,18 @@ function computeTypeDefFingerprintUncached(
       return state;
     }
 
+    case Semantic.ENode.TupleDatatype: {
+      let state = fnv1a64FoldString(fnv1a64Init(), "Tuple");
+      state = fnv1a64FoldBigint(state, BigInt(def.elements.length));
+      for (const element of def.elements) {
+        state = fnv1a64FoldBigint(
+          state,
+          computeTypeUseFingerprint(sr, element)
+        );
+      }
+      return state;
+    }
+
     case Semantic.ENode.DynamicArrayDatatype: {
       let state = fnv1a64FoldString(fnv1a64Init(), "DynamicArray");
       state = fnv1a64FoldBigint(

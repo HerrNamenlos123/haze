@@ -149,6 +149,8 @@ export namespace Semantic {
     PreIncrExpr,
     PostIncrExpr,
     ContextScopeExpr,
+    // A tuple type (docs/tuples.md). Last, so no other variant's number moves.
+    TupleDatatype,
     // Dummy
     Dummy,
   }
@@ -454,6 +456,24 @@ export namespace Semantic {
     concrete: boolean;
   };
 
+  /**
+   * `()`, `(A,)`, `(A, B)` (docs/tuples.md): a value type holding one value
+   * per element, in order. Lowered to a plain value struct whose member
+   * `tupleElementName(i)` holds element i; that name exists only below Haze,
+   * which reaches the elements by index. Interned by content, like an
+   * anonymous struct (makeTupleDatatypeAvailable).
+   */
+  export type TupleDatatypeDef = {
+    variant: ENode.TupleDatatype;
+    elements: TypeUseId[];
+    concrete: boolean;
+  };
+
+  /** The member of the lowered struct that holds element `index` of a tuple. */
+  export function tupleElementName(index: number): string {
+    return `_${index}`;
+  }
+
   export type UntaggedUnionDatatypeDef = {
     variant: ENode.UntaggedUnionDatatype;
     members: TypeUseId[];
@@ -555,6 +575,7 @@ export namespace Semantic {
     | EnumDatatypeDef
     | LiteralDatatypeDef
     | FixedArrayDatatypeDef
+    | TupleDatatypeDef
     | DynamicArrayDatatypeDef
     | SliceDatatypeDef
     | ShallowReactiveDatatypeDef
@@ -1316,6 +1337,7 @@ export namespace Semantic {
     // index could go stale, and neither showed up in the profile.
     fixedArrayTypeCache: Semantic.TypeDefId[];
     dynamicArrayTypeCache: Semantic.TypeDefId[];
+    tupleTypeCache: Semantic.TypeDefId[];
     typeInstanceCache: Map<
       Semantic.TypeDefId,
       Map<EDatatypeMutability, Map<EStorageClass, Semantic.TypeUseId>>
@@ -2128,6 +2150,7 @@ export namespace Semantic {
       deferredFunctionTypeCache: new Map(),
       fixedArrayTypeCache: [],
       dynamicArrayTypeCache: [],
+      tupleTypeCache: [],
       typeInstanceCache: new Map(),
 
       typeDefFingerprints: new Map(),
@@ -2696,6 +2719,14 @@ export namespace Semantic {
       case Semantic.ENode.FixedArrayDatatype:
         return `[${datatype.length}]${serializeTypeUse(sr, datatype.datatype)}`;
 
+      // As written, and re-parsable by a consumer of an exported signature.
+      case Semantic.ENode.TupleDatatype: {
+        const elements = datatype.elements.map((e) => serializeTypeUse(sr, e));
+        return elements.length === 1
+          ? `(${elements[0]},)`
+          : `(${elements.join(", ")})`;
+      }
+
       case Semantic.ENode.DynamicArrayDatatype:
         return `[](${serializeTypeUse(sr, datatype.datatype)})`;
 
@@ -3212,6 +3243,18 @@ export namespace Semantic {
       case Semantic.ENode.FixedArrayDatatype: {
         return {
           name: "A" + type.length + "_" + mangleTypeUse(sr, type.datatype).name,
+          wasMangled: true,
+        };
+      }
+
+      // "T" + count is a tagged union; "Tp" + count cannot be one.
+      case Semantic.ENode.TupleDatatype: {
+        return {
+          name:
+            "Tp" +
+            type.elements.length.toString() +
+            "_" +
+            type.elements.map((e) => mangleTypeUse(sr, e).name).join("_"),
           wasMangled: true,
         };
       }

@@ -285,6 +285,16 @@ export enum HazeErrorCode {
   DeclarationNamedContext = 7222, // 'context' names the current context and cannot be declared
   CptrToFunction = 7223, // A 'cptr' cannot be converted to a function type
   FunctionToCptrNeedsExplicitCast = 7224, // A function converts to 'cptr' only with an explicit 'as cptr'
+  TupleIndexOutOfRange = 7227, // Index '' is out of range for the tuple '' of length ''
+  TupleIndexNotInteger = 7228, // A tuple index must be an integer
+  TupleEmptyHasNoElement = 7229, // The empty tuple has no element, so there is no element type
+  TupleDynamicAccessOutsideFunction = 7230, // Indexing a tuple at run time is only possible inside a function body
+  TupleHasNoMember = 7231, // A tuple has no member named ''; its elements are reached by index
+  TupleElementIsAType = 7232, // '' is a type, not a value; a tuple type is written where a type is expected
+  TupleElementIsVoid = 7233, // 'void' has no value and cannot be a tuple element
+  TupleDestructuringNotATuple = 7234, // Only a tuple can be destructured
+  TupleDestructuringCountMismatch = 7235, // Destructuring binds '' names, but the tuple has '' elements
+  TupleDynamicIndexWrite = 7236, // An element of a tuple can only be written through an index known at compile time
   ThisDistroPackageManagerNotSupportedYetPlease = 8001, // This Distro/Package Manager is not supported yet, please report
   DeadCodeDetectedAndStripped = 9001, // Dead code detected and stripped
   EmbeddedFileSizeMBExceeds50MB = 9002, // Embedded file size ( MB) exceeds 50 MB:

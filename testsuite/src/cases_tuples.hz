@@ -1,0 +1,409 @@
+// ============================================================================
+// Tuples (docs/tuples.md).
+//
+//   * `()` is the empty tuple, `(a)` only parentheses, `(a,)` a tuple of one,
+//     `(a, b)` of two; the same forms are types. A lambda's parameter list and
+//     a call's argument list keep their meaning.
+//   * A tuple is a plain value type: copied, compared element by element,
+//     usable anywhere a type is (fields, arrays, unions, aliases, generics),
+//     across a module boundary too.
+//   * `t[i]` with `i` known at compile time is element i with its own type;
+//     with `i` known only at run time it is the union of the element types,
+//     and an index out of range panics like an array's.
+//   * `t.length`, `T.length`, `T.elements` (the element types) and
+//     `T.category`; `let (a, b) = t;`; `for x in t` (the union) and
+//     `for comptime x in t` (each exact type).
+//   * Everything checkable at compile time fails the compile: an index known
+//     at compile time that names no element, a destructuring that does not
+//     fit, a write through a run-time index, the empty tuple's missing
+//     element type.
+//
+// Per framework.hz, everything a running program can verify is bundled into
+// one compile-and-run case per topic; each must-fail-to-compile rule gets its
+// own.
+// ============================================================================
+
+namespace cases_tuples {
+
+    export fn register(s: mut testsuite.Suite) {
+
+        s.run(
+            "tuples: syntax, values, constant indexing, destructuring",
+            """
+type Pair = (int, str);
+
+struct Holder {
+    pair: Pair;
+    list: [](int, bool) = [];
+}
+
+struct Box<T> { value: T; }
+
+fn swap(p: (int, str)): (str, int) { return (p[1], p[0]); }
+fn count(t: (int, int)): int { return 1; }
+fn count(a: int, b: int): int { return 2; }
+fn first<A, B>(t: (A, B)): A { return t[0]; }
+fn makePair<A, B>(a: A, b: B): (A, B) { return (a, b); }
+fn lengthOf<T>(t: T): int { return t.length; }
+fn typeLength<T>(): int { return T.length; }
+fn maybe(flag: bool): (int, int) | none {
+    if flag { return (1, 2); }
+    return none;
+}
+
+fn main(): int {
+    // ── the four shapes, as values and as types ─────────────────────────────
+    let empty: () = ();
+    let one: (int,) = (5,);
+    let two: (int, str) = (1, "a");
+    let trailing = (1, 2,);
+    let grouped = (7);
+    let doubleGrouped = ((8));
+    fmt.println(f"shapes {empty.length} {one.length} {two.length} {trailing.length} {grouped} {doubleGrouped}");
+
+    // ── constant indices give each element its own type ─────────────────────
+    let t = (1, "two", true, 2.5);
+    let i0: int = t[0];
+    let i1: str = t[1];
+    let i2: bool = t[2];
+    let i3: real = t[3];
+    fmt.println(f"elements {i0} {i1} {i2} {i3} {t[1 + 1]}");
+    const comptime k = 1;
+    fmt.println(f"comptime index {t[k]} {t[k + 2]}");
+
+    // ── length is known at compile time ─────────────────────────────────────
+    let sized: [t.length]int = [0, 0, 0, 0];
+    fmt.println(f"length {t.length} {sized.length} {typeLength<(int, str, bool)>()} {typeLength<()>()}");
+
+    // ── a value: copied, written in place, compared ─────────────────────────
+    let a = (1, 2);
+    let b = a;
+    b[0] = 9;
+    b[1] += 5;
+    b[1]++;
+    fmt.println(f"copy {a[0]} {a[1]} {b[0]} {b[1]}");
+    fmt.println(f"equal {(1, "a") == (1, "a")} {(1, "a") == (1, "b")} {(1, "a") != (2, "a")} {() == ()}");
+
+    // ── destructuring ───────────────────────────────────────────────────────
+    let (x, y) = a;
+    const (name, number) = swap((4, "four"));
+    let (only,) = one;
+    let (p, q, r,): (int, str, bool) = (1, "q", false);
+    fmt.println(f"destructure {x} {y} {name} {number} {only} {p} {q} {r}");
+
+    // ── parentheses elsewhere keep their meaning ────────────────────────────
+    let withTupleParam = (pair: (int, str), d: int) => { return pair[0] + d; };
+    let returnsTuple = (v: int): (int, int) => (v, v * 2);
+    let untyped = (m: int, n: int) => m + n;
+    fmt.println(f"lambdas {withTupleParam((1, "x"), 2)} {returnsTuple(4)[1]} {untyped(1, 2)}");
+    fmt.println(f"arguments {count((1, 2))} {count(1, 2)}");
+
+    // ── nesting, aliases, fields, arrays, unions ────────────────────────────
+    let nested = ((1, 2), (3, (4, 5)));
+    fmt.println(f"nested {nested[0][1]} {nested[1][1][0]}");
+    let aliased: Pair = (3, "three");
+    fmt.println(f"alias {swap(aliased)[0]}");
+    let holder = Holder { pair: (9, "nine") };
+    holder.list.push((7, true));
+    holder.pair[0] = 10;
+    fmt.println(f"field {holder.pair[0]} {holder.pair[1]} {holder.list[0][0]} {holder.list.length}");
+    let list: [](int, str) = [(1, "a"), (2, "b")];
+    let joined = "";
+    for e in list { joined = joined + f"{e[0]}{e[1]}"; }
+    fmt.println(f"array {joined}");
+    let m = maybe(true);
+    if m is (int, int) {
+        fmt.println(f"union {m[0] + m[1]}");
+    }
+    fmt.println(f"none {maybe(false) is none}");
+
+    // ── the context types a literal ─────────────────────────────────────────
+    let typed: (i64, real) = (1, 2);
+    let widened: i64 = typed[0];
+    fmt.println(f"context {widened} {typed[1]}");
+
+    // ── closures copy a tuple like any value ────────────────────────────
+    let captured = (10, 20);
+    let sum = () => captured[0] + captured[1];
+    fmt.println(f"closure {sum()}");
+
+    // ── generics ────────────────────────────────────────────────────────────
+    let box = Box<(int, str)> { value: (1, "one") };
+    let made = makePair(1.5, true);
+    fmt.println(f"generics {box.value[1]} {first((5, "x"))} {first<int, bool>((4, false))} {made[0]} {made[1]} {lengthOf((1, 2, 3))}");
+    return 0;
+}
+""",
+            """
+shapes 0 1 2 2 7 8
+elements 1 two true 2.5 true
+comptime index two 2.5
+length 4 4 3 0
+copy 1 2 9 8
+equal true false true true
+destructure 1 2 four 4 5 1 q false
+lambdas 3 8 3
+arguments 1 2
+nested 2 4
+alias three
+field 10 nine 7 1
+array 1a2b
+union 3
+none true
+context 1 2
+closure 30
+generics one 5 4 1.5 true 3
+""");
+
+        s.run(
+            "tuples: run-time indexing, loops, introspection",
+            """
+fn describe(v: int | str | bool): str {
+    if v is int { return f"int {v}"; }
+    if v is str { return f"str {v}"; }
+    return f"bool {v}";
+}
+
+// One overload per element type: only an exact type picks one.
+fn kind(v: int): str { return "int"; }
+fn kind(v: str): str { return "str"; }
+fn kind(v: bool): str { return "bool"; }
+
+fn variantCount<T>(): int {
+    let n = 0;
+    for comptime V in T.variants { n = n + 1; }
+    return n;
+}
+
+fn elementNames<T>(): str {
+    let text = "";
+    for comptime E, i in T.elements { text = text + f"{i}:{E.prettyName} "; }
+    return text + T.elements[1].prettyName;
+}
+
+fn isTuple<T>(): bool {
+    if comptime T.category == meta.TypeCategory.Tuple { return true; }
+    return false;
+}
+
+ref struct Calls { n: int = 0; }
+
+fn main(): int {
+    let t = (1, "two", true);
+
+    // ── a run-time index yields the union of the element types ─────────────
+    let viaIndex = "";
+    for (let i = 0; i < t.length; i++) {
+        viaIndex = viaIndex + describe(t[i]) + ";";
+    }
+    fmt.println(f"index {viaIndex}");
+    let k = 2;
+    let element = t[k];
+    fmt.println(f"union {variantCount<typeof(element)>()} {element is bool}");
+
+    // Equal element types collapse, as in every union.
+    let same = (3, 4);
+    let plainInt: int = same[k - 1];
+    let mixed = (1, "x", 2);
+    let fromMixed = mixed[k];
+    fmt.println(f"collapse {plainInt} {variantCount<typeof(fromMixed)>()} {fromMixed is int}");
+
+    // Any integer type indexes.
+    let small: u8 = 1;
+    fmt.println(f"u8 {describe(t[small])}");
+
+    // The tuple and the index are evaluated once.
+    let calls = Calls {};
+    let nextIndex = () => { calls.n = calls.n + 1; return 1; };
+    let viaCall = t[nextIndex()];
+    fmt.println(f"once {describe(viaCall)} {calls.n}");
+
+    // ── out of range at run time panics like an array ──────────────────────
+    let far = 5;
+    let tooFar = attempt { let v = t[far]; "no panic" } recover e { e.message };
+    let below = -1;
+    let negative = attempt { let v = t[below]; "no panic" } recover e { e.message };
+    fmt.println(tooFar);
+    fmt.println(negative);
+
+    // ── loops ──────────────────────────────────────────────────────────────
+    let viaLoop = "";
+    for x in t { viaLoop = viaLoop + describe(x) + ";"; }
+    fmt.println(f"for {viaLoop}");
+    let indexed = "";
+    for x, i in t { indexed = indexed + f"{i}={describe(x)};"; }
+    fmt.println(f"for index {indexed}");
+    let stopped = "";
+    for x, i in t {
+        if i == 0 { continue; }
+        if i == 2 { break; }
+        stopped = stopped + describe(x);
+    }
+    fmt.println(f"continue break {stopped}");
+    let exact = "";
+    for comptime x, i in t { exact = exact + f"{i}={kind(x)};"; }
+    fmt.println(f"for comptime {exact}");
+    let iterations = 0;
+    for comptime x in () { iterations = iterations + 1; }
+    fmt.println(f"for comptime empty {iterations}");
+
+    // ── introspection ──────────────────────────────────────────────────────
+    fmt.println(f"elements {elementNames<(int, str)>()}");
+    fmt.println(f"category {isTuple<(int, str)>()} {isTuple<int>()}");
+    return 0;
+}
+""",
+            """
+index int 1;str two;bool true;
+union 3 true
+collapse 4 2 true
+u8 str two
+once str two 1
+tuple index out of range [5] with length 3
+tuple index out of range [-1] with length 3
+for int 1;str two;bool true;
+for index 0=int 1;1=str two;2=bool true;
+continue break str two
+for comptime 0=int;1=str;2=bool;
+for comptime empty 0
+elements 0:int 1:str str
+category true false
+""");
+
+        s.runWithModules(
+            "tuples: across a module boundary",
+            [
+                testsuite.TestModule {
+                    name: "pairs",
+                    source: """
+export type Pair = (int, str);
+export fn makePair(): Pair { return (3, "three"); }
+export fn total(t: (int, int)): int { return t[0] + t[1]; }
+export fn swap<A, B>(t: (A, B)): (B, A) { return (t[1], t[0]); }
+export fn at<T>(t: T, i: int): int | str { return t[i]; }
+""",
+                },
+            ],
+            """
+import pairs;
+fn main(): int {
+    let p = pairs.makePair();
+    let s = pairs.swap(p);
+    let (text, number) = s;
+    let local: pairs.Pair = (1, "one");
+    fmt.println(f"{pairs.total((2, 5))} {text} {number} {local[1]} {pairs.at((7, "x"), 1)}");
+    return 0;
+}
+""",
+            """
+7 three 3 one x
+""");
+
+        // ── each compile-time rule fails the compile ──────────────────────────
+
+        s.compileFails(
+            "tuples: a constant index past the end",
+            "fn main(): int { let t = (1, 2); let x = t[2]; return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleIndexOutOfRange)]);
+
+        s.compileFails(
+            "tuples: a negative constant index",
+            "fn main(): int { let t = (1, 2); let x = t[-1]; return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleIndexOutOfRange)]);
+
+        s.compileFails(
+            "tuples: a comptime variable as an index past the end",
+            "fn main(): int { let t = (1, 2); const comptime k = 3; let x = t[k]; return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleIndexOutOfRange)]);
+
+        s.compileFails(
+            "tuples: a for comptime index past the end",
+            "fn main(): int { let t = (1, 2); for comptime x, i in t { let y = t[i + 1]; } return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleIndexOutOfRange)]);
+
+        s.compileFails(
+            "tuples: an element type index past the end",
+            "fn f<T>(): str { return T.elements[2].prettyName; } fn main(): int { fmt.println(f<(int, str)>()); return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleIndexOutOfRange)]);
+
+        s.compileFails(
+            "tuples: destructuring with too few names",
+            "fn main(): int { let (a, b) = (1, 2, 3); return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleDestructuringCountMismatch)]);
+
+        s.compileFails(
+            "tuples: destructuring with too many names",
+            "fn main(): int { let (a, b, c) = (1, 2); return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleDestructuringCountMismatch)]);
+
+        s.compileFails(
+            "tuples: destructuring something that is not a tuple",
+            "fn main(): int { let arr: []int = [1, 2]; let (a, b) = arr; return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleDestructuringNotATuple)]);
+
+        s.compileFails(
+            "tuples: one name without its comma is only parentheses",
+            "fn main(): int { let (a) = (1,); return 0; }",
+            [testsuite.mustHave(errorcodes.Code.SyntaxError)]);
+
+        s.compileFails(
+            "tuples: a write through a run-time index",
+            "fn main(): int { let t = (1, \"a\"); let i = 0; t[i] = 5; return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleDynamicIndexWrite)]);
+
+        s.compileFails(
+            "tuples: a compound write through a run-time index",
+            "fn main(): int { let t = (1, 2); let i = 0; t[i] += 5; return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleDynamicIndexWrite)]);
+
+        s.compileFails(
+            "tuples: an increment through a run-time index",
+            "fn main(): int { let t = (1, 2); let i = 0; t[i]++; return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleDynamicIndexWrite)]);
+
+        s.compileFails(
+            "tuples: a run-time index yields the union, not one element type",
+            "fn main(): int { let t = (1, \"a\"); let i = 0; let x: int = t[i]; return 0; }",
+            [testsuite.mustHave(errorcodes.Code.NoSuitableConversionFound)]);
+
+        s.compileFails(
+            "tuples: a run-time index into the empty tuple",
+            "fn main(): int { let t = (); let i = 0; let x = t[i]; return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleEmptyHasNoElement)]);
+
+        s.compileFails(
+            "tuples: a for loop over the empty tuple",
+            "fn main(): int { for x in () { } return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleEmptyHasNoElement)]);
+
+        s.compileFails(
+            "tuples: a constant index that is not an integer",
+            "fn main(): int { let t = (1, 2); let x = t[\"a\"]; return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleIndexNotInteger)]);
+
+        s.compileFails(
+            "tuples: a run-time index that is not an integer",
+            "fn main(): int { let t = (1, 2); let f = 1.5; let x = t[f]; return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleIndexNotInteger)]);
+
+        s.compileFails(
+            "tuples: no member names, not even the generated ones",
+            "fn main(): int { let t = (1, 2); let x = t._0; return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleHasNoMember)]);
+
+        s.compileFails(
+            "tuples: a tuple type has length and elements only",
+            "fn f<T>(): int { return T.size; } fn main(): int { return f<(int, str)>(); }",
+            [testsuite.mustHave(errorcodes.Code.TupleHasNoMember)]);
+
+        s.compileFails(
+            "tuples: a type is not a tuple element value",
+            "fn main(): int { let x = (int, str); return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleElementIsAType)]);
+
+        s.compileFails(
+            "tuples: void is no element type",
+            "fn f(x: (void, int)) {} fn main(): int { return 0; }",
+            [testsuite.mustHave(errorcodes.Code.TupleElementIsVoid)]);
+    }
+}

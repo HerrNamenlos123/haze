@@ -559,3 +559,107 @@ describe("extern C function types, in both parsers", () => {
     expect([error.line, error.column]).toEqual([1, 16]);
   });
 });
+
+/** Every node of one variant in an AST, in walk order. */
+function nodesOf(ast: unknown, variant: string): Record<string, unknown>[] {
+  const found: Record<string, unknown>[] = [];
+  const walk = (node: unknown) => {
+    if (node === null || typeof node !== "object") {
+      return;
+    }
+    const record = node as Record<string, unknown>;
+    if (record["variant"] === variant) {
+      found.push(record);
+    }
+    for (const [key, value] of Object.entries(record)) {
+      if (key !== "sourceloc") {
+        walk(value);
+      }
+    }
+  };
+  walk(ast);
+  return found;
+}
+
+describe("tuples, in both parsers (docs/tuples.md)", () => {
+  useBothParsers();
+
+  const tupleSizes = async (source: string, variant: string) =>
+    nodesOf(await parseBoth(source), variant).map(
+      (n) => (n["elements"] as unknown[]).length
+    );
+
+  test("values: (), (a,), (a, b), (a, b,), nested", async () => {
+    const sizes = await tupleSizes(
+      "fn f() { let a = (); let b = (x,); let c = (x, y); let d = (x, y,); let e = ((x, y), z); }",
+      "TupleLiteralExpr"
+    );
+    expect(sizes).toEqual([0, 1, 2, 2, 2, 2]);
+  });
+
+  test("values: (a) is only parentheses", async () => {
+    const ast = await parseBoth("fn f() { let a = (x); let b = ((x)); }");
+    expect(nodesOf(ast, "TupleLiteralExpr")).toEqual([]);
+    expect(nodesOf(ast, "ParenthesisExpr").length).toBe(3);
+  });
+
+  test("types: (), (T,), (A, B), nested; (T) is only parentheses", async () => {
+    const sizes = await tupleSizes(
+      "type A = (); type B = (int,); type C = (int, str); type D = ((int, str), bool,); type E = (int);",
+      "TupleTypeExpr"
+    );
+    expect(sizes).toEqual([0, 1, 2, 2, 2]);
+  });
+
+  test("types: function types keep their parentheses", async () => {
+    const ast = await parseBoth(
+      "type F = () => int; type G = (a: int, b: str) => (int, str); type H = (t: (int, str)) -> ();"
+    );
+    // `=>` makes a callable type, `->` a function type.
+    expect(nodesOf(ast, "CallableTypeExpr").length).toBe(2);
+    expect(nodesOf(ast, "FunctionTypeExpr").length).toBe(1);
+    expect(
+      nodesOf(ast, "TupleTypeExpr").map((n) => (n["elements"] as []).length)
+    ).toEqual([2, 2, 0]);
+  });
+
+  test("lambdas keep their parameter lists; a parameter may take a tuple", async () => {
+    const ast = await parseBoth(
+      "fn f() { let a = (p: (int, str), d) => {}; let b = (x, y) => x; let c = () => 1; let d = (x): (int, str) => (x, \"s\"); }"
+    );
+    expect(nodesOf(ast, "LambdaExpr").length).toBe(4);
+    expect(
+      nodesOf(ast, "TupleTypeExpr").map((n) => (n["elements"] as []).length)
+    ).toEqual([2, 2]);
+    expect(
+      nodesOf(ast, "TupleLiteralExpr").map((n) => (n["elements"] as []).length)
+    ).toEqual([2]);
+  });
+
+  test("calls keep their argument lists; a tuple argument has its own parentheses", async () => {
+    const ast = await parseBoth("fn f() { g((1, 2)); g(1, 2); }");
+    const calls = nodesOf(ast, "ExprCallExpr");
+    expect(calls.map((c) => (c["arguments"] as []).length)).toEqual([1, 2]);
+    expect(nodesOf(ast, "TupleLiteralExpr").length).toBe(1);
+  });
+
+  test("destructuring: let, const, one name with its comma, an annotation", async () => {
+    const ast = await parseBoth(
+      "fn f() { let (a, b) = t; const (c,) = t; let (d, e,): (int, str) = t; }"
+    );
+    const statements = nodesOf(ast, "TupleDestructuringStatement");
+    expect(statements.map((s) => s["names"])).toEqual([
+      ["a", "b"],
+      ["c"],
+      ["d", "e"],
+    ]);
+    expect(nodesOf(ast, "TupleTypeExpr").length).toBe(1);
+  });
+
+  test("destructuring: one name without its comma, or none, is rejected", async () => {
+    for (const source of ["fn f() { let (a) = t; }", "fn f() { let () = t; }"]) {
+      expect("error" in parseWithAntlr(source)).toBe(true);
+      expect("error" in (await parseWithNative(source))).toBe(true);
+    }
+  });
+});

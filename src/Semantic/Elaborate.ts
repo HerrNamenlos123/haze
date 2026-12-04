@@ -59,6 +59,7 @@ import {
   evalCT,
   evalCTMemberAccess,
   EvalCTFENumericValue,
+  getLiteralIntegerValue,
 } from "./CTFE";
 import {
   makeCallableDatatypeAvailable,
@@ -67,6 +68,7 @@ import {
   makeFunctionDatatypeAvailable,
   makeRawFunctionDatatypeAvailable,
   makeStackArrayDatatypeAvailable,
+  makeTupleDatatypeAvailable,
   makeTypeUse,
   rejectNamespaceAsValueType,
 } from "./LookupDatatype";
@@ -176,18 +178,22 @@ type UnionDispatchVariant = {
   label: string | null;
 };
 
-// The union value a member is accessed across, bound so that it is
-// evaluated once however many branches refer to it.
-type UnionDispatchReceiver = {
+// A value a dispatch reads in every branch (a union a member is accessed
+// across, a tuple indexed at run time), bound so that it is evaluated once
+// however many branches refer to it.
+type DispatchReceiver = {
   // Runs before the dispatch: binds a receiver that is not an lvalue path
   // to a temporary. Empty for an lvalue path, which is re-read instead.
   prelude: Semantic.StatementId[];
-  // A fresh expression of the union value, one per use.
+  // A fresh expression of the value, one per use.
   ref: () => Semantic.ExprId;
   // The dispatch works on a copy, so a write through it would be lost.
   isTemporary: boolean;
   source: Semantic.Expression;
   sourceId: Semantic.ExprId;
+};
+
+type UnionDispatchReceiver = DispatchReceiver & {
   variants: UnionDispatchVariant[];
 };
 
@@ -3603,6 +3609,50 @@ export class SemanticElaborator {
       );
     }
 
+    // A tuple is compared element by element, like a struct member by
+    // member; `()` has one value, so it always equals itself.
+    if (def.variant === Semantic.ENode.TupleDatatype) {
+      if (def.elements.length === 0) {
+        return this.sr.b.literal(
+          operation === EBinaryOperation.Equal,
+          sourceloc
+        );
+      }
+      const parts = def.elements.map((elementType, i) => {
+        const l = this.sr.b.memberAccessRaw(
+          leftId,
+          Semantic.tupleElementName(i),
+          elementType,
+          true,
+          sourceloc
+        )[1];
+        const r = this.sr.b.memberAccessRaw(
+          rightId,
+          Semantic.tupleElementName(i),
+          elementType,
+          true,
+          sourceloc
+        )[1];
+        return this.compareElaboratedExprs(
+          l,
+          r,
+          EBinaryOperation.Equal,
+          sourceloc,
+          inference
+        )[1];
+      });
+      const allEqual = this.sr.b.binaryAnd(parts, sourceloc);
+      if (operation === EBinaryOperation.Equal) {
+        return allEqual;
+      }
+      return this.sr.b.unaryExpr(
+        allEqual[1],
+        EUnaryOperation.Negate,
+        this.sr.b.boolType(),
+        sourceloc
+      );
+    }
+
     if (def.variant !== Semantic.ENode.StructDatatype) {
       return null;
     }
@@ -4094,6 +4144,15 @@ export class SemanticElaborator {
 
       case Collect.ENode.ParenthesisExpr:
         return this.parenthesisExpr(expr, inference);
+
+      case Collect.ENode.TupleLiteralExpr:
+        return this.tupleLiteral(expr, inference);
+
+      case Collect.ENode.TupleTypeDefinitionExpr:
+        return this.sr.b.datatypeUseAsValue(
+          this.elaborateDatatype(exprId),
+          expr.sourceloc
+        );
 
       case Collect.ENode.BlockScopeExpr:
         return this.blockScopeExpr(expr, inference);
@@ -8106,6 +8165,25 @@ export class SemanticElaborator {
           inner(patternDef.datatype, argTypeDef.datatype)
         );
       }
+      // A tuple pattern, `(A, B)`, matches a tuple of the same length
+      // element by element.
+      case Semantic.ENode.TupleDatatype: {
+        if (
+          argTypeDef.variant !== Semantic.ENode.TupleDatatype ||
+          patternDef.elements.length !== argTypeDef.elements.length
+        ) {
+          return false;
+        }
+        // Every element is walked, so a failing one still leaves the others'
+        // deductions recorded, as the struct generics case does.
+        let all = true;
+        patternDef.elements.forEach((element, i) => {
+          if (!inner(element, argTypeDef.elements[i])) {
+            all = false;
+          }
+        });
+        return all;
+      }
       case Semantic.ENode.DynamicArrayDatatype: {
         return (
           argTypeDef.variant === Semantic.ENode.DynamicArrayDatatype &&
@@ -11797,6 +11875,20 @@ export class SemanticElaborator {
         return this.sr.b.untaggedUnionTypeUse(rawMembers, type.sourceloc);
       }
 
+      case Collect.ENode.TupleTypeDefinitionExpr: {
+        const elements = type.elements.map((e) => {
+          const element = this.elaborateDatatype(e);
+          this.rejectVoidTupleElement(element, type.sourceloc);
+          return element;
+        });
+        return makeTupleDatatypeAvailable(
+          this.sr,
+          elements,
+          EDatatypeMutability.Default,
+          type.sourceloc
+        );
+      }
+
       case Collect.ENode.TaggedUnionTypeDefinitionExpr: {
         const rawMembers = type.members.map((m) => ({
           tag: m.tag,
@@ -11974,6 +12066,7 @@ export class SemanticElaborator {
     const [targetExpr, targetExprId] = this.expr(assignment.expr, {
       unsafe: inference?.unsafe,
     });
+    this.rejectTupleDynamicWrite(targetExprId, assignment.sourceloc);
 
     // A field accessed across a union with a different type per variant:
     // assign every variant's own field, the value converted for each.
@@ -12444,6 +12537,7 @@ export class SemanticElaborator {
     const [exprNode, exprId] = this.expr(preIncr.expr, {
       unsafe: inference?.unsafe,
     });
+    this.rejectTupleDynamicWrite(exprId, preIncr.sourceloc);
 
     // Across a union with a different type per variant: every variant's own
     // field (see assignmentExpr).
@@ -12510,6 +12604,7 @@ export class SemanticElaborator {
     const [exprNode, exprId] = this.expr(postIncr.expr, {
       unsafe: inference?.unsafe,
     });
+    this.rejectTupleDynamicWrite(exprId, postIncr.sourceloc);
 
     // Across a union with a different type per variant: every variant's own
     // field (see assignmentExpr).
@@ -13817,6 +13912,15 @@ export class SemanticElaborator {
             unit: null,
             value: resolvedTypeDef.length,
           },
+          sourceloc
+        );
+      }
+
+      if (resolvedTypeDef.variant === Semantic.ENode.TupleDatatype) {
+        return this.tupleTypeMember(
+          resolvedTypeDef,
+          expr.type,
+          name,
           sourceloc
         );
       }
@@ -15144,6 +15248,22 @@ export class SemanticElaborator {
         sourceloc,
         HazeErrorCode.DatatypeDoesNotHaveMemberNamed3
       );
+    } else if (exprType.variant === Semantic.ENode.TupleDatatype) {
+      if (name === "length") {
+        return this.sr.b.literalValue(
+          {
+            type: EPrimitive.int,
+            unit: null,
+            value: BigInt(exprType.elements.length),
+          },
+          sourceloc
+        );
+      }
+      throw new CompilerError(
+        `A tuple has no member named '${name}': '${Semantic.serializeTypeUse(this.sr, expr.type)}' reaches its elements by index, as in 't[0]'`,
+        sourceloc,
+        HazeErrorCode.TupleHasNoMember
+      );
     } else if (exprType.variant === Semantic.ENode.FixedArrayDatatype) {
       if (name === "length") {
         return this.sr.b.literalValue(
@@ -15251,6 +15371,9 @@ export class SemanticElaborator {
   // be selected as one lvalue. The key is the combined value; a later member
   // access, write or `?.` on it is fused into the variants.
   unionMethodCallDispatches = new Map<Semantic.ExprId, UnionDispatch>();
+  // Values a tuple yielded for an index known only at run time: copies,
+  // which a write must not target (rejectTupleDynamicWrite).
+  tupleDynamicElements = new Set<Semantic.ExprId>();
   unionFieldDispatches = new Map<Semantic.ExprId, UnionDispatch>();
 
   resolveUnionMemberAccess(
@@ -15968,6 +16091,18 @@ export class SemanticElaborator {
     variants: UnionDispatchVariant[],
     sourceloc: SourceLoc
   ): UnionDispatchReceiver {
+    return {
+      ...this.bindDispatchReceiver(unionId, sourceloc),
+      variants: variants,
+    };
+  }
+
+  // Bind a value a dispatch reads in every branch: a union accessed across,
+  // a tuple indexed at run time. As for bindUnionDispatchReceiver.
+  private bindDispatchReceiver(
+    unionId: Semantic.ExprId,
+    sourceloc: SourceLoc
+  ): DispatchReceiver {
     const source = this.sr.exprNodes.get(unionId);
     if (this.isStableLvaluePath(unionId)) {
       return {
@@ -15976,7 +16111,6 @@ export class SemanticElaborator {
         isTemporary: source.isTemporary,
         source: source,
         sourceId: unionId,
-        variants: variants,
       };
     }
 
@@ -16014,7 +16148,6 @@ export class SemanticElaborator {
       isTemporary: true,
       source: source,
       sourceId: unionId,
-      variants: variants,
     };
   }
 
@@ -16151,8 +16284,42 @@ export class SemanticElaborator {
   ): [Semantic.Expression, Semantic.ExprId] {
     const variants = receiver.variants;
     assert(values.length === variants.length && values.length >= 2);
+    const last = variants.length - 1;
+    // The last variant needs no test: it is the only one left.
+    return this.buildDispatch(
+      receiver.prelude,
+      [receiver.source],
+      variants.slice(0, last).map((v, i) => ({
+        condition: this.unionDispatchCondition(receiver, v),
+        value: values[i],
+      })),
+      { kind: "value", value: values[last] },
+      resultType,
+      sourceloc
+    );
+  }
 
-    const statements = [...receiver.prelude];
+  // One value per branch, chosen by the first condition that holds:
+  //
+  //   { <prelude>; let r: T;
+  //     if (c0) { r = v0; } else if ... else { <otherwise> }
+  //     r }
+  //
+  // `otherwise` is either one more value (a union's last variant) or
+  // statements that never fall through (a tuple index out of range panics,
+  // tupleDispatch). `sources` are the expressions the prelude evaluates once.
+  private buildDispatch(
+    prelude: Semantic.StatementId[],
+    sources: Semantic.Expression[],
+    branches: { condition: Semantic.ExprId; value: Semantic.ExprId | null }[],
+    otherwise:
+      | { kind: "value"; value: Semantic.ExprId | null }
+      | { kind: "statements"; statements: Semantic.StatementId[] },
+    resultType: Semantic.TypeUseId,
+    sourceloc: SourceLoc
+  ): [Semantic.Expression, Semantic.ExprId] {
+    assert(branches.length >= 1);
+    const statements = [...prelude];
     let resultVariableId: Semantic.SymbolId | null = null;
     if (!Conversion.isVoidById(this.sr, resultType)) {
       const [resultVariable, id] = this.sr.b.addSymbol(this.sr, {
@@ -16219,25 +16386,39 @@ export class SemanticElaborator {
       )[1];
     };
 
-    const last = variants.length - 1;
+    const otherwiseBlock =
+      otherwise.kind === "value"
+        ? branch(otherwise.value)
+        : this.sr.b.blockScope(
+            otherwise.statements,
+            this.sr.b.noneExpr()[1],
+            sourceloc
+          )[1];
     statements.push(
       this.sr.b.addStatement(this.sr, {
         variant: Semantic.ENode.IfStatement,
         isLetBinding: false,
-        condition: this.unionDispatchCondition(receiver, variants[0]),
-        thenBlock: branch(values[0]),
-        elseIfs: variants.slice(1, last).map((v, i) => ({
-          condition: this.unionDispatchCondition(receiver, v),
-          thenBlock: branch(values[i + 1]),
+        condition: branches[0].condition,
+        thenBlock: branch(branches[0].value),
+        elseIfs: branches.slice(1).map((b) => ({
+          condition: b.condition,
+          thenBlock: branch(b.value),
         })),
-        else: branch(values[last]),
+        else: otherwiseBlock,
         sourceloc: sourceloc,
       })[1]
     );
 
     const flow = Semantic.FlowResult.empty();
-    flow.addExitFlows(receiver.source.flow);
-    let writes = receiver.source.writes;
+    let writes = Semantic.WriteResult.empty();
+    for (const source of sources) {
+      flow.addExitFlows(source.flow);
+      writes = writes.withAll(source.writes);
+    }
+    const values = branches.map((b) => b.value);
+    if (otherwise.kind === "value") {
+      values.push(otherwise.value);
+    }
     for (const valueId of values) {
       if (valueId === null) {
         flow.add(Semantic.FlowType.Fallthrough);
@@ -17388,6 +17569,9 @@ export class SemanticElaborator {
 
       case Semantic.ENode.FixedArrayDatatype:
         return "Array";
+
+      case Semantic.ENode.TupleDatatype:
+        return "Tuple";
 
       case Semantic.ENode.DynamicArrayDatatype:
         return "DynamicArray";
@@ -18879,6 +19063,43 @@ export class SemanticElaborator {
       // =================================================================================================================
       // =================================================================================================================
 
+      // See Collect.TupleDestructuringStatement: the hidden variable is bound
+      // already, the names follow; this only checks that they fit.
+      case Collect.ENode.TupleDestructuringStatement: {
+        const [, tupleId] = this.expr(s.tuple, undefined);
+        // The tuple as written: without the hidden binding's `const`.
+        const tupleTypeText = Semantic.serializeTypeDef(
+          this.sr,
+          this.sr.typeUseNodes.get(
+            this.resolveAlias(this.sr.exprNodes.get(tupleId).type)
+          ).type
+        );
+        const tuple = this.tupleTypeOf(tupleId);
+        if (!tuple) {
+          throw new CompilerError(
+            `Only a tuple can be destructured, not '${tupleTypeText}'`,
+            s.sourceloc,
+            HazeErrorCode.TupleDestructuringNotATuple
+          );
+        }
+        if (tuple.elements.length !== s.nameCount) {
+          throw new CompilerError(
+            `Destructuring binds ${s.nameCount} ${s.nameCount === 1 ? "name" : "names"}, but '${tupleTypeText}' has ${tuple.elements.length} ${tuple.elements.length === 1 ? "element" : "elements"}`,
+            s.sourceloc,
+            HazeErrorCode.TupleDestructuringCountMismatch
+          );
+        }
+        return {
+          statementId: this.sr.b.addStatement(this.sr, {
+            variant: Semantic.ENode.ExprStatement,
+            expr: this.sr.b.noneExpr()[1],
+            sourceloc: s.sourceloc,
+          })[1],
+          flow: Semantic.FlowResult.fallthrough(),
+          writes: Semantic.WriteResult.empty(),
+        };
+      }
+
       case Collect.ENode.ForEachStatement: {
         if (s.comptime) {
           const valueId = this.expr(s.value, undefined)[1];
@@ -19064,6 +19285,16 @@ export class SemanticElaborator {
             };
           }
 
+          const comptimeTuple = this.tupleTypeOf(valueId);
+          if (comptimeTuple) {
+            return this.comptimeForEachOverTuple(
+              s,
+              valueId,
+              comptimeTuple,
+              inference
+            );
+          }
+
           const r = EvalCTFE(this.sr, valueId);
           if (!r.ok) {
             throw new CompilerError(
@@ -19227,6 +19458,11 @@ export class SemanticElaborator {
           this.sr.e.resolveAlias(arrayExpr.type)
         );
         const arrayType = this.sr.typeDefNodes.get(arrayTypeUse.type);
+
+        const loopTuple = this.tupleTypeOf(arrayExprId);
+        if (loopTuple) {
+          return this.forEachOverTuple(s, arrayExprId, loopTuple, inference);
+        }
 
         // Step 2: Validate it's an array and extract element type
         if (
@@ -21343,6 +21579,775 @@ export class SemanticElaborator {
     }
   }
 
+  // ── Tuples (docs/tuples.md) ────────────────────────────────────────────
+
+  // The compile-time-only type of a type value (hzstd_meta_type_t).
+  private isMetaTypeValueType(typeUseId: Semantic.TypeUseId): boolean {
+    const def = this.sr.typeDefNodes.get(
+      this.sr.typeUseNodes.get(this.resolveAlias(typeUseId)).type
+    );
+    return (
+      def.variant === Semantic.ENode.StructDatatype &&
+      def.originalCollectedDefinition === (-1 as Collect.TypeDefId) &&
+      def.name === "hzstd_meta_type_t"
+    );
+  }
+
+  // The tuple type of an elaborated value, aliases resolved, or null.
+  private tupleTypeOf(exprId: Semantic.ExprId): Semantic.TupleDatatypeDef | null {
+    const def = this.sr.typeDefNodes.get(
+      this.sr.typeUseNodes.get(
+        this.resolveAlias(this.sr.exprNodes.get(exprId).type)
+      ).type
+    );
+    return def.variant === Semantic.ENode.TupleDatatype ? def : null;
+  }
+
+  private rejectVoidTupleElement(
+    typeUseId: Semantic.TypeUseId,
+    sourceloc: SourceLoc
+  ) {
+    if (Conversion.isVoidById(this.sr, typeUseId)) {
+      throw new CompilerError(
+        "'void' has no value and cannot be a tuple element",
+        sourceloc,
+        HazeErrorCode.TupleElementIsVoid
+      );
+    }
+  }
+
+  // The index's value when it is known at compile time, which is exactly what
+  // CTFE evaluates: literals, comptime variables, generic value parameters,
+  // `for comptime` indices and arithmetic on those. null: known only at run
+  // time.
+  private compileTimeTupleIndex(indexId: Semantic.ExprId): bigint | null {
+    const ct = evalCT(this.sr, indexId);
+    if (ct === null) {
+      return null;
+    }
+    if (ct.kind === "int") {
+      return ct.value;
+    }
+    if (ct.kind === "type") {
+      const def = this.sr.typeDefNodes.get(
+        this.sr.typeUseNodes.get(ct.typeUseId).type
+      );
+      if (def.variant === Semantic.ENode.LiteralDatatype) {
+        const value = getLiteralIntegerValue(def.literalValue);
+        if (value) {
+          return value[0];
+        }
+      }
+    }
+    throw new CompilerError(
+      "A tuple index must be an integer",
+      this.sr.exprNodes.get(indexId).sourceloc,
+      HazeErrorCode.TupleIndexNotInteger
+    );
+  }
+
+  // `t[i]` with `i` known at compile time: element i, with its own type.
+  private tupleElement(
+    tupleId: Semantic.ExprId,
+    tuple: Semantic.TupleDatatypeDef,
+    index: bigint,
+    sourceloc: SourceLoc
+  ): [Semantic.Expression, Semantic.ExprId] {
+    if (index < 0n || index >= BigInt(tuple.elements.length)) {
+      throw new CompilerError(
+        `Index ${index} is out of range for the tuple '${Semantic.serializeTypeUse(this.sr, this.sr.exprNodes.get(tupleId).type)}' of length ${tuple.elements.length}`,
+        sourceloc,
+        HazeErrorCode.TupleIndexOutOfRange
+      );
+    }
+    const i = Number(index);
+    return this.sr.b.memberAccessRaw(
+      tupleId,
+      Semantic.tupleElementName(i),
+      tuple.elements[i],
+      this.sr.exprNodes.get(tupleId).isTemporary,
+      sourceloc
+    );
+  }
+
+  // The union of a tuple's element types: what a run-time index yields.
+  private tupleElementUnion(
+    tupleId: Semantic.ExprId,
+    tuple: Semantic.TupleDatatypeDef,
+    what: string,
+    sourceloc: SourceLoc
+  ): Semantic.TypeUseId {
+    if (tuple.elements.length === 0) {
+      throw new CompilerError(
+        `${what} the empty tuple '()': it has no element, so there is no element type`,
+        sourceloc,
+        HazeErrorCode.TupleEmptyHasNoElement
+      );
+    }
+    if (!this.inFunction) {
+      throw new CompilerError(
+        `${what} a tuple is only possible inside a function body`,
+        sourceloc,
+        HazeErrorCode.TupleDynamicAccessOutsideFunction
+      );
+    }
+    void tupleId;
+    return this.sr.b.untaggedUnionTypeUse(tuple.elements, sourceloc);
+  }
+
+  // `t[i]` with `i` known only at run time: the element as the union of all
+  // element types, chosen by comparing the index, and a panic when it is out
+  // of range.
+  private tupleDynamicElement(
+    tupleId: Semantic.ExprId,
+    tuple: Semantic.TupleDatatypeDef,
+    indexId: Semantic.ExprId,
+    sourceloc: SourceLoc
+  ): [Semantic.Expression, Semantic.ExprId] {
+    const resultType = this.tupleElementUnion(
+      tupleId,
+      tuple,
+      "Indexing at run time",
+      sourceloc
+    );
+    const indexDef = this.sr.typeDefNodes.get(
+      this.sr.typeUseNodes.get(
+        this.resolveAlias(this.sr.exprNodes.get(indexId).type)
+      ).type
+    );
+    if (
+      indexDef.variant !== Semantic.ENode.PrimitiveDatatype ||
+      !Conversion.isInteger(indexDef.primitive)
+    ) {
+      throw new CompilerError(
+        "A tuple index must be an integer",
+        sourceloc,
+        HazeErrorCode.TupleIndexNotInteger
+      );
+    }
+    // Evaluated once, into an `int` the out-of-range panic can print.
+    const intType = makePrimitiveAvailable(
+      this.sr,
+      EPrimitive.int,
+      EDatatypeMutability.Default,
+      sourceloc
+    );
+    const indexSymbolId = this.loopLocal(
+      makeTempName(),
+      intType,
+      EVariableMutability.Default,
+      sourceloc
+    );
+    const indexBinding = this.localDefinition(
+      indexSymbolId,
+      Conversion.MakeConversionOrThrow(
+        this.sr,
+        indexId,
+        intType,
+        this.currentContext.constraints,
+        sourceloc,
+        Conversion.Mode.Explicit,
+        false
+      ),
+      sourceloc
+    );
+    const element = this.tupleDispatch(
+      this.bindDispatchReceiver(tupleId, sourceloc),
+      [indexBinding],
+      [this.sr.exprNodes.get(indexId)],
+      indexSymbolId,
+      tuple,
+      resultType,
+      sourceloc
+    );
+    this.tupleDynamicElements.add(element[1]);
+    return element;
+  }
+
+  // The element an index known only at run time selects has no single type
+  // to write, so it is read-only (docs/tuples.md).
+  private rejectTupleDynamicWrite(
+    targetId: Semantic.ExprId,
+    sourceloc: SourceLoc
+  ) {
+    if (this.tupleDynamicElements.has(targetId)) {
+      throw new CompilerError(
+        "An element of a tuple can only be written through an index known at compile time",
+        sourceloc,
+        HazeErrorCode.TupleDynamicIndexWrite
+      );
+    }
+  }
+
+  // The element at the index held by the `int` local `indexSymbolId`.
+  private tupleDispatch(
+    tuple: DispatchReceiver,
+    indexPrelude: Semantic.StatementId[],
+    indexSources: Semantic.Expression[],
+    indexSymbolId: Semantic.SymbolId,
+    tupleDef: Semantic.TupleDatatypeDef,
+    resultType: Semantic.TypeUseId,
+    sourceloc: SourceLoc
+  ): [Semantic.Expression, Semantic.ExprId] {
+    const index = () => this.sr.b.symbolValue(indexSymbolId, sourceloc)[1];
+    const branches = tupleDef.elements.map((elementType, k) => ({
+      condition: this.compareElaboratedExprs(
+        index(),
+        this.sr.b.literal(BigInt(k), sourceloc)[1],
+        EBinaryOperation.Equal,
+        sourceloc
+      )[1],
+      value: Conversion.MakeConversionOrThrow(
+        this.sr,
+        this.sr.b.memberAccessRaw(
+          tuple.ref(),
+          Semantic.tupleElementName(k),
+          elementType,
+          true,
+          sourceloc
+        )[1],
+        resultType,
+        this.currentContext.constraints,
+        sourceloc,
+        Conversion.Mode.Implicit,
+        false
+      ),
+    }));
+    // The runtime's own panic, with an array's message (hzstd_array.h). A
+    // compiler-made fmt.format call here would instantiate it a second time
+    // under the same C name (see arraySubscript).
+    const indexSymbol = this.sr.symbolNodes.get(indexSymbolId);
+    assert(indexSymbol.variant === Semantic.ENode.VariableSymbol);
+    const panic = this.sr.b.addStatement(this.sr, {
+      variant: Semantic.ENode.InlineCStatement,
+      value: `hzstd_panic_fmt("tuple index out of range [%" PRId64 "] with length %" PRId64, (hzstd_int_t)${indexSymbol.name}, (hzstd_int_t)${tupleDef.elements.length});`,
+      sourceloc: sourceloc,
+    })[1];
+    return this.buildDispatch(
+      [...tuple.prelude, ...indexPrelude],
+      [tuple.source, ...indexSources],
+      branches,
+      { kind: "statements", statements: [panic] },
+      resultType,
+      sourceloc
+    );
+  }
+
+  // A member of a tuple TYPE: `T.length`, and `T.elements`, the element
+  // types as a compile-time array like a union's `T.variants`.
+  private tupleTypeMember(
+    tuple: Semantic.TupleDatatypeDef,
+    tupleType: Semantic.TypeUseId,
+    name: string,
+    sourceloc: SourceLoc
+  ): [Semantic.Expression, Semantic.ExprId] {
+    if (name === "length") {
+      return this.sr.b.literalValue(
+        {
+          type: EPrimitive.int,
+          unit: null,
+          value: BigInt(tuple.elements.length),
+        },
+        sourceloc
+      );
+    }
+    if (name === "elements") {
+      const elementExprs = tuple.elements.map(
+        (e) => this.sr.b.datatypeUseAsValue(e, sourceloc)[1]
+      );
+      const arrayType = makeStackArrayDatatypeAvailable(
+        this.sr,
+        this.ensureMetaTypeValueType(sourceloc),
+        BigInt(elementExprs.length),
+        EDatatypeMutability.Const,
+        EStorageClass.Value,
+        sourceloc
+      );
+      return this.sr.b.arrayLiteral(
+        arrayType,
+        elementExprs,
+        this.inFunction,
+        null,
+        sourceloc
+      );
+    }
+    throw new CompilerError(
+      `The tuple type '${Semantic.serializeTypeUse(this.sr, tupleType)}' has no member named '${name}'; it has 'length' and 'elements'`,
+      sourceloc,
+      HazeErrorCode.TupleHasNoMember
+    );
+  }
+
+  // The tuple type a literal of this many elements is expected to have: the
+  // context's type when it is such a tuple, or the one such tuple among the
+  // members of an expected union.
+  private expectedTupleType(
+    inference: Semantic.Inference,
+    elementCount: number
+  ): { use: Semantic.TypeUseId; def: Semantic.TupleDatatypeDef } | null {
+    const expected = inference?.gonnaInstantiateStructWithType;
+    if (expected === undefined) {
+      return null;
+    }
+    const resolvedUse = this.resolveAlias(expected);
+    const def = this.sr.typeDefNodes.get(
+      this.sr.typeUseNodes.get(resolvedUse).type
+    );
+    if (def.variant === Semantic.ENode.TupleDatatype) {
+      return def.elements.length === elementCount
+        ? { use: expected, def: def }
+        : null;
+    }
+    if (def.variant === Semantic.ENode.UntaggedUnionDatatype) {
+      const candidates = def.members.flatMap((m) => {
+        const memberDef = this.sr.typeDefNodes.get(
+          this.sr.typeUseNodes.get(this.resolveAlias(m)).type
+        );
+        return memberDef.variant === Semantic.ENode.TupleDatatype &&
+          memberDef.elements.length === elementCount
+          ? [{ use: m, def: memberDef }]
+          : [];
+      });
+      return candidates.length === 1 ? candidates[0] : null;
+    }
+    return null;
+  }
+
+  // `()`, `(a,)`, `(a, b)`: a value of the lowered struct. An element takes
+  // its type from the context's tuple type when there is one, and makes its
+  // own type otherwise, as an anonymous struct's member does.
+  tupleLiteral(
+    expr: Collect.TupleLiteralExpr,
+    inference: Semantic.Inference
+  ): [Semantic.Expression, Semantic.ExprId] {
+    const expected = this.expectedTupleType(inference, expr.elements.length);
+    const elementIds = expr.elements.map((e, i) => {
+      const expectedElement = expected?.def.elements[i];
+      const [element, elementId] = this.expr(e, {
+        gonnaInstantiateStructWithType: expectedElement,
+        unsafe: inference?.unsafe,
+      });
+      if (element.variant === Semantic.ENode.DatatypeAsValueExpr) {
+        throw new CompilerError(
+          `'${Semantic.serializeTypeUse(this.sr, element.type)}' is a type, not a value; a tuple type is written where a type is expected, or as 'type (A, B)'`,
+          element.sourceloc,
+          HazeErrorCode.TupleElementIsAType
+        );
+      }
+      this.rejectVoidTupleElement(element.type, element.sourceloc);
+      if (expectedElement === undefined) {
+        return elementId;
+      }
+      return Conversion.MakeConversionOrThrow(
+        this.sr,
+        elementId,
+        expectedElement,
+        this.currentContext.constraints,
+        element.sourceloc,
+        Conversion.Mode.Implicit,
+        inference?.unsafe ?? false
+      );
+    });
+
+    const tupleType = expected
+      ? expected.use
+      : makeTupleDatatypeAvailable(
+          this.sr,
+          elementIds.map((id) => this.sr.exprNodes.get(id).type),
+          EDatatypeMutability.Default,
+          expr.sourceloc
+        );
+
+    const flow = Semantic.FlowResult.fallthrough();
+    const writes = Semantic.WriteResult.empty();
+    const instanceIds = new Set<Semantic.InstanceId>();
+    for (const id of elementIds) {
+      const element = this.sr.exprNodes.get(id);
+      flow.addAll(element.flow);
+      writes.addAll(element.writes);
+      if ("instanceIds" in element) {
+        element.instanceIds.forEach((i) => instanceIds.add(i));
+      }
+    }
+    return this.sr.b.addExpr<Semantic.StructLiteralExpr>(this.sr, {
+      variant: Semantic.ENode.StructLiteralExpr,
+      instanceIds: [...instanceIds],
+      assign: elementIds.map((id, i) => ({
+        name: Semantic.tupleElementName(i),
+        value: id,
+      })),
+      type: tupleType,
+      inFunction: this.inFunction,
+      allocator: null,
+      sourceloc: expr.sourceloc,
+      isTemporary: true,
+      flow: flow,
+      writes: writes,
+    });
+  }
+
+  // The loop variable's definition goes in front of the body it serves.
+  private prependToBlockScope(
+    scopeId: Semantic.BlockScopeId,
+    statements: Semantic.StatementId[]
+  ) {
+    const scope = this.sr.blockScopeNodes.get(scopeId);
+    scope.statements.unshift(...statements);
+  }
+
+  // A loop variable is a copy of each element (as for an array).
+  private rejectNocopyTupleLoop(
+    s: Collect.ForEachStatement,
+    tuple: Semantic.TupleDatatypeDef
+  ) {
+    for (const element of tuple.elements) {
+      if (Conversion.isNocopyUse(this.sr, element)) {
+        throw new CompilerError(
+          `'for ${s.loopVariable} in ...' would copy every element, and '${Semantic.serializeTypeUse(this.sr, element)}' is 'nocopy'. Use the elements in place: 't[0]...'.`,
+          s.sourceloc,
+          HazeErrorCode.NocopySecondBinding
+        );
+      }
+    }
+  }
+
+  private loopLocal(
+    name: string,
+    type: Semantic.TypeUseId,
+    mutability: EVariableMutability,
+    sourceloc: SourceLoc
+  ): Semantic.SymbolId {
+    return this.sr.b.addSymbol(this.sr, {
+      variant: Semantic.ENode.VariableSymbol,
+      comptime: false,
+      comptimeValue: null,
+      concrete: true,
+      export: false,
+      extern: EExternLanguage.None,
+      requiresHoisting: false,
+      memberOfStruct: null,
+      mutability: mutability,
+      name: name,
+      parentSymbolId: null,
+      sourceloc: sourceloc,
+      type: type,
+      variableContext: EVariableContext.FunctionLocal,
+    } satisfies Semantic.VariableSymbol)[1];
+  }
+
+  private localDefinition(
+    symbolId: Semantic.SymbolId,
+    value: Semantic.ExprId,
+    sourceloc: SourceLoc
+  ): Semantic.StatementId {
+    const symbol = this.sr.symbolNodes.get(symbolId);
+    assert(symbol.variant === Semantic.ENode.VariableSymbol);
+    return this.sr.b.addStatement(this.sr, {
+      variant: Semantic.ENode.VariableStatement,
+      name: symbol.name,
+      comptime: false,
+      sourceloc: sourceloc,
+      value: value,
+      intrinsicTakeAddrOfValue: false,
+      stackrefInit: null,
+      variableSymbol: symbolId,
+    })[1];
+  }
+
+  // `for x, i in t`: a plain counting loop over the elements, `x` being the
+  // element as a run-time index yields it (the union of the element types).
+  //
+  //   { <bind t>; for (let k = 0; k < n; k = k + 1) { const x = t[k];
+  //     const i = k; <body> } }
+  //
+  // `i` is a copy of the counter, so the body cannot move the loop.
+  private forEachOverTuple(
+    s: Collect.ForEachStatement,
+    tupleId: Semantic.ExprId,
+    tuple: Semantic.TupleDatatypeDef,
+    inference: Semantic.Inference
+  ): {
+    statementId: Semantic.StatementId;
+    flow: Semantic.FlowResult;
+    writes: Semantic.WriteResult;
+  } {
+    const sourceloc = s.sourceloc;
+    const elementType = this.tupleElementUnion(
+      tupleId,
+      tuple,
+      `'for ${s.loopVariable} in ...' over`,
+      sourceloc
+    );
+    this.rejectNocopyTupleLoop(s, tuple);
+    const intType = makePrimitiveAvailable(
+      this.sr,
+      EPrimitive.int,
+      EDatatypeMutability.Default,
+      sourceloc
+    );
+
+    const receiver = this.bindDispatchReceiver(tupleId, sourceloc);
+    const counterId = this.loopLocal(
+      makeTempName(),
+      intType,
+      EVariableMutability.Default,
+      sourceloc
+    );
+    const counter = () => this.sr.b.symbolValue(counterId, sourceloc)[1];
+
+    const loopVariableId = this.loopLocal(
+      s.loopVariable,
+      elementType,
+      EVariableMutability.Const,
+      sourceloc
+    );
+    // `const int`, as an array loop's index: the same type, so a generic
+    // function it is passed to is instantiated once.
+    const indexVariableId = s.indexVariable
+      ? this.loopLocal(
+          s.indexVariable,
+          makePrimitiveAvailable(
+            this.sr,
+            EPrimitive.int,
+            EDatatypeMutability.Const,
+            sourceloc
+          ),
+          EVariableMutability.Const,
+          sourceloc
+        )
+      : null;
+
+    if (!this.sr.syntheticScopeToVariableMap.has(s.body)) {
+      this.sr.syntheticScopeToVariableMap.set(s.body, new Map());
+    }
+    const syntheticMap = this.sr.syntheticScopeToVariableMap.get(s.body)!;
+    syntheticMap.set(s.loopVariable, loopVariableId);
+    if (s.indexVariable && indexVariableId) {
+      syntheticMap.set(s.indexVariable, indexVariableId);
+    }
+    const {
+      flow: bodyFlow,
+      writes,
+      scopeId,
+    } = this.withinLoopBody(() =>
+      this.makeAndElaborateBlockScope(s.body, {
+        lastExprIsEmit: false,
+        unsafe: inference?.unsafe,
+      })
+    );
+    syntheticMap.delete(s.loopVariable);
+    if (s.indexVariable) {
+      syntheticMap.delete(s.indexVariable);
+    }
+
+    const elementStatements = [
+      this.localDefinition(
+        loopVariableId,
+        this.tupleDispatch(
+          { ...receiver, prelude: [] },
+          [],
+          [],
+          counterId,
+          tuple,
+          elementType,
+          sourceloc
+        )[1],
+        sourceloc
+      ),
+    ];
+    if (indexVariableId) {
+      elementStatements.push(
+        this.localDefinition(indexVariableId, counter(), sourceloc)
+      );
+    }
+    this.prependToBlockScope(scopeId, elementStatements);
+
+    const forStatement = this.sr.b.addStatement(this.sr, {
+      variant: Semantic.ENode.ForStatement,
+      body: scopeId,
+      initStatement: this.localDefinition(
+        counterId,
+        this.sr.b.literal(0n, sourceloc)[1],
+        sourceloc
+      ),
+      loopCondition: this.compareElaboratedExprs(
+        counter(),
+        this.sr.b.literal(BigInt(tuple.elements.length), sourceloc)[1],
+        EBinaryOperation.LessThan,
+        sourceloc
+      )[1],
+      loopIncrement: this.sr.b.assignment(
+        counter(),
+        EAssignmentOperation.Rebind,
+        this.sr.b.binaryExpr(
+          counter(),
+          EBinaryOperation.Add,
+          this.sr.b.literal(1n, sourceloc)[1],
+          sourceloc
+        )[1],
+        this.currentContext.constraints,
+        sourceloc,
+        undefined
+      )[1],
+      sourceloc: sourceloc,
+    })[1];
+
+    const flow = Semantic.FlowResult.empty();
+    flow.addExitFlows(receiver.source.flow);
+    this.absorbLoopBodyFlow(flow, bodyFlow);
+    const loopWrites = writes.withAll(receiver.source.writes);
+    return {
+      statementId: this.sr.b.exprStatement(
+        this.sr.b.blockScopeExpr(
+          this.sr.b.blockScope(
+            [...receiver.prelude, forStatement],
+            this.sr.b.noneExpr()[1],
+            sourceloc
+          )[1],
+          flow,
+          loopWrites
+        )[1]
+      )[1],
+      flow: flow,
+      writes: loopWrites,
+    };
+  }
+
+  // `for comptime x, i in t`: unrolled, each `x` an element with its own
+  // type and `i` its compile-time index, as over a parameter pack.
+  private comptimeForEachOverTuple(
+    s: Collect.ForEachStatement,
+    tupleId: Semantic.ExprId,
+    tuple: Semantic.TupleDatatypeDef,
+    inference: Semantic.Inference
+  ): {
+    statementId: Semantic.StatementId;
+    flow: Semantic.FlowResult;
+    writes: Semantic.WriteResult;
+  } {
+    const sourceloc = s.sourceloc;
+    this.rejectNocopyTupleLoop(s, tuple);
+    const receiver = this.bindDispatchReceiver(tupleId, sourceloc);
+
+    if (!this.sr.syntheticScopeToVariableMap.has(s.body)) {
+      this.sr.syntheticScopeToVariableMap.set(s.body, new Map());
+    }
+    const syntheticMap = this.sr.syntheticScopeToVariableMap.get(s.body)!;
+    const outerLoopValue = syntheticMap.get(s.loopVariable);
+    const outerLoopIndex = s.indexVariable
+      ? syntheticMap.get(s.indexVariable)
+      : undefined;
+
+    let loopIndexId: Semantic.SymbolId | undefined;
+    if (s.indexVariable) {
+      loopIndexId = this.sr.b.addSymbol(this.sr, {
+        variant: Semantic.ENode.VariableSymbol,
+        comptime: true,
+        comptimeValue: null,
+        concrete: true,
+        export: false,
+        extern: EExternLanguage.None,
+        requiresHoisting: false,
+        memberOfStruct: null,
+        mutability: EVariableMutability.Const,
+        name: s.indexVariable,
+        parentSymbolId: null,
+        sourceloc: sourceloc,
+        type: makePrimitiveAvailable(
+          this.sr,
+          EPrimitive.int,
+          EDatatypeMutability.Const,
+          sourceloc
+        ),
+        variableContext: EVariableContext.FunctionLocal,
+      } satisfies Semantic.VariableSymbol)[1];
+    }
+
+    const resultWrites = receiver.source.writes.withAll(
+      Semantic.WriteResult.empty()
+    );
+    const resultFlow = Semantic.FlowResult.fallthrough();
+    resultFlow.addExitFlows(receiver.source.flow);
+    const allScopes: Semantic.StatementId[] = [...receiver.prelude];
+    for (let i = 0; i < tuple.elements.length; i++) {
+      // Each iteration is a distinct scope with distinct bindings (§1.6).
+      this.comptimeUnrollGeneration++;
+      const loopValueId = this.loopLocal(
+        s.loopVariable,
+        tuple.elements[i],
+        EVariableMutability.Const,
+        sourceloc
+      );
+      syntheticMap.set(s.loopVariable, loopValueId);
+      if (s.indexVariable) {
+        assert(loopIndexId);
+        const loopIndex = this.sr.symbolNodes.get(loopIndexId);
+        assert(loopIndex.variant === Semantic.ENode.VariableSymbol);
+        loopIndex.comptimeValue = this.sr.b.literalValue(
+          { type: EPrimitive.int, unit: null, value: BigInt(i) },
+          sourceloc
+        )[1];
+        syntheticMap.set(s.indexVariable, loopIndexId);
+      }
+
+      const { flow, writes, scopeId } = this.makeAndElaborateBlockScope(
+        s.body,
+        {
+          lastExprIsEmit: false,
+          unsafe: inference?.unsafe,
+        }
+      );
+      this.prependToBlockScope(scopeId, [
+        this.localDefinition(
+          loopValueId,
+          this.sr.b.memberAccessRaw(
+            receiver.ref(),
+            Semantic.tupleElementName(i),
+            tuple.elements[i],
+            true,
+            sourceloc
+          )[1],
+          sourceloc
+        ),
+      ]);
+      resultFlow.addAll(flow);
+      resultWrites.addAll(writes);
+
+      if (outerLoopValue === undefined) {
+        syntheticMap.delete(s.loopVariable);
+      } else {
+        syntheticMap.set(s.loopVariable, outerLoopValue);
+      }
+      if (s.indexVariable) {
+        if (outerLoopIndex === undefined) {
+          syntheticMap.delete(s.indexVariable);
+        } else {
+          syntheticMap.set(s.indexVariable, outerLoopIndex);
+        }
+      }
+
+      allScopes.push(
+        this.sr.b.exprStatement(
+          this.sr.b.blockScopeExpr(scopeId, flow, writes)[1]
+        )[1]
+      );
+    }
+    resultFlow.add(Semantic.FlowType.Fallthrough);
+
+    return {
+      statementId: this.sr.b.exprStatement(
+        this.sr.b.blockScopeExpr(
+          this.sr.b.blockScope(allScopes, this.sr.b.noneExpr()[1], sourceloc)[1],
+          resultFlow,
+          resultWrites
+        )[1]
+      )[1],
+      flow: resultFlow,
+      writes: resultWrites,
+    };
+  }
+
+
   arraySubscript(arraySubscript: Collect.ArraySubscriptExpr) {
     if (arraySubscript.indices.length > 1) {
       throw new CompilerError(
@@ -21567,6 +22572,27 @@ export class SemanticElaborator {
         );
       }
 
+      // An array of types (`T.elements`, `T.variants`) exists only at
+      // compile time, so an index past its end can never run: it is an error
+      // here, not a panic.
+      if (
+        exprType.variant === Semantic.ENode.FixedArrayDatatype &&
+        this.isMetaTypeValueType(exprType.datatype)
+      ) {
+        const known = evalCT(this.sr, indexId);
+        if (
+          known !== null &&
+          known.kind === "int" &&
+          (known.value < 0n || known.value >= exprType.length)
+        ) {
+          throw new CompilerError(
+            `Index ${known.value} is out of range for the compile-time array of ${exprType.length} types`,
+            arraySubscript.sourceloc,
+            HazeErrorCode.TupleIndexOutOfRange
+          );
+        }
+      }
+
       if (
         valueType.variant !== Semantic.ENode.FixedArrayDatatype &&
         valueType.variant !== Semantic.ENode.DynamicArrayDatatype
@@ -21621,6 +22647,34 @@ export class SemanticElaborator {
         flow: value.flow,
         writes: value.writes,
       });
+    }
+
+    {
+      const tuple = this.tupleTypeOf(valueId);
+      if (tuple) {
+        if (arraySubscript.indices.length !== 1) {
+          throw new CompilerError(
+            "A tuple takes exactly one index",
+            arraySubscript.sourceloc,
+            HazeErrorCode.TupleIndexNotInteger
+          );
+        }
+        const known = this.compileTimeTupleIndex(indexId);
+        if (known !== null) {
+          return this.tupleElement(
+            valueId,
+            tuple,
+            known,
+            arraySubscript.sourceloc
+          );
+        }
+        return this.tupleDynamicElement(
+          valueId,
+          tuple,
+          indexId,
+          arraySubscript.sourceloc
+        );
+      }
     }
 
     if (valueType.variant === Semantic.ENode.ParameterPackDatatype) {

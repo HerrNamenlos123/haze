@@ -758,15 +758,10 @@ ref struct Parser {
                 return;
             }
             this.advance();
-            this.w.node("ParenthesisExpr");
-            this.w.key("expr");
             let savedParen = this.allowBraceLiteral;
             this.allowBraceLiteral = true;
-            this.expr();
+            this.parenthesisOrTuple(start);
             this.allowBraceLiteral = savedParen;
-            this.expect(TK.RParen);
-            this.locHere(start);
-            this.w.end();
             return;
         }
 
@@ -858,6 +853,43 @@ ref struct Parser {
         this.w.nullValue();
     }
 
+    // After the `(` of an expression that is not a lambda: `()` and `(a, ...)`
+    // are tuples (docs/tuples.md), `(a)` is only parentheses. Which one is
+    // known only at the token after the first element, so that element is
+    // written first and the node's header hoisted in front of it.
+    mut fn parenthesisOrTuple(start: Token): void :: final {
+        if this.accept(TK.RParen) {
+            this.w.node("TupleLiteralExpr");
+            this.w.key("elements");
+            this.w.array();
+            this.w.endArray();
+            this.locHere(start);
+            this.w.end();
+            return;
+        }
+        let at = this.w.length();
+        this.expr();
+        if this.at(TK.Comma) {
+            let moved = this.w.length();
+            this.w.node("TupleLiteralExpr");
+            this.w.key("elements");
+            this.w.array();
+            this.w.hoist(at, moved);
+            while this.accept(TK.Comma) {
+                if this.at(TK.RParen) { break; }
+                this.w.comma();
+                this.expr();
+            }
+            this.w.endArray();
+        }
+        else {
+            this.wrapNode(at, "ParenthesisExpr", "expr");
+        }
+        this.expect(TK.RParen);
+        this.locHere(start);
+        this.w.end();
+    }
+
     fn isLiteralStart(k: TK): bool {
         return k == TK.True || k == TK.False || k == TK.IntLit || k == TK.HexIntLit
             || k == TK.FloatLit || k == TK.UnitIntLit || k == TK.UnitFloatLit
@@ -905,9 +937,18 @@ ref struct Parser {
                                         || kk == TK.EOF { return false; }
                             } else {
                                 if kk == TK.DoubleArrow || kk == TK.SingleArrow { return true; }
+                                // A tuple return type, `(a): (A, B) => ...`,
+                                // is skipped whole like generic arguments.
                                 if kk == TK.LAngle { angle++; }
-                                else if kk == TK.Semi || kk == TK.LCurly || kk == TK.RParen
-                                        || kk == TK.Comma || kk == TK.EOF { return false; }
+                                else if kk == TK.LParen { paren++; }
+                                else if kk == TK.RParen {
+                                    if paren == 0 { return false; }
+                                    paren--;
+                                }
+                                else if kk == TK.Comma {
+                                    if paren == 0 { return false; }
+                                }
+                                else if kk == TK.Semi || kk == TK.LCurly || kk == TK.EOF { return false; }
                             }
                             j++;
                         }
@@ -1399,6 +1440,14 @@ ref struct Parser {
     // Does the `(` at the cursor open a function type's parameter list, rather
     // than simply parenthesising a type?
     fn parenIsFunctionType(): bool {
+        // The `(` must open a parameter list (`()`, `(name: T`, `(name?: T`,
+        // `(...`): a tuple type followed by an arrow, a lambda's return type
+        // in `(a): (A, B) => ...`, is not one.
+        let first = this.toks[this.pos + 1].kind;
+        if first != TK.RParen && first != TK.Ellipsis {
+            let second = this.toks[this.pos + 2].kind;
+            if first != TK.Ident || (second != TK.Colon && second != TK.Question) { return false; }
+        }
         let depth = 0;
         let i = this.pos;
         let limit = this.toks.length;
@@ -1474,10 +1523,39 @@ ref struct Parser {
             return;
         }
 
+        // `()` and `(A, ...)` are tuple types (docs/tuples.md); `(T)` is only
+        // parentheses and leaves no node, as in the grammar.
         if k == TK.LParen {
             this.advance();
+            if this.accept(TK.RParen) {
+                this.w.node("TupleTypeExpr");
+                this.w.key("elements");
+                this.w.array();
+                this.w.endArray();
+                this.locHere(start);
+                this.w.end();
+                return;
+            }
+            let at = this.w.length();
             this.typeExpr();
+            if !this.at(TK.Comma) {
+                this.expect(TK.RParen);
+                return;
+            }
+            let moved = this.w.length();
+            this.w.node("TupleTypeExpr");
+            this.w.key("elements");
+            this.w.array();
+            this.w.hoist(at, moved);
+            while this.accept(TK.Comma) {
+                if this.at(TK.RParen) { break; }
+                this.w.comma();
+                this.typeExpr();
+            }
+            this.w.endArray();
             this.expect(TK.RParen);
+            this.locHere(start);
+            this.w.end();
             return;
         }
 
@@ -2004,6 +2082,10 @@ ref struct Parser {
     mut fn variableCreation(): void :: final {
         let start = this.cur();
         let mutability = this.variableMutability();
+        if this.at(TK.LParen) {
+            this.tupleDestructuring(start, mutability);
+            return;
+        }
         let isStackref = this.accept(TK.Stackref);
         let isComptime = this.accept(TK.Comptime);
         let nameTok = this.expect(TK.Ident);
@@ -2023,6 +2105,37 @@ ref struct Parser {
         }
         if !this.noSemiInStatement { this.accept(TK.Semi); }
         this.w.keyInt("variableContext", 1);   // EVariableContext.FunctionLocal
+        this.locHere(start);
+        this.w.end();
+    }
+
+    // `let (a, b) = t;` (docs/tuples.md). The names take the tuple's shape:
+    // one name needs its comma, `(a,)`.
+    mut fn tupleDestructuring(start: Token, mutability: int): void :: final {
+        this.expect(TK.LParen);
+        this.w.node("TupleDestructuringStatement");
+        this.w.keyInt("mutability", mutability);
+        this.w.key("names");
+        this.w.array();
+        let first = this.expect(TK.Ident);
+        this.w.stringValue(this.text(first));
+        this.expect(TK.Comma);
+        while !this.at(TK.RParen) && !this.atEnd() {
+            let nameTok = this.expect(TK.Ident);
+            this.w.comma();
+            this.w.stringValue(this.text(nameTok));
+            if !this.accept(TK.Comma) { break; }
+        }
+        this.w.endArray();
+        this.expect(TK.RParen);
+        if this.accept(TK.Colon) {
+            this.w.key("datatype");
+            this.typeExpr();
+        }
+        this.expect(TK.Equals);
+        this.w.key("expr");
+        this.expr();
+        if !this.noSemiInStatement { this.accept(TK.Semi); }
         this.locHere(start);
         this.w.end();
     }

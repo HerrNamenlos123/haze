@@ -71,6 +71,15 @@ function findNamespaceInValueType(
     case Semantic.ENode.SliceDatatype:
       return findNamespaceInValueType(sr, def.datatype, seen);
 
+    case Semantic.ENode.TupleDatatype:
+      for (const element of def.elements) {
+        const found = findNamespaceInValueType(sr, element, seen);
+        if (found) {
+          return found;
+        }
+      }
+      return null;
+
     case Semantic.ENode.UntaggedUnionDatatype:
       for (const member of def.members) {
         const found = findNamespaceInValueType(sr, member, seen);
@@ -519,6 +528,50 @@ export function makeStackArrayDatatypeAvailable(
   });
   sr.fixedArrayTypeCache.push(typeId);
   return makeTypeUse(sr, typeId, mutability, storage, sourceloc)[1];
+}
+
+/**
+ * The tuple type of these elements (docs/tuples.md). Interned like the
+ * arrays: by each element's definition and storage class, in order, so
+ * `(int, str)` is one type wherever it is written.
+ */
+export function makeTupleDatatypeAvailable(
+  sr: Semantic.Context,
+  elements: Semantic.TypeUseId[],
+  mutability: EDatatypeMutability,
+  sourceloc: SourceLoc
+): Semantic.TypeUseId {
+  const resolved = elements.map((e) =>
+    sr.typeUseNodes.get(sr.e.resolveAlias(e))
+  );
+  for (const id of sr.tupleTypeCache) {
+    const type = sr.typeDefNodes.get(id);
+    assert(type.variant === Semantic.ENode.TupleDatatype);
+    if (type.elements.length !== elements.length) {
+      continue;
+    }
+    const same = type.elements.every((cachedId, i) => {
+      const cached = sr.typeUseNodes.get(sr.e.resolveAlias(cachedId));
+      return (
+        cached.type === resolved[i].type &&
+        cached.storage === resolved[i].storage
+      );
+    });
+    if (same) {
+      return makeTypeUse(sr, id, mutability, EStorageClass.Value, sourceloc)[1];
+    }
+  }
+
+  for (const element of elements) {
+    rejectNamespaceAsValueType(sr, element, "A tuple element", sourceloc);
+  }
+  const [_, typeId] = sr.b.addType<Semantic.TupleDatatypeDef>(sr, {
+    variant: Semantic.ENode.TupleDatatype,
+    elements: elements,
+    concrete: elements.every((e) => isTypeConcrete(sr, e)),
+  });
+  sr.tupleTypeCache.push(typeId);
+  return makeTypeUse(sr, typeId, mutability, EStorageClass.Value, sourceloc)[1];
 }
 
 export function makeDynamicArrayDatatypeAvailable(

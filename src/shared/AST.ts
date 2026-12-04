@@ -389,6 +389,17 @@ export type ASTRaiseStatement = {
   sourceloc: SourceLoc;
 };
 
+// `let (a, b) = t;` (docs/tuples.md): every name binds one element of a tuple,
+// in order; `datatype` annotates the whole tuple.
+export type ASTTupleDestructuringStatement = {
+  variant: "TupleDestructuringStatement";
+  mutability: EVariableMutability;
+  names: string[];
+  datatype?: ASTExpr;
+  expr: ASTExpr;
+  sourceloc: SourceLoc;
+};
+
 export type ASTForEachStatement = {
   variant: "ForEachStatement";
   loopVariable: string;
@@ -448,6 +459,7 @@ export type ASTStatement =
   | ASTBreakStatement
   | ASTContinueStatement
   | ASTVariableDefinitionStatement
+  | ASTTupleDestructuringStatement
   | ASTIfStatement
   | ASTAliasDef
   | ASTWhileStatement;
@@ -462,6 +474,14 @@ export type ASTScope = {
 export type ASTParenthesisExpr = {
   variant: "ParenthesisExpr";
   expr: ASTExpr;
+  sourceloc: SourceLoc;
+};
+
+// `()`, `(a,)`, `(a, b)` as a value (docs/tuples.md). `(a)` is a
+// ParenthesisExpr.
+export type ASTTupleLiteralExpr = {
+  variant: "TupleLiteralExpr";
+  elements: ASTExpr[];
   sourceloc: SourceLoc;
 };
 
@@ -742,6 +762,14 @@ export type ASTTaggedUnionTypeExpr = {
   sourceloc: SourceLoc;
 };
 
+// `()`, `(T,)`, `(A, B)` as a type (docs/tuples.md). `(T)` is only
+// parentheses and leaves no node of its own.
+export type ASTTupleTypeExpr = {
+  variant: "TupleTypeExpr";
+  elements: ASTExpr[];
+  sourceloc: SourceLoc;
+};
+
 export type ASTTypeValueExpr = {
   // This is the "type mut[]mut Foo" syntax, which switches from expression syntax to type syntax in the parser and
   // allows a type to appear in a place where a normal expression is expected.
@@ -761,6 +789,8 @@ export type ASTTypeOfExpr = {
 
 export type ASTExpr =
   | ASTParenthesisExpr
+  | ASTTupleLiteralExpr
+  | ASTTupleTypeExpr
   | ASTErrorPropagationExpr
   | ASTBlockScopeExpr
   | ASTLambdaExpr

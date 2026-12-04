@@ -1182,6 +1182,19 @@ export class SemanticBuilder {
           );
         }
 
+        // An element of a tuple: like an array element, the whole value
+        // depends on what is written (tuples keep no per-element deps).
+        if (struct.variant === Semantic.ENode.TupleDatatype) {
+          lhs.instanceIds.forEach((id) => {
+            Semantic.addInstanceDeps(
+              this.sr.e.currentContext.instanceDeps,
+              id,
+              dependencies
+            );
+          });
+          return Semantic.WriteResult.empty();
+        }
+
         assert(struct.variant === Semantic.ENode.StructDatatype);
 
         const member = struct.members.find((m) => {
@@ -1476,6 +1489,14 @@ export class SemanticBuilder {
           dependsOn.add(d);
         });
       }
+    } else if (typeDef.variant === Semantic.ENode.TupleDatatype) {
+      // An element of a tuple (docs/tuples.md). Tuples keep no per-element
+      // instance dependencies, so an element depends on everything the
+      // tuple does.
+      assert(
+        typeDef.elements.some((_, i) => Semantic.tupleElementName(i) === name)
+      );
+      expr.instanceIds.forEach((d) => dependsOn.add(d));
     } else if (
       typeDef.variant === Semantic.ENode.PrimitiveDatatype &&
       typeDef.primitive === EPrimitive.str &&
