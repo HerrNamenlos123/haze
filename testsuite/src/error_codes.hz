@@ -252,7 +252,7 @@ namespace errorcodes {
         StackrefOnGlobal = 7188,
         WriteToByValueCapture = 7189,
         WriteAfterByValueCapture = 7190,
-        SpreadOperandNotParameterPack = 7191, // Only a parameter pack can be spread with '...'
+        SpreadOperandNotPackOrTuple = 7191, // Only a parameter pack or a tuple can be spread with '...'
         SpreadNotAllowedHere = 7192, // '...' spread is only allowed inside a call argument list
         ParameterPackPassedWithoutSpread = 7193, // A parameter pack cannot be passed as a single argument; spread it with '...'
         ImmediateOnlyOnParameters = 7194, // 'immediate' is only allowed on a parameter's type
@@ -295,6 +295,9 @@ namespace errorcodes {
         TupleDestructuringNotATuple = 7234,
         TupleDestructuringCountMismatch = 7235,
         TupleDynamicIndexWrite = 7236,
+        PlaceholderCannotBeRead = 7237,
+        PlaceholderNamesNoDeclaration = 7238,
+        TupleValueDoesNotConvert = 7239,
         ThisDistroPackageManagerNotSupportedYetPlease = 8001,
         DeadCodeDetectedAndStripped = 9001,
         EmbeddedFileSizeMBExceeds50MB = 9002,

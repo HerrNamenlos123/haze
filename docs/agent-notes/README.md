@@ -59,7 +59,7 @@ and against which commit it was verified; re-check a note against the code befor
 - [Off-thread image/base64 pipeline](off-thread-image-pipeline.md) - worker-thread decode, async texture upload, GC rules
 - [Eager struct method elaboration](order-dependent-struct-method-elaboration.md) - build can depend on readdir order and project name
 - [Building in extra worktrees](parallel-worktree-builds.md) - reflink the gitignored build inputs
-- [Parameter pack spread](parameter-pack-spread.md) - ...pack desugars to pack[i]; capture rule and gotchas
+- [Parameter pack spread](parameter-pack-spread.md) - ...pack (and ...tuple) desugars to x[i]; tuple temporaries; capture rule and gotchas
 - [Pen and touch pointer model](pen-touch-pointer-model.md) - sdl -> app -> ui_components edges, capture, barrel button
 - [Finding freezes in a GUI app](perf-measurement-technique.md) - isolated bench build, GC stats, profiler bursts
 - [quick-todo Linux findings](quick-todo-linux-state.md) - focus rule, --background, hotkey portal, install script

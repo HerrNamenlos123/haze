@@ -1241,6 +1241,10 @@ export namespace Conversion {
         kind: "structural-struct-conversion";
       }
     | {
+        // A tuple literal built as the target tuple type, element by element.
+        kind: "tuple-literal-elements";
+      }
+    | {
         // A named struct's own `operator as` produces the target (§4).
         kind: "convert-via-cast-operator";
         castOperator: Semantic.SymbolId;
@@ -1501,6 +1505,53 @@ export namespace Conversion {
     // naive return, it's the same type so just remove the cast
     if (resolvedSourceTypeUseId === resolvedTargetTypeUseId) {
       return { kind: "keep" };
+    }
+
+    // A tuple converts only while it is being constructed (docs/tuples.md): a
+    // tuple literal is built as the target type, each element taking the
+    // ordinary implicit conversion to its element type. A tuple that already
+    // exists never becomes another tuple type; only its mutability may change
+    // (the const rule further down, for the same element types).
+    if (
+      resolvedSourceTypeDef.variant === Semantic.ENode.TupleDatatype &&
+      resolvedTargetTypeDef.variant === Semantic.ENode.TupleDatatype &&
+      resolvedSourceTypeDefId !== resolvedTargetTypeDefId
+    ) {
+      if (sourceExpr.variant !== Semantic.ENode.StructLiteralExpr) {
+        return {
+          kind: "error",
+          message: `A tuple that already exists never converts to another tuple type: '${sourceTypeText}' is not '${targetTypeText}'. Construct the target from its elements, '(t[0], t[1], ...)', which converts each element.`,
+          code: HazeErrorCode.TupleValueDoesNotConvert,
+        };
+      }
+      if (
+        resolvedSourceTypeDef.elements.length !==
+        resolvedTargetTypeDef.elements.length
+      ) {
+        return {
+          kind: "error",
+          message: `A tuple of ${resolvedSourceTypeDef.elements.length} elements cannot become '${targetTypeText}', which has ${resolvedTargetTypeDef.elements.length}`,
+        };
+      }
+      for (let i = 0; i < sourceExpr.assign.length; i++) {
+        const element = buildConversionPlan(
+          sr,
+          sourceExpr.assign[i].value,
+          resolvedTargetTypeDef.elements[i],
+          constraints,
+          _sourceloc,
+          Mode.Implicit,
+          false
+        );
+        if (element.kind === "error") {
+          return {
+            kind: "error",
+            message: `Element ${i} of the tuple: ${element.message}`,
+            code: element.code,
+          };
+        }
+      }
+      return { kind: "tuple-literal-elements" };
     }
 
     // Computed<Alias<T>> → Computed<T>: the identity check above fails when the
@@ -2830,6 +2881,39 @@ export namespace Conversion {
         });
 
         return literalId;
+      }
+
+      case "tuple-literal-elements": {
+        assert(sourceExpr.variant === Semantic.ENode.StructLiteralExpr);
+        const resolvedTargetTypeDef = sr.typeDefNodes.get(
+          sr.typeUseNodes.get(sr.e.resolveAlias(targetTypeId)).type
+        );
+        assert(resolvedTargetTypeDef.variant === Semantic.ENode.TupleDatatype);
+        const flow = Semantic.FlowResult.fallthrough();
+        const writes = Semantic.WriteResult.empty();
+        const assign = sourceExpr.assign.map((a, i) => {
+          const converted = MakeConversion(
+            sr,
+            a.value,
+            resolvedTargetTypeDef.elements[i],
+            sr.e.currentContext.constraints,
+            sourceloc,
+            Mode.Implicit,
+            false
+          );
+          assert(converted.ok, "element conversion was checked by the planner");
+          const value = sr.exprNodes.get(converted.expr);
+          flow.addAll(value.flow);
+          writes.addAll(value.writes);
+          return { name: a.name, value: converted.expr };
+        });
+        return sr.b.addExpr<Semantic.StructLiteralExpr>(sr, {
+          ...sourceExpr,
+          assign: assign,
+          type: targetTypeId,
+          flow: flow,
+          writes: writes,
+        })[1];
       }
 
       case "structural-struct-conversion": {

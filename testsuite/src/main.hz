@@ -80,6 +80,7 @@ fn main(): int {
     cases_symbol_imports.register(suite);
     cases_anon_structs.register(suite);
     cases_tuples.register(suite);
+    cases_placeholder.register(suite);
     cases_literal_discrimination.register(suite);
     cases_operator_as.register(suite);
     cases_struct_spread.register(suite);

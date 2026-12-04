@@ -615,6 +615,9 @@ export namespace Collect {
   export type ForEachStatement = BaseStatement & {
     variant: ENode.ForEachStatement;
     loopVariable: string;
+    // `for _ in ...`: the loop variable has a hidden name and is never read,
+    // so no element is copied into anything the program can use.
+    loopVariableIsPlaceholder: boolean;
     indexVariable: string | null;
     value: Collect.ExprId;
     comptime: boolean;
@@ -1243,7 +1246,7 @@ function defineGenericTypeParameter(
   functionScopeId: Collect.ScopeId,
   sourceloc: SourceLoc
 ) {
-  rejectDeclarationNamedContext(name, "A generic parameter", sourceloc);
+  rejectReservedDeclarationName(name, "A generic parameter", sourceloc);
   const functionScope = cc.scopeNodes.get(functionScopeId);
   assert(
     functionScope.variant === Collect.ENode.FunctionScope ||
@@ -1360,11 +1363,46 @@ function isNamespaceSymbol(
  */
 export const CONTEXT_VARIABLE_NAME = "context";
 
-export function rejectDeclarationNamedContext(
+/**
+ * `_` stands in for a variable that binds nothing (docs/placeholder.md). A
+ * variable declared as `_` is stored under a fresh hidden name, so lookup can
+ * never find it and any number of them fit in one scope; reading `_` is an
+ * error (H7237), and nothing but a variable can be declared as `_` (H7238).
+ */
+export const PLACEHOLDER_NAME = "_";
+
+/** The name a declared variable is stored under: a fresh hidden one for `_`. */
+export function placeholderOrName(name: string): string {
+  return name === PLACEHOLDER_NAME ? makeTempName() : name;
+}
+
+/** `null` for `_`: a binding that may be absent altogether. */
+export function placeholderOrNull(name: string | null): string | null {
+  return name === PLACEHOLDER_NAME ? null : name;
+}
+
+export function rejectDeclarationNamedPlaceholder(
   name: string,
   what: string,
   sourceloc: SourceLoc
 ) {
+  if (name === PLACEHOLDER_NAME) {
+    throw new CompilerError(
+      `${what} cannot be named '_': '_' only stands in for a variable that binds nothing, and nothing else can be named '_'.`,
+      sourceloc,
+      HazeErrorCode.PlaceholderNamesNoDeclaration
+    );
+  }
+}
+
+// Every declaration that is not a variable: neither `context` nor `_`.
+// (A variable declared as `_` has its hidden name by the time it gets here.)
+export function rejectReservedDeclarationName(
+  name: string,
+  what: string,
+  sourceloc: SourceLoc
+) {
+  rejectDeclarationNamedPlaceholder(name, what, sourceloc);
   if (name === CONTEXT_VARIABLE_NAME) {
     throw new CompilerError(
       `${what} cannot be named 'context': 'context' names the current context of every Haze function and cannot be declared. Choose another name.`,
@@ -1399,14 +1437,28 @@ function defineContextVariable(
 
 export function defineVariableSymbol(
   cc: CollectionContext,
-  variable: Omit<Collect.VariableSymbol, "inScope">,
+  declared: Omit<Collect.VariableSymbol, "inScope">,
   scope: Collect.ScopeId
 ) {
+  if (declared.variableContext === EVariableContext.MemberOfStruct) {
+    rejectDeclarationNamedPlaceholder(
+      declared.name,
+      "A field",
+      declared.sourceloc
+    );
+  }
+  // A parameter list gets its hidden names where it is built, so that the
+  // function's parameters and their variables carry the same name.
+  assert(
+    declared.variableContext !== EVariableContext.FunctionParameter ||
+      declared.name !== PLACEHOLDER_NAME
+  );
+  const variable = { ...declared, name: placeholderOrName(declared.name) };
   if (
     variable.variableContext !== EVariableContext.MemberOfStruct &&
     variable.variableContext !== EVariableContext.ContextReference
   ) {
-    rejectDeclarationNamedContext(
+    rejectReservedDeclarationName(
       variable.name,
       variable.variableContext === EVariableContext.FunctionParameter
         ? "A parameter"
@@ -1450,7 +1502,7 @@ function collectTypeDef(
     assert(false);
   }
   if (item.variant !== "ModuleNamespaceDefinition") {
-    rejectDeclarationNamedContext(
+    rejectReservedDeclarationName(
       item.name,
       item.variant === "NamespaceDefinition" ? "A namespace" : "A type",
       item.sourceloc
@@ -1814,6 +1866,11 @@ function collectTypeDef(
       enumType.structScope = structScopeId;
 
       for (const m of item.values) {
+        rejectDeclarationNamedPlaceholder(
+          m.name,
+          "An enum member",
+          item.sourceloc
+        );
         if (m.value) {
           enumType.values.push({
             name: m.name,
@@ -1938,7 +1995,13 @@ function collectSymbol(
       // A method or constructor is reached through its struct; a free
       // function would be found by its bare name.
       if (item.methodType === EMethodType.None) {
-        rejectDeclarationNamedContext(item.name, "A function", item.sourceloc);
+        rejectReservedDeclarationName(item.name, "A function", item.sourceloc);
+      } else {
+        rejectDeclarationNamedPlaceholder(
+          item.name,
+          "A method",
+          item.sourceloc
+        );
       }
       const [overloadGroup, overloadGroupId] = makeOverloadGroupAvailable(
         cc,
@@ -1970,7 +2033,7 @@ function collectSymbol(
         if (p.kind === "param-pack") {
           return {
             kind: "param-pack",
-            name: p.name,
+            name: placeholderOrName(p.name),
             sourceloc: p.sourceloc,
           } satisfies Collect.ParameterValue;
         } else {
@@ -1989,7 +2052,7 @@ function collectSymbol(
 
           return {
             kind: "normal",
-            name: p.name,
+            name: placeholderOrName(p.name),
             type: collectExpr(cc, datatype, args),
             optional: p.optional,
             immediate: immediate,
@@ -2317,6 +2380,13 @@ function collectGlobalDirective(
     // =================================================================================================================
 
     case "GlobalVariableDefinition": {
+      if (item.export || item.extern !== EExternLanguage.None) {
+        rejectDeclarationNamedPlaceholder(
+          item.name,
+          item.export ? "An exported variable" : "An extern variable",
+          item.sourceloc
+        );
+      }
       const variableSymbolId = defineVariableSymbol(
         cc,
         {
@@ -2348,7 +2418,7 @@ function collectGlobalDirective(
     // =================================================================================================================
 
     case "AliasDef": {
-      rejectDeclarationNamedContext(item.name, "An alias", item.sourceloc);
+      rejectReservedDeclarationName(item.name, "An alias", item.sourceloc);
       const [genericsScope, genericsScopeId] =
         Collect.makeScope<Collect.TypeDefScope>(cc, {
           variant: Collect.ENode.TypeDefScope,
@@ -2431,7 +2501,7 @@ function collectGlobalDirective(
       // always named after the module and `as` was silently ignored (bug 2 of
       // §0.2).
       const boundName = item.alias ?? item.name;
-      rejectDeclarationNamedContext(boundName, "An import", item.sourceloc);
+      rejectReservedDeclarationName(boundName, "An import", item.sourceloc);
       const [alias, aliasId] = Collect.makeTypeDef<Collect.AliasDef>(cc, {
         variant: Collect.ENode.AliasDef,
         // A module namespace is a datatype, so this is the `type` subset.
@@ -2525,7 +2595,7 @@ function collectGlobalDirective(
         // `b as c` binds `c`. Only the listed names are bound -- `m` itself is
         // NOT, so it still has to be a declared dependency to be named (§2.2).
         const boundName = imported.alias ?? imported.symbol;
-        rejectDeclarationNamedContext(boundName, "An import", item.sourceloc);
+        rejectReservedDeclarationName(boundName, "An import", item.sourceloc);
 
         const [genericsScope, genericsScopeId] =
           Collect.makeScope<Collect.TypeDefScope>(cc, {
@@ -2822,7 +2892,7 @@ function collectScope(
       }
 
       case "AliasDef": {
-        rejectDeclarationNamedContext(
+        rejectReservedDeclarationName(
           astStatement.name,
           "An alias",
           astStatement.sourceloc
@@ -3079,14 +3149,16 @@ function collectScope(
       }
 
       case "ForEachStatement": {
-        rejectDeclarationNamedContext(
-          astStatement.loopVariable,
+        const loopVariable = placeholderOrName(astStatement.loopVariable);
+        const indexVariable = placeholderOrNull(astStatement.indexVariable);
+        rejectReservedDeclarationName(
+          loopVariable,
           "A loop variable",
           astStatement.sourceloc
         );
-        if (astStatement.indexVariable) {
-          rejectDeclarationNamedContext(
-            astStatement.indexVariable,
+        if (indexVariable) {
+          rejectReservedDeclarationName(
+            indexVariable,
             "A loop variable",
             astStatement.sourceloc
           );
@@ -3100,8 +3172,10 @@ function collectScope(
             currentParentScope: blockScopeId,
           }),
           comptime: astStatement.comptime,
-          loopVariable: astStatement.loopVariable,
-          indexVariable: astStatement.indexVariable,
+          loopVariable: loopVariable,
+          loopVariableIsPlaceholder:
+            astStatement.loopVariable === PLACEHOLDER_NAME,
+          indexVariable: indexVariable,
           sourceloc: astStatement.sourceloc,
         });
         break;
@@ -3237,6 +3311,13 @@ function collectExpr(
     // =================================================================================================================
 
     case "SymbolValueExpr":
+      if (item.name === PLACEHOLDER_NAME) {
+        throw new CompilerError(
+          "'_' is a placeholder, not a variable: it binds nothing, so it cannot be read or assigned.",
+          item.sourceloc,
+          HazeErrorCode.PlaceholderCannotBeRead
+        );
+      }
       return Collect.makeExpr(cc, {
         variant: Collect.ENode.SymbolValueExpr,
         name: item.name,
@@ -3331,7 +3412,7 @@ function collectExpr(
           }
           return {
             kind: "normal",
-            name: p.name,
+            name: placeholderOrName(p.name),
             optional: p.optional,
             immediate: immediate,
             defaultParameterValue: p.defaultValue
@@ -4154,13 +4235,13 @@ function collectExpr(
         variant: Collect.ENode.AttemptExpr,
         attemptScope: collectScope(cc, item.attemptScope, args),
         elseScope: item.elseScope
-          ? wrapScope(item.elseScope, item.elseVar)
+          ? wrapScope(item.elseScope, placeholderOrNull(item.elseVar))
           : null,
-        elseVar: item.elseVar,
+        elseVar: placeholderOrNull(item.elseVar),
         recoverScope: item.recoverScope
-          ? wrapScope(item.recoverScope, item.recoverVar)
+          ? wrapScope(item.recoverScope, placeholderOrNull(item.recoverVar))
           : null,
-        recoverVar: item.recoverVar,
+        recoverVar: placeholderOrNull(item.recoverVar),
         sourceloc: item.sourceloc,
       })[1];
     }

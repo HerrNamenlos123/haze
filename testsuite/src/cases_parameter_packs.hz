@@ -205,7 +205,7 @@ fn main(): int { foo(1); return 0; }
 fn bar(a: int) {}
 fn main(): int { let x: []int = [1]; bar(...x); return 0; }
 """,
-            [testsuite.mustHave(errorcodes.Code.SpreadOperandNotParameterPack)]);
+            [testsuite.mustHave(errorcodes.Code.SpreadOperandNotPackOrTuple)]);
 
         s.compileFails(
             "spread: only a parameter pack can be spread (literal)",
@@ -213,7 +213,7 @@ fn main(): int { let x: []int = [1]; bar(...x); return 0; }
 fn bar(a: int) {}
 fn main(): int { bar(...[1]); return 0; }
 """,
-            [testsuite.mustHave(errorcodes.Code.SpreadOperandNotParameterPack)]);
+            [testsuite.mustHave(errorcodes.Code.SpreadOperandNotPackOrTuple)]);
 
         s.compileFails(
             "spread: a pack element is not a pack",
@@ -222,7 +222,7 @@ fn bar(a: int) {}
 fn foo(values: ...) { bar(...values[0]); }
 fn main(): int { foo(1); return 0; }
 """,
-            [testsuite.mustHave(errorcodes.Code.SpreadOperandNotParameterPack)]);
+            [testsuite.mustHave(errorcodes.Code.SpreadOperandNotPackOrTuple)]);
 
         s.compileFails(
             "a pack cannot be passed without spreading it",

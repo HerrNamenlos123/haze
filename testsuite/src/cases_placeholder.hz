@@ -1,0 +1,179 @@
+// ============================================================================
+// The `_` placeholder (docs/placeholder.md).
+//
+//   * `_` stands in place of a name wherever a variable is declared (let,
+//     const, comptime, destructuring, every loop variable and index, if let,
+//     while let, parameters, recover) and declares nothing; any number of
+//     them fit in one scope, and the bound value is still evaluated once.
+//   * `_` can never be read or assigned, and nothing but a variable can be
+//     named `_` (functions, methods, types, fields, enum members, namespaces,
+//     aliases, generic parameters, exported globals).
+// ============================================================================
+
+namespace cases_placeholder {
+
+    export fn register(s: mut testsuite.Suite) {
+
+        s.run(
+            "placeholder: every variable declaration takes `_` and binds nothing",
+            """
+ref struct Counter { n: int = 0; }
+nocopy struct Handle { id: int; }
+
+let _ = 1;
+let _ = 2;
+const _ = "global";
+
+fn ignoresBoth(_: int, _: str): int { return 7; }
+fn ignoresPack(_: ...): int { return 3; }
+
+fn bump(c: Counter): int {
+    c.n++;
+    return c.n;
+}
+
+fn upTo(c: Counter, limit: int): int | none {
+    if c.n >= limit { return none; }
+    c.n++;
+    return c.n;
+}
+
+fn main(): int {
+    // ── the value bound to `_` is still evaluated, exactly once ────────────
+    let c = Counter {};
+    let _ = bump(c);
+    const _ = bump(c);
+    let _: int = bump(c);
+    const comptime _ = 5;
+    fmt.println(f"evaluated {c.n}");
+
+    // ── destructuring: `_` still counts as one of the names ────────────────
+    let t = (1, "two", true);
+    let (a, _, _) = t;
+    let (_, b, _) = t;
+    let (_, _, _) = t;
+    fmt.println(f"destructure {a} {b}");
+
+    // ── loops: the value, the index, or both ───────────────────────────────
+    let items: []int = [10, 20, 30];
+    let count = 0;
+    for _ in items { count++; }
+    let sum = 0;
+    for v, _ in items { sum += v; }
+    let indices = 0;
+    for _, i in items { indices += i; }
+    let both = 0;
+    for _, _ in items { both++; }
+    let unrolled = 0;
+    for comptime _ in t { unrolled++; }
+    for comptime _, i in t { unrolled += i; }
+    let handles: []Handle = [Handle { id: 1 }, Handle { id: 2 }];
+    for _ in handles { count++; }
+    let pairOfHandles = (Handle { id: 3 }, Handle { id: 4 });
+    for _ in pairOfHandles { count++; }
+    let steps = 0;
+    for (let _ = 0; steps < 2; steps++) {}
+    fmt.println(f"loops {count} {sum} {indices} {both} {unrolled} {steps}");
+
+    // ── if let, while let, recover ──────────────────────────────────────────
+    let maybe: int | none = 4;
+    let matched = "no";
+    if let _ = maybe { matched = "yes"; }
+    let w = Counter {};
+    let rounds = 0;
+    while let _ = upTo(w, 3) { rounds++; }
+    let recovered = attempt {
+        sys.panic("boom");
+        1
+    } recover _ {
+        2
+    };
+    fmt.println(f"bindings {matched} {rounds} {recovered}");
+
+    // ── parameters: still passed, never named ──────────────────────────────
+    let twice = (_: int, y: int) => y * 2;
+    let constant: (a: int, b: int) => int = (_, _) => 9;
+    fmt.println(f"parameters {ignoresBoth(1, "x")} {ignoresPack(1, "a", false)} {twice(1, 21)} {constant(1, 2)}");
+    return 0;
+}
+""",
+            """
+evaluated 3
+destructure 1 two
+loops 7 60 3 3 6 2
+bindings yes 3 2
+parameters 7 3 42 9
+""");
+
+        // Only `_` skips the copy check: a named loop variable is a copy.
+        s.compileFails(
+            "placeholder: a named loop variable over nocopy tuple elements is still a copy",
+            "nocopy struct H { id: int; } fn main(): int { let t = (H { id: 1 }, H { id: 2 }); let n = 0; for h in t { n++; } return n; }",
+            [testsuite.mustHave(errorcodes.Code.NocopySecondBinding)]);
+
+        s.compileFails(
+            "placeholder: `_` cannot be read",
+            "fn main(): int { let _ = 1; return _; }",
+            [testsuite.mustHave(errorcodes.Code.PlaceholderCannotBeRead)]);
+
+        s.compileFails(
+            "placeholder: `_` cannot be assigned",
+            "fn main(): int { let x = 1; _ = 2; return x; }",
+            [testsuite.mustHave(errorcodes.Code.PlaceholderCannotBeRead)]);
+
+        s.compileFails(
+            "placeholder: a `_` parameter cannot be read",
+            "fn f(_: int): int { return _; } fn main(): int { return f(1); }",
+            [testsuite.mustHave(errorcodes.Code.PlaceholderCannotBeRead)]);
+
+        s.compileFails(
+            "placeholder: a `_` loop variable cannot be read",
+            "fn main(): int { let a: []int = [1]; for _ in a { return _; } return 0; }",
+            [testsuite.mustHave(errorcodes.Code.PlaceholderCannotBeRead)]);
+
+        s.compileFails(
+            "placeholder: a function cannot be named `_`",
+            "fn _(): int { return 1; } fn main(): int { return 0; }",
+            [testsuite.mustHave(errorcodes.Code.PlaceholderNamesNoDeclaration)]);
+
+        s.compileFails(
+            "placeholder: a method cannot be named `_`",
+            "struct S { v: int; fn _(): int { return 1; } } fn main(): int { return 0; }",
+            [testsuite.mustHave(errorcodes.Code.PlaceholderNamesNoDeclaration)]);
+
+        s.compileFails(
+            "placeholder: a struct cannot be named `_`",
+            "struct _ { v: int; } fn main(): int { return 0; }",
+            [testsuite.mustHave(errorcodes.Code.PlaceholderNamesNoDeclaration)]);
+
+        s.compileFails(
+            "placeholder: a field cannot be named `_`",
+            "struct S { _: int; } fn main(): int { return 0; }",
+            [testsuite.mustHave(errorcodes.Code.PlaceholderNamesNoDeclaration)]);
+
+        s.compileFails(
+            "placeholder: an enum member cannot be named `_`",
+            "enum E { A, _ } fn main(): int { return 0; }",
+            [testsuite.mustHave(errorcodes.Code.PlaceholderNamesNoDeclaration)]);
+
+        s.compileFails(
+            "placeholder: a namespace cannot be named `_`",
+            "namespace _ { fn f(): int { return 1; } } fn main(): int { return 0; }",
+            [testsuite.mustHave(errorcodes.Code.PlaceholderNamesNoDeclaration)]);
+
+        s.compileFails(
+            "placeholder: a type alias cannot be named `_`",
+            "type _ = int; fn main(): int { return 0; }",
+            [testsuite.mustHave(errorcodes.Code.PlaceholderNamesNoDeclaration)]);
+
+        s.compileFails(
+            "placeholder: a generic parameter cannot be named `_`",
+            "fn f<_>(): int { return 1; } fn main(): int { return 0; }",
+            [testsuite.mustHave(errorcodes.Code.PlaceholderNamesNoDeclaration)]);
+
+        s.compileFails(
+            "placeholder: an exported global cannot be `_`",
+            "export let _ = 1; fn main(): int { return 0; }",
+            [testsuite.mustHave(errorcodes.Code.PlaceholderNamesNoDeclaration)]);
+    }
+}
