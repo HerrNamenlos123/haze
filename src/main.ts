@@ -1,7 +1,7 @@
 import path, { join } from "node:path";
 import { ArgumentParser, REMAINDER } from "argparse";
 import pkg from "../package.json" with { type: "json" };
-import { startLsp } from "./lsp";
+import { startLsp } from "./Lsp/Server";
 import { getFile } from "./ModuleCompiler/ModuleCompiler";
 import { ProjectCompiler } from "./ProjectCompiler/ProjectCompiler";
 import { runScript } from "./ProjectCompiler/Scripts";

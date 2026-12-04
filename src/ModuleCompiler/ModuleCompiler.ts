@@ -38,20 +38,13 @@ import {
 } from "../Timing/BuildTimeline";
 import { LowerModule } from "../Lower/Lower";
 import { Parser } from "../Parser/Parser";
-import { reviveAST } from "../Parser/NativeParser";
-import {
-  getParserMode,
-  parseTextNativeRawAsync,
-  releaseNativeParserBinary,
-} from "../Parser/ParserMode";
+import { releaseNativeParserBinary } from "../Parser/ParserMode";
 import {
   MODULE_IMPORT_FILE,
   MODULE_METADATA_FILE,
   moduleInterfaceDir,
-  moduleMetadataFile,
 } from "../shared/Workspace";
 import { PluginHost } from "../Plugins/PluginInterface";
-import type { ASTRoot } from "../shared/AST";
 import { outputPathMapFlags } from "../shared/OutputPaths";
 import { assertSameHzstd, hzstdFingerprint } from "../shared/HzstdFingerprint";
 import {
@@ -92,7 +85,6 @@ import {
   PLATFORM,
   type PlatformString,
   PlatformStrings,
-  parseModuleMetadata,
 } from "../shared/Config";
 import {
   fiberTargetMacro,
@@ -111,6 +103,11 @@ import {
   UnreachableCode,
 } from "../shared/Errors";
 import { ProjectCompiler } from "../ProjectCompiler/ProjectCompiler";
+import {
+  DiskFrontendIO,
+  type FrontendIO,
+  readBuiltModuleMetadata,
+} from "./FrontendIO";
 import { clangCommand } from "./ResponseFile";
 import {
   appManifestResource,
@@ -254,13 +251,18 @@ export async function getFileWithProgress(url: string, outfile: string) {
   stdout.write("\n"); // move to next line after progress bar
 }
 
+/**
+ * The haze.toml in `explicitDir`, or the nearest one above `startDir`.
+ * `readOnly`: never write to it (a missing id is not persisted).
+ */
 export async function parseConfig(
   startDir?: string,
   explicitDir?: string,
-  sourceloc?: boolean
+  sourceloc?: boolean,
+  readOnly = false
 ) {
   const parser = new ConfigParser(HAZE_CONFIG_FILE, startDir, explicitDir);
-  return await parser.parseConfig(sourceloc);
+  return await parser.parseConfig(sourceloc, readOnly);
 }
 
 export async function getStdlibDirectory() {
@@ -790,55 +792,6 @@ export function getCurrentPlatform(): PlatformString {
   return platformName(HOST);
 }
 
-// ---------------------------------------------------------------------------
-// Dependency interfaces (import.hz), parsed once per process.
-//
-// Every module imports the interfaces of all its transitive dependencies, so a
-// haze-notes build parsed stdlib's 195 KB interface 26 times: 107 parses and
-// 89 MB of AST JSON from the native parser per full build. The parser's JSON
-// is now kept per file, and each importing module decodes its own copy:
-// collection mutates the AST it is given (it folds `-literal` into the
-// literal, for one), so an AST object must never be shared between modules.
-// A file is parsed again when its mtime or size changes, i.e. when its module
-// was rebuilt. Without the native parser (--parser antlr or assert) there is no
-// JSON to keep, and every module parses for itself.
-// ---------------------------------------------------------------------------
-
-const parsedInterfaces = new Map<
-  string,
-  { stamp: string; json: Promise<string> }
->();
-
-async function parseDependencyInterface(
-  config: ModuleConfig,
-  filepath: string
-): Promise<ASTRoot> {
-  if (getParserMode() !== "native") {
-    const text = await readFile(filepath, "utf-8");
-    return await Parser.parseTextToASTAsync(config, text, filepath);
-  }
-  const stat = fs.statSync(filepath);
-  const stamp = `${stat.mtimeMs}:${stat.size}`;
-  let entry = parsedInterfaces.get(filepath);
-  if (!entry || entry.stamp !== stamp) {
-    const fresh = {
-      stamp: stamp,
-      json: readFile(filepath, "utf-8").then((text) =>
-        parseTextNativeRawAsync(text, filepath)
-      ),
-    };
-    parsedInterfaces.set(filepath, fresh);
-    // A failed parse is reported by the module that asked and not kept.
-    fresh.json.catch(() => {
-      if (parsedInterfaces.get(filepath) === fresh) {
-        parsedInterfaces.delete(filepath);
-      }
-    });
-    entry = fresh;
-  }
-  return reviveAST(JSON.parse(await entry.json));
-}
-
 // ProjectCompiler has moved to src/ProjectCompiler/ProjectCompiler.ts
 
 export function exec(str: string) {
@@ -959,7 +912,6 @@ export class ModuleCompiler {
   currentModuleRootDir: string | null = null;
   currentUnitScope: Collect.ScopeId | null = null;
   private cachedDependencyMetadata: ModuleMetadata[] | null = null;
-  private collectedDepModules: Set<string> = new Set();
   private printer: CLIPrinter | null = null;
   private printerHandle: ModuleHandle | null = null;
   /** This module's row on the build timeline; set by ProjectCompiler. */
@@ -980,6 +932,13 @@ export class ModuleCompiler {
   private tempIds = new TempIdCounter();
 
   /**
+   * Where the front end reads sources and dependency interfaces and puts
+   * what it generates: the workspace on disk for a build, memory for the
+   * language server (FrontendIO.ts).
+   */
+  readonly io: FrontendIO;
+
+  /**
    * This build's own directory in the module's workspace directory: one per
    * set of build settings, "build" for the defaults (see buildVariantSuffix).
    */
@@ -998,10 +957,17 @@ export class ModuleCompiler {
     public moduleDir: string,
     public verbose: boolean,
     public strip: boolean,
-    public settings: BuildSettings = DEFAULT_BUILD_SETTINGS
+    public settings: BuildSettings = DEFAULT_BUILD_SETTINGS,
+    io?: FrontendIO
   ) {
-    this.cc = makeCollectionContext(this.config);
-    this.cc.moduleCompiler = this;
+    this.io =
+      io ??
+      new DiskFrontendIO(
+        hazeWorkspaceDirectory,
+        config.name,
+        this.buildDirName
+      );
+    this.cc = makeCollectionContext(this.config, this);
   }
 
   // ---------------------------------------------------------------------
@@ -1060,21 +1026,14 @@ export class ModuleCompiler {
       //   __haze__/<module>/build/transformed/<path relative to src>.hz
       // so it sits next to import.hz and the generated C. Inspection aid
       // only -- the transform otherwise exists only in memory.
-      try {
-        const rel =
-          this.config.source.type === "src-dir"
-            ? path.relative(this.config.source.dirpath, filepath)
-            : basename(filepath);
-        const dumpPath = path.join(
-          this.variantBuildDir,
-          "transformed",
-          `${rel}.hz`
-        );
-        fs.mkdirSync(path.dirname(dumpPath), { recursive: true });
-        fs.writeFileSync(dumpPath, transformed, "utf8");
-      } catch {
-        // Inspection aid only -- never fail the build over it.
-      }
+      const rel =
+        this.config.source.type === "src-dir"
+          ? path.relative(this.config.source.dirpath, filepath)
+          : basename(filepath);
+      this.io.writeTransformDump(
+        path.join(this.variantBuildDir, "transformed", `${rel}.hz`),
+        transformed
+      );
     }
     return transformed;
   }
@@ -1143,13 +1102,9 @@ export class ModuleCompiler {
   async collectFileAsRoot(filepath: string, collectionMode: ECollectionMode) {
     const fileText = await this.transformWithPlugins(
       filepath,
-      await readFile(filepath, "utf-8")
+      await this.io.readSource(filepath)
     );
-    const ast = await Parser.parseTextToASTAsync(
-      this.config,
-      fileText,
-      filepath
-    );
+    const ast = await this.io.parseSource(this.config, fileText, filepath);
     CollectFile(
       this.cc,
       ast,
@@ -1165,13 +1120,9 @@ export class ModuleCompiler {
   async collectFile(filepath: string, collectionMode: ECollectionMode) {
     const fileText = await this.transformWithPlugins(
       filepath,
-      await readFile(filepath, "utf-8")
+      await this.io.readSource(filepath)
     );
-    const ast = await Parser.parseTextToASTAsync(
-      this.config,
-      fileText,
-      filepath
-    );
+    const ast = await this.io.parseSource(this.config, fileText, filepath);
 
     // Determine parent scope based on collection mode
     let parentScopeId: Collect.ScopeId;
@@ -1197,35 +1148,58 @@ export class ModuleCompiler {
     );
   }
 
-  async collectDirectory(dirpath: string, collectionMode: ECollectionMode) {
+  /**
+   * The source files addProjectSourceFiles collects, in collection order:
+   * the module's own sources, then what its generators wrote (autogen). The
+   * build settings file it generates comes after these.
+   */
+  async listProjectSourceFiles(): Promise<string[]> {
     await this.ensurePluginHost();
-    for (const file of readdirSync(dirpath)) {
-      if (file === "__haze__") {
-        continue;
-      }
-      const fullPath = join(dirpath, file);
-      const stats = statSync(fullPath);
-      if (stats.isDirectory()) {
-        const isDepModule = basename(dirpath) === "__deps";
-        if (isDepModule) {
-          if (this.collectedDepModules.has(file)) {
-            continue;
-          }
-          this.collectedDepModules.add(file);
+    const files: string[] = [];
+    // A module vendored twice under __deps/ is collected once.
+    const seenDepModules = new Set<string>();
+    const walk = (dirpath: string) => {
+      for (const file of readdirSync(dirpath)) {
+        if (file === "__haze__") {
+          continue;
         }
-        await this.collectDirectory(fullPath, collectionMode);
-      } else if (this.isSourceFile(fullPath)) {
-        await this.collectFile(fullPath, collectionMode);
+        const fullPath = join(dirpath, file);
+        const stats = statSync(fullPath);
+        if (stats.isDirectory()) {
+          if (basename(dirpath) === "__deps") {
+            if (seenDepModules.has(file)) {
+              continue;
+            }
+            seenDepModules.add(file);
+          }
+          walk(fullPath);
+        } else if (this.isSourceFile(fullPath)) {
+          files.push(fullPath);
+        }
       }
+    };
+
+    if (this.config.source.type === "src-dir") {
+      walk(this.config.source.dirpath);
+    } else {
+      files.push(this.config.source.filepath);
     }
+    const autogenDir = this.io.autogenDir();
+    if (autogenDir && existsSync(autogenDir)) {
+      walk(autogenDir);
+    }
+    return files;
   }
 
   /** Collects one dependency's interface (its import.hz) into this module. */
-  private async collectDependencyInterface(filepath: string) {
+  private async collectDependencyInterface(name: string) {
     // Not run through this module's plugins: plugins are not inherited, so a
     // dependency built from plugin sources must ship its transformed output.
     // TODO(plugin-deps).
-    const ast = await parseDependencyInterface(this.config, filepath);
+    const { ast, filepath } = await this.io.dependencyInterface(
+      this.config,
+      name
+    );
     CollectFile(
       this.cc,
       ast,
@@ -1487,7 +1461,7 @@ export class ModuleCompiler {
     // transitive one cost a build 30 ms of JSON parsing.
     const names = new Set(this.effectiveDependencies.map((dep) => dep.name));
     for (const dep of this.effectiveDependencies) {
-      const meta = await this.loadSingleDependencyMetadata(dep.name);
+      const meta = this.loadSingleDependencyMetadata(dep.name);
       for (const [name] of meta?.fullModuleGraph ?? []) {
         names.add(name);
       }
@@ -1549,13 +1523,10 @@ export class ModuleCompiler {
       join(this.getModuleAutogenDir(this.config.name), BUILD_SETTINGS_FILENAME),
       { force: true }
     );
-    const file = this.buildSettingsFile();
-    const source = buildSettingsSource(this.settings);
-    if (existsSync(file) && readFileSync(file, "utf8") === source) {
-      return;
-    }
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, source);
+    await this.io.writeGeneratedSource(
+      this.buildSettingsFile(),
+      buildSettingsSource(this.settings)
+    );
   }
 
   private buildSettingsFile() {
@@ -1568,19 +1539,14 @@ export class ModuleCompiler {
       mode = ECollectionMode.ImportUnderRootDirectly;
     }
 
-    if (this.config.source.type === "src-dir") {
-      await this.collectDirectory(this.config.source.dirpath, mode);
-    } else {
-      await this.collectFile(this.config.source.filepath, mode);
+    for (const file of await this.listProjectSourceFiles()) {
+      await this.collectFile(file, mode);
     }
 
-    // Possibly add the autogen directory
-    const autogenDir = this.getModuleAutogenDir(this.config.name);
-    if (existsSync(autogenDir)) {
-      await this.collectDirectory(autogenDir, mode);
-    }
-
-    await this.writeBuildSettingsSource();
+    await this.io.writeGeneratedSource(
+      this.buildSettingsFile(),
+      buildSettingsSource(this.settings)
+    );
     await this.collectFile(this.buildSettingsFile(), mode);
   }
 
@@ -2942,7 +2908,7 @@ export class ModuleCompiler {
         return;
       }
 
-      const meta = await this.loadSingleDependencyMetadata(name);
+      const meta = this.loadSingleDependencyMetadata(name);
       if (!meta) {
         return;
       }
@@ -2962,16 +2928,12 @@ export class ModuleCompiler {
   }
 
   /** A dependency's metadata, or undefined if it was not built here. */
-  private async loadSingleDependencyMetadata(name: string) {
-    const file = moduleMetadataFile(
+  private loadSingleDependencyMetadata(name: string) {
+    return readBuiltModuleMetadata(
       this.hazeWorkspaceDirectory,
       name,
       this.buildDirName
     );
-    if (!existsSync(file)) {
-      return;
-    }
-    return parseModuleMetadata(await readFile(file, "utf-8"));
   }
 
   /** The fingerprint of the hzstd this build compiles against. */
@@ -2988,20 +2950,11 @@ export class ModuleCompiler {
       }
       collected.add(name);
 
-      const meta = await this.loadSingleDependencyMetadata(name);
+      const meta = this.io.dependency(name);
       if (!meta) {
         return;
       }
-      await this.collectDependencyInterface(
-        join(
-          moduleInterfaceDir(
-            this.hazeWorkspaceDirectory,
-            name,
-            this.buildDirName
-          ),
-          MODULE_IMPORT_FILE
-        )
-      );
+      await this.collectDependencyInterface(name);
 
       // Transitively collect imports for every module whose types may appear
       // in this dep's public interface — consumers shouldn't need to list

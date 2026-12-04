@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { parse } from "@ltd/j-toml";
 import { getCurrentPlatform } from "../ModuleCompiler/ModuleCompiler";
@@ -36,6 +36,16 @@ export function generateModuleId(): string {
   let id = "";
   for (let i = 0; i < 8; i++) {
     id += MODULE_ID_ALPHABET[bytes[i] % MODULE_ID_ALPHABET.length];
+  }
+  return id;
+}
+
+/** A valid module id that depends only on `configPath`. */
+export function moduleIdFromPath(configPath: string): string {
+  const digest = createHash("sha256").update(configPath).digest();
+  let id = "";
+  for (let i = 0; i < 8; i++) {
+    id += MODULE_ID_ALPHABET[digest[i] % MODULE_ID_ALPHABET.length];
   }
   return id;
 }
@@ -755,8 +765,9 @@ export class ConfigParser {
   // persists a new one if absent. Must only be called once every other
   // required field has already validated successfully (see call site) --
   // an id is never generated for a file that's about to fail validation
-  // elsewhere.
-  async resolveModuleId(toml: any): Promise<string> {
+  // elsewhere. A reader that must not write (the language server) gets an
+  // id derived from the config file's path instead, the same every time.
+  async resolveModuleId(toml: any, readOnly: boolean): Promise<string> {
     if (typeof toml["id"] === "string") {
       const id = toml["id"];
       if (!ConfigParser.MODULE_ID_PATTERN.test(id)) {
@@ -771,6 +782,9 @@ export class ConfigParser {
       throw new GeneralError(
         `Field 'id' in file ${this.configPath} must be of type string`
       );
+    }
+    if (readOnly) {
+      return moduleIdFromPath(this.configPath);
     }
     const generated = generateModuleId();
     await this.persistGeneratedModuleId(generated);
@@ -794,7 +808,10 @@ export class ConfigParser {
     await writeFile(this.configPath, lines.join("\n"));
   }
 
-  async parseConfig(sourceloc?: boolean): Promise<ModuleConfig> {
+  async parseConfig(
+    sourceloc?: boolean,
+    readOnly = false
+  ): Promise<ModuleConfig> {
     const content = await readFile(this.configPath, "utf-8");
     // j-toml rejects every multi-line string unless told how to join its
     // lines, and [scripts] commands are naturally written as one.
@@ -1080,7 +1097,7 @@ export class ConfigParser {
 
     // Last step, deliberately: every other field above has already
     // validated successfully by this point.
-    config.id = await this.resolveModuleId(toml);
+    config.id = await this.resolveModuleId(toml, readOnly);
 
     return config;
   }

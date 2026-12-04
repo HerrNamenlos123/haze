@@ -12,18 +12,14 @@ import {
   type LiteralValue,
   primitiveToString,
 } from "../shared/common";
-import {
-  getModuleGlobalNamespaceName,
-  type ModuleConfig,
-} from "../shared/Config";
-import {
-  DEFAULT_BUILD_DIR_NAME,
-  defaultWorkspaceDir,
-  moduleMetadataFile,
-} from "../shared/Workspace";
-import { existsSync, readFileSync } from "node:fs";
+import { getModuleGlobalNamespaceName } from "../shared/Config";
 import { join } from "node:path";
-import { assert, formatSourceLoc, InternalError } from "../shared/Errors";
+import {
+  assert,
+  formatSourceLoc,
+  InternalError,
+  type SourceLoc,
+} from "../shared/Errors";
 import {
   Collect,
   type CollectionContext,
@@ -500,6 +496,15 @@ export function ExportTypeDef(
         }
       }
 
+      // The enum and its values point at the real declaration, like a
+      // struct's (see the StructDatatype case).
+      if (typedef.sourceloc) {
+        file
+          .writeLine(
+            `#source ${JSON.stringify(formatSourceLoc(typedef.sourceloc))} {`
+          )
+          .pushIndent();
+      }
       if (typedef.extern === EExternLanguage.Extern) {
         file.write("extern ");
       } else if (typedef.extern === EExternLanguage.Extern_C) {
@@ -522,6 +527,9 @@ export function ExportTypeDef(
         );
       }
       file.popIndent().writeLine("}");
+      if (typedef.sourceloc) {
+        file.popIndent().writeLine("}");
+      }
 
       if (!nested) {
         for (const ns of namespaces.slice(0, -1)) {
@@ -734,6 +742,45 @@ function getNamespacesFromSymbol(
   }
 }
 
+/**
+ * Re-emits an exported generic declaration as its original source, which a
+ * dependent elaborates for every instantiation.
+ *
+ * The leading `export` goes: there is no other way yet to re-emit generic
+ * code than copying the original source, and every module importing the
+ * symbol would otherwise export it again, so several modules exporting the
+ * same generic symbol would clash. Only an `export` at the very beginning of
+ * the declaration, or right after a [[...]] annotation, is the keyword; any
+ * other appearance is code and must stay.
+ *
+ * The copy sits under an offset-mode `#source "file:line"` pin, so what a
+ * dependent elaborates from it (error locations, #line directives, the
+ * language server's definitions) points at the real source rather than at
+ * import.hz. Offset mode maps line for line and keeps columns, so the text
+ * stays verbatim: the first line is indented to the declaration's original
+ * column and the keyword is blanked, not cut.
+ */
+function writeGenericSource(
+  file: OutputWriter,
+  originalSourcecode: string,
+  sourceloc: SourceLoc
+) {
+  const code = originalSourcecode.replace(
+    /^((?:\[\[[\s\S]*?\]\]\s+)?)export(\s)/,
+    (_match, annotation: string, after: string) =>
+      `${annotation}${" ".repeat("export".length)}${after}`
+  );
+  if (!sourceloc) {
+    file.writeLine(code);
+    return;
+  }
+  file.writeLine(
+    `#source ${JSON.stringify(`${sourceloc.filename}:${sourceloc.start.line}`)} {`
+  );
+  file.writeLine(" ".repeat(sourceloc.start.column) + code);
+  file.writeLine("}");
+}
+
 export function ExportCollectedSymbols(sr: Semantic.Context) {
   const file = new OutputWriter(4);
 
@@ -750,17 +797,10 @@ export function ExportCollectedSymbols(sr: Semantic.Context) {
   ) {
     const aliases: string[] = [];
     for (const dep of sr.cc.config.dependencies) {
-      const metadataPath = moduleMetadataFile(
-        sr.cc.moduleCompiler?.hazeWorkspaceDirectory ?? defaultWorkspaceDir(),
-        dep.name,
-        sr.cc.moduleCompiler?.buildDirName ?? DEFAULT_BUILD_DIR_NAME
-      );
-      if (!existsSync(metadataPath)) {
+      const metadata = sr.cc.moduleCompiler.io.dependency(dep.name);
+      if (!metadata) {
         continue;
       }
-      const metadata: ModuleConfig = JSON.parse(
-        readFileSync(metadataPath, "utf8")
-      );
       aliases.push(
         `type ${dep.name} = ${getModuleGlobalNamespaceName(
           metadata.name,
@@ -829,29 +869,11 @@ export function ExportCollectedSymbols(sr: Semantic.Context) {
     }
 
     if (symbol.variant === Collect.ENode.FunctionSymbol) {
-      let code = symbol.originalSourcecode;
-      // This regex removes the "export" keyword if and only if it appears right at the beginning of the declaration,
-      // or after a [[...]] annotation, handling whitespace. Any other appearance MUST NOT be removed or it could
-      // break source code.
-      // We have to remove the export keyword because currently we do not have a way to properly re-emit
-      // generic code other than copy-pasting the original source code, and if we do not remove the export keyword,
-      // every module importing the type would re-export it again and multiple modules exporting
-      // the same generic symbol would clash.
-      code = code.replace(/^(?:(\[\[[\s\S]*?\]\]\s+))?export\s+/, "$1");
-      file.writeLine(code);
+      writeGenericSource(file, symbol.originalSourcecode, symbol.sourceloc);
     } else if (symbol.variant === Collect.ENode.TypeDefSymbol) {
       const typedef = sr.cc.typeDefNodes.get(symbol.typeDef);
       if (typedef.variant === Collect.ENode.StructTypeDef) {
-        let code = typedef.originalSourcecode;
-        // This regex removes the "export" keyword if and only if it appears right at the beginning of the declaration,
-        // or after a [[...]] annotation, handling whitespace. Any other appearance MUST NOT be removed or it could
-        // break source code.
-        // We have to remove the export keyword because currently we do not have a way to properly re-emit
-        // generic code other than copy-pasting the original source code, and if we do not remove the export keyword,
-        // every module importing the type would re-export it again and multiple modules exporting
-        // the same generic symbol would clash.
-        code = code.replace(/^(?:(\[\[[\s\S]*?\]\]\s+))?export\s+/, "$1");
-        file.writeLine(code);
+        writeGenericSource(file, typedef.originalSourcecode, symbol.sourceloc);
       } else {
         assert(false);
       }

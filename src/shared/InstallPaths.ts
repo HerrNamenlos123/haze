@@ -94,7 +94,7 @@ export function isInstalledBuild(): boolean {
 }
 
 /** Root of the source checkout this file was bundled from (dev layout only). */
-function getSourceRoot(): string {
+export function getSourceRoot(): string {
   return join(dirname(fileURLToPath(import.meta.url)), "../..");
 }
 

@@ -2080,6 +2080,20 @@ export namespace Semantic {
     moduleName: string,
     _moduleVersion: string
   ) {
+    const sr = makeContext(moduleCompiler, cc);
+    analyzeInto(sr, isLibrary, moduleName);
+    return sr;
+  }
+
+  /**
+   * An empty analysis of a collected module. Separate from analyzeInto so a
+   * reader that wants what was elaborated before an error (the language
+   * server) keeps the context when analysis throws.
+   */
+  export function makeContext(
+    moduleCompiler: ModuleCompiler,
+    cc: CollectionContext
+  ): Semantic.Context {
     const sr: Semantic.Context = {
       overloadedOperators: [],
 
@@ -2165,14 +2179,22 @@ export namespace Semantic {
 
     sr.e = new SemanticElaborator(sr, context);
     sr.b = new SemanticBuilder(sr);
+    return sr;
+  }
 
+  /** Elaborates the whole module into sr; throws at the first error. */
+  export function analyzeInto(
+    sr: Semantic.Context,
+    isLibrary: boolean,
+    moduleName: string
+  ) {
     // Before anything else: an import that names a symbol the module does not
     // have fails the build, used or not (§2.2, §D7). Running it first means the
     // diagnostic names the import rather than surfacing later as an
     // unresolvable name deep inside whatever happened to use it.
     sr.e.verifySymbolImports();
 
-    sr.e.topLevelScope(cc.moduleScopeId);
+    sr.e.topLevelScope(sr.cc.moduleScopeId);
 
     // Structs reached only as another struct's member type never get their
     // method list built during the recursive elaboration above, which silently
@@ -2218,8 +2240,6 @@ export namespace Semantic {
         }
       }
     }
-
-    return sr;
   }
 
   export function serializeMutability(typeUse: TypeUse) {

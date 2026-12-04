@@ -87,6 +87,7 @@ and against which commit it was verified; re-check a note against the code befor
 - [Build timing traps](build-timing-traps.md) - a src/ edit rebuilds every module; Parsing includes generator time
 - [Profiling and Node runs](profiling-and-node-runs.md) - profile/debug scripts; Node-hosted runs need Node 22+; Bun profiler drops big profiles
 - [Dev compiler paths](dev-compiler-paths.md) - run from the repo root (parser found via cwd); embed paths resolve against haze.toml's dir
+- [Language server](language-server.md) - haze lsp: worker thread, every module from source in memory, FrontendIO seam, index from Semantic, what is not indexed, the compiled-worker trap
 - [wgpu-native fatal errors](wgpu-native-fatal-errors.md) - which calls abort the app; NULL error callbacks; lost panic message; crash offset to function via relink map
 - [.hznote format](hznote-format.md) - haze-notes' file format: a binfile, chunks per page, read by name, plain copies, errors
 - [binfile and CacheFile](binfile-and-cachefile.md) - stdlib typed container; CacheFile: deep tracking per field, merge under a lock, views; traps: no consts in import.hz, zero-field struct

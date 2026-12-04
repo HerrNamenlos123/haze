@@ -107,6 +107,114 @@ function describeBuild(settings: BuildSettings, strip: boolean) {
     .join(", ");
 }
 
+/** A module of a project's graph: its config and the modules it imports. */
+export type GraphModule = { config: ModuleConfig; effectiveDeps: string[] };
+
+/**
+ * Every module a project compiles, keyed by name: the root, the standard
+ * library (implicit unless a module says nostdlib) and, with
+ * followDependencies, every declared dependency, recursively. Insertion
+ * order: the root first, then the dependencies depth-first. A module compiles
+ * the same whoever imports it, so the build and the language server resolve
+ * the graph with this one function.
+ */
+export async function loadModuleGraph(
+  root: ModuleConfig,
+  stdlibDir: string,
+  options: {
+    followDependencies: boolean;
+    sourceloc?: boolean;
+    /** Never write a haze.toml (a missing id is not persisted). */
+    readOnly?: boolean;
+  }
+): Promise<Map<string, GraphModule>> {
+  const modules = new Map<string, GraphModule>();
+
+  const loadModule = async (cfg: ModuleConfig): Promise<void> => {
+    if (modules.has(cfg.name)) {
+      return;
+    }
+
+    // Compute direct dependency names (stdlib is implicit unless nostdlib).
+    const effectiveDeps: string[] = cfg.dependencies.map((d) => d.name);
+    if (cfg.name !== HAZE_STDLIB_NAME && !cfg.nostdlib) {
+      effectiveDeps.push(HAZE_STDLIB_NAME);
+    }
+
+    modules.set(cfg.name, { config: cfg, effectiveDeps: effectiveDeps });
+
+    // Load stdlib first so it is available as a dependency.
+    if (
+      cfg.name !== HAZE_STDLIB_NAME &&
+      !cfg.nostdlib &&
+      !modules.has(HAZE_STDLIB_NAME)
+    ) {
+      const stdlibConfig = await parseConfig(
+        join(stdlibDir, "core"),
+        undefined,
+        options.sourceloc,
+        options.readOnly
+      );
+      if (!stdlibConfig) {
+        throw new GeneralError("Failed to load stdlib configuration");
+      }
+      await loadModule(stdlibConfig);
+    }
+
+    // Load explicit deps recursively (project builds only).
+    if (options.followDependencies) {
+      for (const dep of cfg.dependencies) {
+        if (!modules.has(dep.name)) {
+          const depBaseDir = cfg.configFilePath
+            ? dirname(cfg.configFilePath)
+            : stdlibDir;
+          // A dependency is looked for next to the declaring haze.toml
+          // first, then in the standard library. The second lookup is what
+          // lets a project anywhere on the machine depend on a shipped
+          // module (`sdl = { path = "stdlib/sdl" }`, or `sdl = {}`) without
+          // knowing where the compiler was installed.
+          const candidates = dep.path
+            ? [join(depBaseDir, dep.path), join(stdlibDir, dep.name)]
+            : [join(stdlibDir, dep.name)];
+          const resolvedDepPath = candidates.find((c) =>
+            existsSync(join(c, HAZE_CONFIG_FILE))
+          );
+          let depConfig: Awaited<ReturnType<typeof parseConfig>>;
+          try {
+            if (!resolvedDepPath) {
+              throw new Error("not found");
+            }
+            depConfig = await parseConfig(
+              undefined,
+              resolvedDepPath,
+              options.sourceloc,
+              options.readOnly
+            );
+          } catch {
+            throw new GeneralError(
+              `Failed to load dependency '${dep.name}' of module '${cfg.name}':\n` +
+                (dep.path
+                  ? `  Declared path: ${dep.path}\n`
+                  : "  Declared without a path (resolved from the standard library)\n") +
+                candidates.map((c) => `  Looked in: ${c}\n`).join("") +
+                `  No 'haze.toml' found at any of those locations.`
+            );
+          }
+          if (!depConfig) {
+            throw new GeneralError(
+              `Failed to load dependency '${dep.name}' of module '${cfg.name}'`
+            );
+          }
+          await loadModule(depConfig);
+        }
+      }
+    }
+  };
+
+  await loadModule(root);
+  return modules;
+}
+
 export class ProjectCompiler {
   cache: Cache = new Cache();
   globalBuildDir = "";
@@ -262,93 +370,17 @@ export class ProjectCompiler {
         effectiveDeps: string[];
       };
       const modules = new Map<string, ModuleEntry>();
-
-      const loadModule = async (cfg: ModuleConfig): Promise<void> => {
-        if (modules.has(cfg.name)) {
-          return;
-        }
-
-        // Compute direct dependency names (stdlib is implicit unless nostdlib).
-        const effectiveDeps: string[] = cfg.dependencies.map((d) => d.name);
-        if (cfg.name !== HAZE_STDLIB_NAME && !cfg.nostdlib) {
-          effectiveDeps.push(HAZE_STDLIB_NAME);
-        }
-
-        modules.set(cfg.name, {
-          config: cfg,
-          compiler: makeModule(cfg),
-          effectiveDeps: effectiveDeps,
+      const graph = await loadModuleGraph(config, stdlibDir, {
+        followDependencies: !singleFilename,
+        sourceloc: sourceloc,
+      });
+      for (const [name, entry] of graph) {
+        modules.set(name, {
+          config: entry.config,
+          compiler: makeModule(entry.config),
+          effectiveDeps: entry.effectiveDeps,
         });
-
-        // Load stdlib first so it is available as a dependency.
-        if (
-          cfg.name !== HAZE_STDLIB_NAME &&
-          !cfg.nostdlib &&
-          !modules.has(HAZE_STDLIB_NAME)
-        ) {
-          const stdlibConfig = await parseConfig(
-            join(stdlibDir, "core"),
-            undefined,
-            sourceloc
-          );
-          if (!stdlibConfig) {
-            throw new GeneralError("Failed to load stdlib configuration");
-          }
-          await loadModule(stdlibConfig);
-        }
-
-        // Load explicit deps recursively (project builds only).
-        if (!singleFilename) {
-          for (const dep of cfg.dependencies) {
-            if (!modules.has(dep.name)) {
-              const depBaseDir = cfg.configFilePath
-                ? dirname(cfg.configFilePath)
-                : stdlibDir;
-              // A dependency is looked for next to the declaring haze.toml
-              // first, then in the standard library. The second lookup is what
-              // lets a project anywhere on the machine depend on a shipped
-              // module (`sdl = { path = "stdlib/sdl" }`, or `sdl = {}`) without
-              // knowing where the compiler was installed.
-              const candidates = dep.path
-                ? [join(depBaseDir, dep.path), join(stdlibDir, dep.name)]
-                : [join(stdlibDir, dep.name)];
-              const resolvedDepPath = candidates.find((c) =>
-                existsSync(join(c, HAZE_CONFIG_FILE))
-              );
-              let depConfig: Awaited<ReturnType<typeof parseConfig>>;
-              try {
-                if (!resolvedDepPath) {
-                  throw new Error("not found");
-                }
-                depConfig = await parseConfig(
-                  undefined,
-                  resolvedDepPath,
-                  sourceloc
-                );
-              } catch {
-                throw new GeneralError(
-                  `Failed to load dependency '${dep.name}' of module '${cfg.name}':\n` +
-                    (dep.path
-                      ? `  Declared path: ${dep.path}\n`
-                      : "  Declared without a path (resolved from the standard library)\n") +
-                    candidates
-                      .map((c) => `  Looked in: ${c}\n`)
-                      .join("") +
-                    `  No 'haze.toml' found at any of those locations.`
-                );
-              }
-              if (!depConfig) {
-                throw new GeneralError(
-                  `Failed to load dependency '${dep.name}' of module '${cfg.name}'`
-                );
-              }
-              await loadModule(depConfig);
-            }
-          }
-        }
-      };
-
-      await loadModule(config);
+      }
 
       // -----------------------------------------------------------------------
       // Module id conflict detection, project-local only.

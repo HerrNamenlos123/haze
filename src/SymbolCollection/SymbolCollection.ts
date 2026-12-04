@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ModuleCompiler } from "../ModuleCompiler/ModuleCompiler";
 import {
@@ -38,11 +37,6 @@ import {
   type ModuleConfig,
 } from "../shared/Config";
 import {
-  DEFAULT_BUILD_DIR_NAME,
-  defaultWorkspaceDir,
-  moduleMetadataFile,
-} from "../shared/Workspace";
-import {
   type Brand,
   BrandedArray,
   EMethodType,
@@ -66,7 +60,7 @@ const RESERVED_METHOD_NAMES = ["toString", "clone", "freezeClone"];
 export type CollectionContext = {
   config: ModuleConfig;
   moduleScopeId: Collect.ScopeId;
-  moduleCompiler: ModuleCompiler | null;
+  moduleCompiler: ModuleCompiler;
 
   exprNodes: BrandedArray<Collect.ExprId, Collect.Expressions>;
   symbolNodes: BrandedArray<Collect.SymbolId, Collect.Symbols>;
@@ -117,10 +111,13 @@ export function funcSymHasParameterPack(
   return funcsym.parameters.some((p) => p.kind === "param-pack");
 }
 
-export function makeCollectionContext(config: ModuleConfig): CollectionContext {
+export function makeCollectionContext(
+  config: ModuleConfig,
+  moduleCompiler: ModuleCompiler
+): CollectionContext {
   const cc: CollectionContext = {
     config: config,
-    moduleCompiler: null,
+    moduleCompiler: moduleCompiler,
     moduleScopeId: -1 as Collect.ScopeId,
 
     exprNodes: new BrandedArray([]),
@@ -2382,13 +2379,14 @@ function collectGlobalDirective(
           HazeErrorCode.CannotFindImportNoSuchModule
         );
       }
-      const metadataPath = moduleMetadataFile(
-        cc.moduleCompiler?.hazeWorkspaceDirectory ?? defaultWorkspaceDir(),
-        dependency.name,
-        cc.moduleCompiler?.buildDirName ?? DEFAULT_BUILD_DIR_NAME
-      );
-      const filecontent = readFileSync(metadataPath, "utf8");
-      const metadata: ModuleConfig = JSON.parse(filecontent);
+      const metadata = cc.moduleCompiler.io.dependency(dependency.name);
+      if (!metadata) {
+        throw new CompilerError(
+          `Cannot find import '${item.name}': the module is not available`,
+          item.sourceloc,
+          HazeErrorCode.CannotFindImportNoSuchModule
+        );
+      }
       const importedNamespace = getModuleGlobalNamespaceName(
         metadata.name,
         metadata.version,
@@ -2474,13 +2472,14 @@ function collectGlobalDirective(
           HazeErrorCode.CannotFindImportNoSuchModule
         );
       }
-      const metadataPath = moduleMetadataFile(
-        cc.moduleCompiler?.hazeWorkspaceDirectory ?? defaultWorkspaceDir(),
-        dependency.name,
-        cc.moduleCompiler?.buildDirName ?? DEFAULT_BUILD_DIR_NAME
-      );
-      const filecontent = readFileSync(metadataPath, "utf8");
-      const metadata: ModuleConfig = JSON.parse(filecontent);
+      const metadata = cc.moduleCompiler.io.dependency(dependency.name);
+      if (!metadata) {
+        throw new CompilerError(
+          `Cannot find import '${item.name}': the module is not available`,
+          item.sourceloc,
+          HazeErrorCode.CannotFindImportNoSuchModule
+        );
+      }
       const importedNamespace = getModuleGlobalNamespaceName(
         metadata.name,
         metadata.version,

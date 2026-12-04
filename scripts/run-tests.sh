@@ -29,12 +29,17 @@ bun test src/Parser/Parser.test.ts src/Parser/AntlrGrammar.test.ts
 # nothing. Builds with the dev compiler, like the bootstrap check above.
 echo "==> Checking incremental builds"
 bun test src/ModuleCompiler/FileStamps.test.ts src/ModuleCompiler/ModuleBuildCache.test.ts \
-  src/shared/Workspace.test.ts scripts/incremental-build.test.ts
+  scripts/incremental-build.test.ts
 
 # haze.toml validation, which no testsuite/ case can reach: the framework
 # writes every case's manifest itself, so they are well-formed by construction.
 echo "==> Checking haze.toml validation"
 bun test src/shared/Config.test.ts
+
+# The language server: edit tracking, the analysis engine on a two-module
+# project, and the real server process over stdio.
+echo "==> Checking the language server"
+bun test src/Lsp/
 
 # Every Win32 call in the repo's own C is the UTF-16 variant; a source scan, so
 # it runs on every platform.

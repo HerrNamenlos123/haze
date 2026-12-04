@@ -112,6 +112,12 @@ function formatCompilerMessage(
   return text;
 }
 
+/** A formatted message without the terminal colors formatErrorMessage adds. */
+export function withoutColors(text: string): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: the ANSI escapes are what it removes
+  return text.replace(/\x1b\[[0-9;]*m/g, "");
+}
+
 export function printCompilerMessage(
   type: ErrorType,
   error: string | null,

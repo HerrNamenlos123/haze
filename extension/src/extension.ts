@@ -26,7 +26,8 @@ async function startClient(_ctx: vscode.ExtensionContext) {
     "haze",
     "Haze Language Server",
     { command: command, args: args },
-    { documentSelector: [{ language: "haze" }] }
+    // .hzui components are module sources too (compiled by the hzui plugin).
+    { documentSelector: [{ language: "haze" }, { language: "hzui" }] }
   );
 
   await client.start();
