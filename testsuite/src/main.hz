@@ -129,6 +129,8 @@ fn main(): int {
     cases_fs_unicode_paths.register(suite);
     cases_panic_messages.register(suite);
     cases_source_text.register(suite);
+    cases_generic_struct_deduction.register(suite);
+    cases_generic_overload_specificity.register(suite);
 
     return testsuite.runAll(config, suite);
 }

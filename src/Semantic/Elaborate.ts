@@ -83,6 +83,39 @@ function isPowerOfTwo(x: bigint): boolean {
 // closure argument to provide a missing candidate; see callExpr()'s promote-and-retry logic.
 class GenericDeductionIncompleteError extends CompilerError {}
 
+// What a call's arguments say about generic parameters: for each one, every
+// type found where a parameter's declared type names it. depth=0 means T
+// appeared directly as the parameter type; higher values mean T is inside a
+// wrapper (reactive<T>, T[], callable<T>, Box<T>, etc.). Lower depth takes
+// priority (resolveGenericDeductions).
+type GenericDeductions = Map<
+  Collect.SymbolId,
+  { typeUseId: Semantic.TypeUseId; depth: number; paramIndex: number }[]
+>;
+
+// The arguments of a call as overload resolution and generic deduction see
+// them. exprId is null for an argument not elaborated yet (a lambda literal,
+// an untyped aggregate literal).
+type CallArguments = {
+  index: number;
+  exprId: Semantic.ExprId | null;
+  collectExprId?: Collect.ExprId;
+}[];
+
+// How collectGenericDeductions judges whether an argument fits a pattern.
+// `explicit`: the generic arguments written at the call. `topLevel`: set only
+// by overload matching, for the top level of a call argument, the one place
+// the argument itself can still convert; `conversions` is true in the
+// implicit-conversion tier.
+type GenericShape = {
+  explicit: ReadonlyMap<Collect.SymbolId, Semantic.ExprId>;
+  topLevel: {
+    exprId: Semantic.ExprId;
+    conversions: boolean;
+    sourceloc: SourceLoc;
+  } | null;
+};
+
 // Array methods the compiler implements itself, as synthetic functions with
 // inline C bodies (see the DynamicArrayDatatype branch of resolveMemberAccess).
 // Any other name on an array is looked for in the standard library's `array`
@@ -2689,15 +2722,6 @@ export class SemanticElaborator {
       return null;
     }
 
-    const constructorId = this.FunctionOverloadChoose(
-      constructorOverloadGroupId,
-      decisiveArguments,
-      callSourceloc
-    );
-
-    const collectedMethod = this.sr.cc.symbolNodes.get(constructorId);
-    assert(collectedMethod.variant === Collect.ENode.FunctionSymbol);
-
     let elaboratedStructCache = null as Semantic.StructDef | null;
     for (const [_, cache] of this.sr.elaboratedStructDatatypes) {
       for (const entry of cache) {
@@ -2711,6 +2735,22 @@ export class SemanticElaborator {
     }
     assert(elaboratedStructCache);
 
+    // Elaborated once, before the choice: the generic arguments written at
+    // the call take part in it.
+    const constructorGenericArgs = constructorCalleeGenericArgs.map((g) =>
+      this.expressionAsGenericArg(g)
+    );
+    const constructorId = this.FunctionOverloadChoose(
+      constructorOverloadGroupId,
+      decisiveArguments,
+      callSourceloc,
+      constructorGenericArgs,
+      elaboratedStructCache
+    );
+
+    const collectedMethod = this.sr.cc.symbolNodes.get(constructorId);
+    assert(collectedMethod.variant === Collect.ENode.FunctionSymbol);
+
     const parameterPackTypes = this.prepareParameterPackTypes(
       "constructor",
       collectedMethod.parameters,
@@ -2719,32 +2759,14 @@ export class SemanticElaborator {
     );
 
     const elaboratedMethodId = this.withContext(
-      {
-        context: Semantic.mergeSubstitutionContext(
-          elaboratedStructCache.substitutionContext,
-          this.currentContext,
-          {
-            currentScope: this.currentContext.currentScope,
-            genericsScope: this.currentContext.currentScope,
-            instanceDeps: {
-              instanceDependsOn: new Map(),
-              structMembersDependOn: new Map(),
-              symbolDependsOn: new Map(),
-            },
-          }
-        ),
-        inFunction: null,
-        inAttemptExpr: null,
-      },
+      this.structMemberContext(elaboratedStructCache),
       () => {
         const signature = this.elaborateFunctionSignature(constructorId);
         const sig = this.sr.symbolNodes.get(signature);
         assert(sig.variant === Semantic.ENode.FunctionSignature);
         return this.elaborateFunctionSymbolWithGenerics(
           signature,
-          constructorCalleeGenericArgs.map((g) =>
-            this.expressionAsGenericArg(g)
-          ),
+          constructorGenericArgs,
           callSourceloc,
           parameterPackTypes,
           {
@@ -3693,15 +3715,6 @@ export class SemanticElaborator {
           const decisiveArguments = [{ index: 0, exprId: rightId }];
 
           try {
-            const operatorId = this.FunctionOverloadChoose(
-              overloadGroupId,
-              decisiveArguments,
-              sourceloc
-            );
-
-            const collectedMethod = this.sr.cc.symbolNodes.get(operatorId);
-            assert(collectedMethod.variant === Collect.ENode.FunctionSymbol);
-
             let elaboratedStructCache = null as Semantic.StructDef | null;
             for (const [_, cache] of this.sr.elaboratedStructDatatypes) {
               for (const entry of cache) {
@@ -3712,6 +3725,17 @@ export class SemanticElaborator {
             }
             assert(elaboratedStructCache);
 
+            const operatorId = this.FunctionOverloadChoose(
+              overloadGroupId,
+              decisiveArguments,
+              sourceloc,
+              [],
+              elaboratedStructCache
+            );
+
+            const collectedMethod = this.sr.cc.symbolNodes.get(operatorId);
+            assert(collectedMethod.variant === Collect.ENode.FunctionSymbol);
+
             const parameterPackTypes = this.prepareParameterPackTypes(
               collectedMethod.name,
               collectedMethod.parameters,
@@ -3720,23 +3744,7 @@ export class SemanticElaborator {
             );
 
             const elaboratedMethodId = this.withContext(
-              {
-                context: Semantic.mergeSubstitutionContext(
-                  elaboratedStructCache.substitutionContext,
-                  this.currentContext,
-                  {
-                    currentScope: this.currentContext.currentScope,
-                    genericsScope: this.currentContext.currentScope,
-                    instanceDeps: {
-                      instanceDependsOn: new Map(),
-                      structMembersDependOn: new Map(),
-                      symbolDependsOn: new Map(),
-                    },
-                  }
-                ),
-                inAttemptExpr: null,
-                inFunction: null,
-              },
+              this.structMemberContext(elaboratedStructCache),
               () =>
                 this.elaborateFunctionSymbolWithGenerics(
                   this.elaborateFunctionSignature(operatorId),
@@ -6890,16 +6898,64 @@ export class SemanticElaborator {
     return null;
   }
 
+  /**
+   * The context a member of an elaborated struct is elaborated in: the
+   * struct's own substitutions (its generic parameters bound) over the
+   * current context. Overload choice among the members elaborates their
+   * signatures in it too (FunctionOverloadChoose's `memberOf`), so they name
+   * the struct's generic parameters as the types they are bound to.
+   */
+  private structMemberContext(structCache: Semantic.StructDef) {
+    return {
+      context: Semantic.mergeSubstitutionContext(
+        structCache.substitutionContext,
+        this.currentContext,
+        {
+          currentScope: this.currentContext.currentScope,
+          genericsScope: this.currentContext.currentScope,
+          instanceDeps: {
+            instanceDependsOn: new Map(),
+            structMembersDependOn: new Map(),
+            symbolDependsOn: new Map(),
+          },
+        }
+      ),
+      inFunction: null,
+      inAttemptExpr: null,
+    };
+  }
+
+  /**
+   * Picks the overload a call means. Tiers, each tried only when the one
+   * before matched nothing: non-generic overloads whose parameter types are
+   * exactly the arguments' types; all overloads, concrete parameters of the
+   * same type, mutability allowed to drop; all overloads, concrete parameters
+   * reached by implicit conversion; overloads with a parameter pack.
+   *
+   * A generic overload is a candidate only where its generic parameters can
+   * be deduced from the arguments (genericCandidateMisfit): each argument is
+   * an instance of its parameter's type (in the implicit-conversion tier it
+   * may also convert into a union, or to an explicitly given generic
+   * parameter), and each generic parameter comes out as one type. When
+   * several candidates of one tier remain, the one more specialized than every
+   * other wins (mostSpecializedOverload): `f<T>(v: Box<T>)` over the
+   * catch-all `f<T>(v: T)`, and a non-generic overload over a generic one.
+   *
+   * `explicitGenerics` are the generic arguments written at the call; an
+   * overload is a candidate only when it has exactly that many generic
+   * parameters, and they stand in for deduction.
+   *
+   * `memberOf`: the elaborated struct whose members (methods, constructors,
+   * operators) the overloads are. Their signatures are elaborated in its
+   * context (structMemberContext), so its generic parameters are the types
+   * they are bound to; the arguments stay in the caller's context.
+   */
   FunctionOverloadChoose(
     overloadGroupId: Collect.SymbolId,
-    calledWithArgs:
-      | {
-          index: number;
-          exprId: Semantic.ExprId | null;
-          collectExprId?: Collect.ExprId;
-        }[]
-      | undefined,
-    usageSourceLocation: SourceLoc
+    calledWithArgs: CallArguments | undefined,
+    usageSourceLocation: SourceLoc,
+    explicitGenerics: Semantic.ExprId[],
+    memberOf: Semantic.StructDef | null
   ) {
     const overloadGroup = this.sr.cc.symbolNodes.get(overloadGroupId);
     assert(overloadGroup.variant === Collect.ENode.FunctionOverloadGroupSymbol);
@@ -6916,6 +6972,19 @@ export class SemanticElaborator {
       );
     }
 
+    const signatureOf = (overloadId: Collect.SymbolId) =>
+      memberOf === null
+        ? this.elaborateFunctionSignature(overloadId)
+        : this.withContext(this.structMemberContext(memberOf), () =>
+            this.elaborateFunctionSignature(overloadId)
+          );
+
+    const explicitGenericsMismatch = (overload: Collect.FunctionSymbol) =>
+      explicitGenerics.length > 0 &&
+      overload.generics.length !== explicitGenerics.length
+        ? `Has ${overload.generics.length} generic parameters, ${explicitGenerics.length} generic arguments given`
+        : null;
+
     // packsOnly: the last-resort tier that considers only overloads with a
     // parameter pack (they are skipped by every other tier, see below).
     const matchSignatures = (exact: boolean, packsOnly: boolean = false) => {
@@ -6928,16 +6997,26 @@ export class SemanticElaborator {
         const overload = this.sr.cc.symbolNodes.get(overloadId);
         assert(overload.variant === Collect.ENode.FunctionSymbol);
 
+        const explicitMismatch = explicitGenericsMismatch(overload);
+        if (explicitMismatch !== null) {
+          matchingSignatures.push({
+            matches: false,
+            signature: signatureOf(overloadId),
+            reason: explicitMismatch,
+          });
+          continue;
+        }
+
         if (exact && overload.generics.length > 0) {
           matchingSignatures.push({
             matches: false,
-            signature: this.elaborateFunctionSignature(overloadId),
+            signature: signatureOf(overloadId),
             reason: "Contains generic parameters (exact match not possible)",
           });
           continue;
         }
 
-        const signatureId = this.elaborateFunctionSignature(overloadId);
+        const signatureId = signatureOf(overloadId);
         const signature = this.sr.symbolNodes.get(signatureId);
         assert(signature.variant === Semantic.ENode.FunctionSignature);
 
@@ -7048,12 +7127,14 @@ export class SemanticElaborator {
             this.sr.e.resolveAlias(signatureParam.type)
           );
 
+          // Through the alias: NoInfer<T> and other aliases of generic types
+          // are concrete as aliases but hold a generic parameter.
           const parameterIsConcrete = isTypeConcrete(
             this.sr,
-            signatureParam.type
+            this.sr.e.resolveAlias(signatureParam.type)
           );
-          // For non-exact overload matching, generic/non-concrete parameters are loose
-          // placeholders and should not reject otherwise viable candidates.
+          // A parameter type that holds a generic parameter is matched by its
+          // shape once all parameters are through (genericCandidateMisfit).
           if (!(exact || parameterIsConcrete)) {
             return;
           }
@@ -7118,6 +7199,23 @@ export class SemanticElaborator {
           }
           // Else it fits
         });
+
+        // The exact tier takes no generic overload, the pack tier matches
+        // only the parameters before the pack.
+        if (matches && !exact && !packsOnly) {
+          const misfit = this.genericCandidateMisfit(
+            overload,
+            signature,
+            calledWithArgs,
+            explicitGenerics,
+            false,
+            usageSourceLocation
+          );
+          if (misfit !== null) {
+            matches = false;
+            reason = misfit;
+          }
+        }
 
         matchingSignatures.push({
           matches: matches,
@@ -7186,16 +7284,25 @@ export class SemanticElaborator {
       assert(signature.variant === Semantic.ENode.FunctionSignature);
       return signature.originalFunction;
     }
+    const nonExactMatches = nonExactMatchingSignatures.filter((s) => s.matches);
+    if (nonExactMatches.length > 1) {
+      const best = this.mostSpecializedOverload(
+        nonExactMatches.map((s) => s.signature),
+        calledWithArgs
+      );
+      if (best !== null) {
+        return best;
+      }
+    }
 
     // When no exact/non-exact match was found, try a third tier: check whether all
     // arguments can be implicitly converted to the parameter types.  If exactly one
     // overload accepts all arguments under implicit-conversion rules, pick it.
     // Generic overloads take part like in the non-exact tier: a parameter whose
-    // type is still a generic placeholder does not reject the candidate, the
-    // concrete ones must convert (`json.stringify<T>(arena, value)` with an
-    // Arena for its `allocator: Allocator`). This tier only runs when nothing
-    // matched before, so it never changes which overload a call that compiled
-    // already picks.
+    // type holds a generic parameter is matched by its shape, the concrete ones
+    // must convert (`json.stringify<T>(arena, value)` with an Arena for its
+    // `allocator: Allocator`). This tier only runs when nothing matched before,
+    // so it never changes which overload a call that compiled already picks.
     if (nonExactMatchingSignatures.filter((s) => s.matches).length === 0) {
       const implicitMatchingSignatures = (() => {
         const result = [] as {
@@ -7207,7 +7314,7 @@ export class SemanticElaborator {
           const overload = this.sr.cc.symbolNodes.get(overloadId);
           assert(overload.variant === Collect.ENode.FunctionSymbol);
 
-          const signatureId = this.elaborateFunctionSignature(overloadId);
+          const signatureId = signatureOf(overloadId);
           const signature = this.sr.symbolNodes.get(signatureId);
           assert(signature.variant === Semantic.ENode.FunctionSignature);
 
@@ -7216,6 +7323,16 @@ export class SemanticElaborator {
               matches: false,
               signature: signatureId,
               reason: "Contains a parameter pack",
+            });
+            continue;
+          }
+
+          const explicitMismatch = explicitGenericsMismatch(overload);
+          if (explicitMismatch !== null) {
+            result.push({
+              matches: false,
+              signature: signatureId,
+              reason: explicitMismatch,
             });
             continue;
           }
@@ -7278,7 +7395,12 @@ export class SemanticElaborator {
             // Only closure signatures ever have a null parameter type, and closures
             // are never part of a named overload group.
             assert(signatureParam.type !== null);
-            if (!isTypeConcrete(this.sr, signatureParam.type)) {
+            if (
+              !isTypeConcrete(
+                this.sr,
+                this.sr.e.resolveAlias(signatureParam.type)
+              )
+            ) {
               continue;
             }
             const conversion = Conversion.CanImplicitlyConvert(
@@ -7292,6 +7414,20 @@ export class SemanticElaborator {
               matches = false;
               reason = `Parameter #${i + 1} cannot be implicitly converted: ${conversion.error}`;
               break;
+            }
+          }
+          if (matches) {
+            const misfit = this.genericCandidateMisfit(
+              overload,
+              signature,
+              calledWithArgs!,
+              explicitGenerics,
+              true,
+              usageSourceLocation
+            );
+            if (misfit !== null) {
+              matches = false;
+              reason = misfit;
             }
           }
           result.push({
@@ -7309,6 +7445,18 @@ export class SemanticElaborator {
         );
         assert(signature.variant === Semantic.ENode.FunctionSignature);
         return signature.originalFunction;
+      }
+      const implicitMatches = implicitMatchingSignatures.filter(
+        (s) => s.matches
+      );
+      if (implicitMatches.length > 1) {
+        const best = this.mostSpecializedOverload(
+          implicitMatches.map((s) => s.signature),
+          calledWithArgs
+        );
+        if (best !== null) {
+          return best;
+        }
       }
 
       if (implicitMatchingSignatures.filter((s) => s.matches).length === 0) {
@@ -7657,9 +7805,148 @@ export class SemanticElaborator {
     };
   }
 
-  // Represents a single deduction of a generic parameter from one position in the call site.
-  // depth=0 means T appeared directly as the parameter type; higher values mean T is inside
-  // a wrapper (reactive<T>, T[], callable<T>, etc.). Lower depth takes priority.
+  /**
+   * Why a candidate's generic parameters reject a call, or null: an argument
+   * does not fit a parameter type that holds a generic parameter, or the
+   * arguments deduce one of the candidate's generic parameters as two
+   * different types or not at all, on which inferGenericArgumentsFromCallSite
+   * would fail.
+   * Every generic parameter a candidate's types name is its own: members of a
+   * generic struct are chosen in the struct's context (structMemberContext).
+   * `explicitGenerics` are empty or exactly as many as the candidate's generic
+   * parameters (FunctionOverloadChoose checks the count). `conversions`: the
+   * implicit-conversion tier asks, where an argument may still convert into a
+   * union or to an explicitly given generic parameter.
+   */
+  private genericCandidateMisfit(
+    overload: Collect.FunctionSymbol,
+    signature: Semantic.FunctionSignature,
+    calledWithArgs: CallArguments,
+    explicitGenerics: Semantic.ExprId[],
+    conversions: boolean,
+    sourceloc: SourceLoc
+  ): string | null {
+    assert(
+      explicitGenerics.length === 0 ||
+        explicitGenerics.length === overload.generics.length
+    );
+    const explicit = new Map<Collect.SymbolId, Semantic.ExprId>();
+    explicitGenerics.forEach((g, i) => explicit.set(overload.generics[i], g));
+
+    const { deductions, misfit } = this.collectCallSiteDeductions(
+      signature,
+      calledWithArgs,
+      explicit,
+      { conversions: conversions },
+      sourceloc
+    );
+    if (misfit !== null) {
+      const param = signature.parameters[misfit];
+      assert(param.kind === "normal" && param.type !== null);
+      return `Parameter #${misfit + 1} does not fit ${Semantic.serializeTypeUse(this.sr, param.type)}`;
+    }
+    for (const genericId of deductions.keys()) {
+      assert(
+        overload.generics.includes(genericId),
+        "Overload matching met a generic parameter that is not the candidate's own"
+      );
+    }
+    const { types, conflict } = this.resolveGenericDeductions(deductions);
+    if (conflict !== null) {
+      const genericSym = this.sr.cc.symbolNodes.get(conflict);
+      assert(genericSym.variant === Collect.ENode.GenericTypeParameterSymbol);
+      return `The arguments deduce generic parameter '${genericSym.name}' as different types`;
+    }
+    // Without generic arguments at the call, every generic parameter must be
+    // deduced. A deferred argument (a lambda) may still deduce one once
+    // callExpr promotes it, so then the candidate stays.
+    if (
+      explicitGenerics.length === 0 &&
+      calledWithArgs.every((a) => a.exprId !== null)
+    ) {
+      const undeduced = overload.generics.find((g) => !types.has(g));
+      if (undeduced !== undefined) {
+        const genericSym = this.sr.cc.symbolNodes.get(undeduced);
+        assert(genericSym.variant === Collect.ENode.GenericTypeParameterSymbol);
+        return `The arguments do not deduce generic parameter '${genericSym.name}'`;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Of several overloads that all accept a call, the one more specialized
+   * than every other, or null. A is at least as specialized as B when B's
+   * parameter types accept A's at every position the call passes, each of A's
+   * own generic parameters standing for some type and each of B's bound to one
+   * type throughout (collectGenericDeductions, A's parameter types as the
+   * arguments). More specialized means this holds one way only: `Box<T>` over
+   * `T`, `Map<str, V>` over `Map<K, V>`, `f(int)` over `f<T>(T)`,
+   * `f<T>(T, T)` over `f<T, U>(T, U)`. Storage and mutability play no part.
+   */
+  private mostSpecializedOverload(
+    signatureIds: Semantic.SymbolId[],
+    calledWithArgs: CallArguments
+  ): Collect.SymbolId | null {
+    const signatures = signatureIds.map((id) => {
+      const signature = this.sr.symbolNodes.get(id);
+      assert(signature.variant === Semantic.ENode.FunctionSignature);
+      return signature;
+    });
+
+    const typeDefOf = (typeUseId: Semantic.TypeUseId) =>
+      this.sr.typeUseNodes.get(this.sr.e.resolveAlias(typeUseId)).type;
+
+    const atLeastAsSpecialized = (
+      a: Semantic.FunctionSignature,
+      b: Semantic.FunctionSignature
+    ) => {
+      const bFunc = this.sr.cc.symbolNodes.get(b.originalFunction);
+      assert(bFunc.variant === Collect.ENode.FunctionSymbol);
+      const deductions: GenericDeductions = new Map();
+      for (const arg of calledWithArgs) {
+        const pa = a.parameters[arg.index];
+        const pb = b.parameters[arg.index];
+        // Both took the call, so both have a parameter at every index it
+        // passes, and neither has a pack (the pack tier ranks on its own).
+        assert(pa?.kind === "normal" && pb?.kind === "normal");
+        assert(pa.type !== null && pb.type !== null);
+        // B's type as declared, alias included: NoInfer<T> binds nothing.
+        if (
+          !this.collectGenericDeductions(
+            this.sr.typeUseNodes.get(pb.type).type,
+            pa.type,
+            0,
+            arg.index,
+            deductions,
+            { explicit: new Map(), topLevel: null }
+          )
+        ) {
+          return false;
+        }
+      }
+      return bFunc.generics.every((g) => {
+        const found = deductions.get(g) ?? [];
+        return found.every(
+          (c) => typeDefOf(c.typeUseId) === typeDefOf(found[0].typeUseId)
+        );
+      });
+    };
+
+    for (const candidate of signatures) {
+      const beatsAll = signatures.every(
+        (other) =>
+          other === candidate ||
+          (atLeastAsSpecialized(candidate, other) &&
+            !atLeastAsSpecialized(other, candidate))
+      );
+      if (beatsAll) {
+        return candidate.originalFunction;
+      }
+    }
+    return null;
+  }
+
   /** Is this declared parameter type the standard library's NoInfer<T>? */
   private isNoInferType(typeUseId: Semantic.TypeUseId): boolean {
     const typeDef = this.sr.typeDefNodes.get(
@@ -7671,161 +7958,334 @@ export class SemanticElaborator {
     );
   }
 
+  /**
+   * Walks a parameter's declared type (the pattern) and an argument's type in
+   * lockstep. Every generic parameter the pattern names records the type at
+   * its position in `out`: that is generic deduction. The result says whether
+   * the argument is an instance of the pattern: the same constructor wherever
+   * the pattern has one (the same generic struct, the same kind of array, a
+   * slice, a reactive or callable type, a union with corresponding members),
+   * the identical type wherever the pattern is concrete, and anything where it
+   * is a generic parameter. Deduction only collects; overload resolution drops
+   * a generic candidate whose argument does not fit, and ranks two candidates
+   * by walking one's parameter types against the other's
+   * (FunctionOverloadChoose).
+   *
+   * A walk never stops early where it collects into `out`, so deduction
+   * collects the same whether or not the argument fits. A union deduces
+   * nothing.
+   *
+   * `shape.explicit` holds the generic arguments written at the call: their
+   * parameters record nothing and fit only their own type. `shape.topLevel` is
+   * set by overload matching for the top level of a call argument, the one
+   * place an argument can still convert: in the implicit-conversion tier a
+   * value converts into a union with a member for it, and to an explicitly
+   * given generic parameter like to any concrete parameter.
+   */
   private collectGenericDeductions(
     patternTypeDefId: Semantic.TypeDefId,
     argTypeUseId: Semantic.TypeUseId,
     depth: number,
     paramIndex: number,
-    out: Map<
-      Collect.SymbolId,
-      { typeUseId: Semantic.TypeUseId; depth: number; paramIndex: number }[]
-    >
-  ): void {
+    out: GenericDeductions,
+    shape: GenericShape
+  ): boolean {
     const patternDef = this.sr.typeDefNodes.get(patternTypeDefId);
     const resolvedArgTypeUseId = this.sr.e.resolveAlias(argTypeUseId);
     const argTypeUse = this.sr.typeUseNodes.get(resolvedArgTypeUseId);
     const argTypeDef = this.sr.typeDefNodes.get(argTypeUse.type);
+    const typeDefOf = (typeUseId: Semantic.TypeUseId) =>
+      this.sr.typeUseNodes.get(this.sr.e.resolveAlias(typeUseId)).type;
+    // Below the top level nothing converts any more.
+    const innerShape: GenericShape =
+      shape.topLevel === null
+        ? shape
+        : { explicit: shape.explicit, topLevel: null };
+    // One position further in, collecting into the same deductions.
+    const inner = (
+      patternUseId: Semantic.TypeUseId,
+      innerArgTypeUseId: Semantic.TypeUseId
+    ) =>
+      this.collectGenericDeductions(
+        this.sr.typeUseNodes.get(patternUseId).type,
+        innerArgTypeUseId,
+        depth + 1,
+        paramIndex,
+        out,
+        innerShape
+      );
+    // A union member against an argument's type, for the shape only.
+    const fitsMember = (
+      patternUseId: Semantic.TypeUseId,
+      innerArgTypeUseId: Semantic.TypeUseId
+    ) =>
+      this.collectGenericDeductions(
+        this.sr.typeUseNodes.get(patternUseId).type,
+        innerArgTypeUseId,
+        depth + 1,
+        paramIndex,
+        new Map(),
+        innerShape
+      );
+    // In the implicit-conversion tier, whether the call argument itself
+    // converts into one of these union members.
+    const convertsIntoMember = (
+      members: Semantic.TypeUseId[],
+      top: NonNullable<GenericShape["topLevel"]>
+    ) =>
+      members.some((member) =>
+        isTypeConcrete(this.sr, this.sr.e.resolveAlias(member))
+          ? Conversion.CanImplicitlyConvert(
+              this.sr,
+              top.exprId,
+              member,
+              ConstraintSet.empty(),
+              top.sourceloc
+            ).ok
+          : fitsMember(member, resolvedArgTypeUseId)
+      );
 
     switch (patternDef.variant) {
       case Semantic.ENode.GenericParameterDatatype: {
-        const key = patternDef.collectedParameter;
-        if (!out.has(key)) {
-          out.set(key, []);
+        const given = shape.explicit.get(patternDef.collectedParameter);
+        if (given === undefined) {
+          const key = patternDef.collectedParameter;
+          if (!out.has(key)) {
+            out.set(key, []);
+          }
+          out.get(key)!.push({
+            typeUseId: argTypeUseId,
+            depth: depth,
+            paramIndex: paramIndex,
+          });
+          return true;
         }
-        out.get(key)!.push({
-          typeUseId: argTypeUseId,
-          depth: depth,
-          paramIndex: paramIndex,
-        });
-        break;
+        const givenExpr = this.sr.exprNodes.get(given);
+        if (givenExpr.variant !== Semantic.ENode.DatatypeAsValueExpr) {
+          return false;
+        }
+        if (shape.topLevel !== null && shape.topLevel.conversions) {
+          return Conversion.CanImplicitlyConvert(
+            this.sr,
+            shape.topLevel.exprId,
+            givenExpr.type,
+            ConstraintSet.empty(),
+            shape.topLevel.sourceloc
+          ).ok;
+        }
+        return typeDefOf(givenExpr.type) === argTypeUse.type;
       }
       case Semantic.ENode.ReactiveDatatype: {
-        if (argTypeDef.variant === Semantic.ENode.ReactiveDatatype) {
-          const innerPattern = this.sr.typeUseNodes.get(patternDef.wrappedType);
-          this.collectGenericDeductions(
-            innerPattern.type,
-            argTypeDef.wrappedType,
-            depth + 1,
-            paramIndex,
-            out
-          );
-        }
-        break;
+        return (
+          argTypeDef.variant === Semantic.ENode.ReactiveDatatype &&
+          inner(patternDef.wrappedType, argTypeDef.wrappedType)
+        );
       }
       case Semantic.ENode.ShallowReactiveDatatype: {
-        if (argTypeDef.variant === Semantic.ENode.ShallowReactiveDatatype) {
-          const innerPattern = this.sr.typeUseNodes.get(patternDef.wrappedType);
-          this.collectGenericDeductions(
-            innerPattern.type,
-            argTypeDef.wrappedType,
-            depth + 1,
-            paramIndex,
-            out
-          );
-        }
-        break;
+        return (
+          argTypeDef.variant === Semantic.ENode.ShallowReactiveDatatype &&
+          inner(patternDef.wrappedType, argTypeDef.wrappedType)
+        );
       }
       case Semantic.ENode.ComputedDatatype: {
-        if (argTypeDef.variant === Semantic.ENode.ComputedDatatype) {
-          const innerPattern = this.sr.typeUseNodes.get(patternDef.wrappedType);
-          this.collectGenericDeductions(
-            innerPattern.type,
-            argTypeDef.wrappedType,
-            depth + 1,
-            paramIndex,
-            out
-          );
-        }
-        break;
+        return (
+          argTypeDef.variant === Semantic.ENode.ComputedDatatype &&
+          inner(patternDef.wrappedType, argTypeDef.wrappedType)
+        );
       }
       case Semantic.ENode.DeepDatatype: {
-        if (argTypeDef.variant === Semantic.ENode.DeepDatatype) {
-          const innerPattern = this.sr.typeUseNodes.get(
-            patternDef.originalType
-          );
-          this.collectGenericDeductions(
-            innerPattern.type,
-            argTypeDef.originalType,
-            depth + 1,
-            paramIndex,
-            out
-          );
-        }
-        break;
+        return (
+          argTypeDef.variant === Semantic.ENode.DeepDatatype &&
+          inner(patternDef.originalType, argTypeDef.originalType)
+        );
       }
       case Semantic.ENode.FixedArrayDatatype: {
-        if (
+        return (
           argTypeDef.variant === Semantic.ENode.FixedArrayDatatype &&
-          patternDef.length === argTypeDef.length
-        ) {
-          const innerPattern = this.sr.typeUseNodes.get(patternDef.datatype);
-          this.collectGenericDeductions(
-            innerPattern.type,
-            argTypeDef.datatype,
-            depth + 1,
-            paramIndex,
-            out
-          );
-        }
-        break;
+          patternDef.length === argTypeDef.length &&
+          inner(patternDef.datatype, argTypeDef.datatype)
+        );
       }
       case Semantic.ENode.DynamicArrayDatatype: {
-        if (argTypeDef.variant === Semantic.ENode.DynamicArrayDatatype) {
-          const innerPattern = this.sr.typeUseNodes.get(patternDef.datatype);
-          this.collectGenericDeductions(
-            innerPattern.type,
-            argTypeDef.datatype,
-            depth + 1,
-            paramIndex,
-            out
-          );
-        }
-        break;
+        return (
+          argTypeDef.variant === Semantic.ENode.DynamicArrayDatatype &&
+          inner(patternDef.datatype, argTypeDef.datatype)
+        );
       }
       case Semantic.ENode.SliceDatatype: {
-        if (argTypeDef.variant === Semantic.ENode.SliceDatatype) {
-          const innerPattern = this.sr.typeUseNodes.get(patternDef.datatype);
-          this.collectGenericDeductions(
-            innerPattern.type,
-            argTypeDef.datatype,
-            depth + 1,
-            paramIndex,
-            out
-          );
-        }
-        break;
+        return (
+          argTypeDef.variant === Semantic.ENode.SliceDatatype &&
+          inner(patternDef.datatype, argTypeDef.datatype)
+        );
       }
       case Semantic.ENode.CallableDatatype: {
-        if (argTypeDef.variant === Semantic.ENode.CallableDatatype) {
-          const patternFunc = this.sr.typeDefNodes.get(patternDef.functionType);
-          assert(patternFunc.variant === Semantic.ENode.FunctionDatatype);
-          const argFunc = this.sr.typeDefNodes.get(argTypeDef.functionType);
-          assert(argFunc.variant === Semantic.ENode.FunctionDatatype);
-          this.collectGenericDeductionsFromFunctionTypes(
-            patternFunc,
-            argFunc,
-            depth + 1,
-            paramIndex,
-            out
-          );
+        if (argTypeDef.variant !== Semantic.ENode.CallableDatatype) {
+          return false;
         }
-        break;
+        const patternFunc = this.sr.typeDefNodes.get(patternDef.functionType);
+        assert(patternFunc.variant === Semantic.ENode.FunctionDatatype);
+        const argFunc = this.sr.typeDefNodes.get(argTypeDef.functionType);
+        assert(argFunc.variant === Semantic.ENode.FunctionDatatype);
+        return this.collectGenericDeductionsFromFunctionTypes(
+          patternFunc,
+          argFunc,
+          depth + 1,
+          paramIndex,
+          out,
+          innerShape
+        );
       }
       case Semantic.ENode.FunctionDatatype: {
-        if (argTypeDef.variant === Semantic.ENode.FunctionDatatype) {
-          this.collectGenericDeductionsFromFunctionTypes(
-            patternDef,
-            argTypeDef,
-            depth + 1,
-            paramIndex,
-            out
+        if (argTypeDef.variant !== Semantic.ENode.FunctionDatatype) {
+          return false;
+        }
+        return this.collectGenericDeductionsFromFunctionTypes(
+          patternDef,
+          argTypeDef,
+          depth + 1,
+          paramIndex,
+          out,
+          innerShape
+        );
+      }
+      case Semantic.ENode.StructDatatype: {
+        // `Box<T>` against a `Box<int>`: the same generic struct, so each of
+        // its type arguments deduces from the argument's in the same position.
+        if (
+          argTypeDef.variant !== Semantic.ENode.StructDatatype ||
+          patternDef.originalCollectedSymbol !==
+            argTypeDef.originalCollectedSymbol ||
+          patternDef.generics.length !== argTypeDef.generics.length
+        ) {
+          return false;
+        }
+        let fits = true;
+        for (let i = 0; i < patternDef.generics.length; i++) {
+          const patternArg = this.sr.exprNodes.get(patternDef.generics[i]);
+          const actualArg = this.sr.exprNodes.get(argTypeDef.generics[i]);
+          if (patternArg.variant !== Semantic.ENode.DatatypeAsValueExpr) {
+            // A value in the pattern (`Buffer<16>`): only the same value fits.
+            fits =
+              Semantic.canonicalizeGenericExpr(
+                this.sr,
+                patternDef.generics[i]
+              ) ===
+                Semantic.canonicalizeGenericExpr(
+                  this.sr,
+                  argTypeDef.generics[i]
+                ) && fits;
+            continue;
+          }
+          const patternArgDefId = typeDefOf(patternArg.type);
+          if (actualArg.variant === Semantic.ENode.DatatypeAsValueExpr) {
+            fits =
+              this.collectGenericDeductions(
+                patternArgDefId,
+                actualArg.type,
+                depth + 1,
+                paramIndex,
+                out,
+                innerShape
+              ) && fits;
+            continue;
+          }
+          // A value argument (`Buffer<16>`) deduces nothing. It fits where
+          // the pattern names a generic parameter, and where that parameter
+          // was given explicitly, only as that same value.
+          const patternArgDef = this.sr.typeDefNodes.get(patternArgDefId);
+          if (
+            patternArgDef.variant !== Semantic.ENode.GenericParameterDatatype
+          ) {
+            fits = false;
+            continue;
+          }
+          const given = shape.explicit.get(patternArgDef.collectedParameter);
+          fits =
+            (given === undefined ||
+              Semantic.canonicalizeGenericExpr(this.sr, given) ===
+                Semantic.canonicalizeGenericExpr(
+                  this.sr,
+                  argTypeDef.generics[i]
+                )) &&
+            fits;
+        }
+        return fits;
+      }
+      case Semantic.ENode.UntaggedUnionDatatype: {
+        if (patternDef.concrete) {
+          return argTypeUse.type === patternTypeDefId;
+        }
+        const top = shape.topLevel;
+        if (argTypeDef.variant !== Semantic.ENode.UntaggedUnionDatatype) {
+          return (
+            top !== null &&
+            top.conversions &&
+            convertsIntoMember(patternDef.members, top)
           );
         }
-        break;
+        const eachArgMemberFits = argTypeDef.members.every((m) =>
+          patternDef.members.some((p) => fitsMember(p, m))
+        );
+        if (top !== null && top.conversions) {
+          // A union widens into one that has a member for each of its own.
+          return eachArgMemberFits;
+        }
+        // An instance has the pattern's members, no more: `T | none` is no
+        // `int | str | none`. While a union deduces nothing this cannot
+        // change a choice (an explicit T is one type, an undeduced T drops
+        // the candidate), so no test can tell it is here.
+        return (
+          eachArgMemberFits &&
+          argTypeDef.members.length === patternDef.members.length &&
+          patternDef.members.every((p) =>
+            argTypeDef.members.some((m) => fitsMember(p, m))
+          )
+        );
+      }
+      case Semantic.ENode.TaggedUnionDatatype: {
+        if (patternDef.concrete) {
+          return argTypeUse.type === patternTypeDefId;
+        }
+        if (argTypeDef.variant === Semantic.ENode.TaggedUnionDatatype) {
+          return (
+            argTypeDef.members.length === patternDef.members.length &&
+            argTypeDef.members.every(
+              (m, i) =>
+                m.tag === patternDef.members[i].tag &&
+                fitsMember(patternDef.members[i].type, m.type)
+            )
+          );
+        }
+        const top = shape.topLevel;
+        return (
+          top !== null &&
+          top.conversions &&
+          convertsIntoMember(
+            patternDef.members.map((m) => m.type),
+            top
+          )
+        );
+      }
+      case Semantic.ENode.TypeAliasDatatype: {
+        // An alias is transparent to deduction. NoInfer<T>
+        // (stdlib/core/src/util.hz) is matched like a T but deduces nothing.
+        return this.collectGenericDeductions(
+          typeDefOf(patternDef.targetType),
+          argTypeUseId,
+          depth,
+          paramIndex,
+          patternDef.name === "NoInfer" ? new Map() : out,
+          shape
+        );
       }
       default: {
-        // All other concrete types produce no deductions.
-        break;
+        // Every constructor that can hold a generic parameter is a case
+        // above; what is left is concrete and fits only itself.
+        assert(
+          "concrete" in patternDef && patternDef.concrete,
+          `Generic deduction has no rule for a non-concrete ${Semantic.ENode[patternDef.variant]}`
+        );
+        return argTypeUse.type === patternTypeDefId;
       }
     }
   }
@@ -7835,11 +8295,10 @@ export class SemanticElaborator {
     argFunc: Semantic.FunctionDatatypeDef,
     depth: number,
     paramIndex: number,
-    out: Map<
-      Collect.SymbolId,
-      { typeUseId: Semantic.TypeUseId; depth: number; paramIndex: number }[]
-    >
-  ): void {
+    out: GenericDeductions,
+    shape: GenericShape
+  ): boolean {
+    let fits = patternFunc.parameters.length === argFunc.parameters.length;
     const paramCount = Math.min(
       patternFunc.parameters.length,
       argFunc.parameters.length
@@ -7848,22 +8307,27 @@ export class SemanticElaborator {
       const innerPattern = this.sr.typeUseNodes.get(
         patternFunc.parameters[i].type
       );
-      this.collectGenericDeductions(
-        innerPattern.type,
-        argFunc.parameters[i].type,
-        depth,
-        paramIndex,
-        out
-      );
+      fits =
+        this.collectGenericDeductions(
+          innerPattern.type,
+          argFunc.parameters[i].type,
+          depth,
+          paramIndex,
+          out,
+          shape
+        ) && fits;
     }
     const returnPattern = this.sr.typeUseNodes.get(patternFunc.returnType);
-    this.collectGenericDeductions(
-      returnPattern.type,
-      argFunc.returnType,
-      depth,
-      paramIndex,
-      out
-    );
+    fits =
+      this.collectGenericDeductions(
+        returnPattern.type,
+        argFunc.returnType,
+        depth,
+        paramIndex,
+        out,
+        shape
+      ) && fits;
+    return fits;
   }
 
   // A deferred call argument (not yet elaborated, so its overall type is unknown)
@@ -7879,10 +8343,8 @@ export class SemanticElaborator {
     param: Semantic.FunctionSignature["parameters"][number],
     collectExprId: Collect.ExprId,
     paramIndex: number,
-    out: Map<
-      Collect.SymbolId,
-      { typeUseId: Semantic.TypeUseId; depth: number; paramIndex: number }[]
-    >
+    out: GenericDeductions,
+    shape: GenericShape
   ): void {
     if (param.kind !== "normal" || param.type === null) {
       return;
@@ -7928,50 +8390,41 @@ export class SemanticElaborator {
       const patternParamTypeUse = this.sr.typeUseNodes.get(
         this.sr.e.resolveAlias(patternParam.type)
       );
+      // Deduction only: the closure as a whole is checked once elaborated.
       this.collectGenericDeductions(
         patternParamTypeUse.type,
         elaboratedType,
         1,
         paramIndex,
-        out
+        out,
+        shape
       );
     });
   }
 
-  inferGenericArgumentsFromCallSite(
-    functionSignatureId: Semantic.SymbolId,
-    collectedFunctionSymbolId: Collect.SymbolId,
-    inference: Semantic.Inference,
+  /**
+   * Walks every parameter of a signature against the argument passed for it
+   * (collectGenericDeductions): the shared first half of generic deduction
+   * and of overload matching. `misfit` is the first parameter whose type holds
+   * a generic parameter and whose argument does not fit it, or null.
+   * `matching` is null for deduction, which ignores the fit; overload
+   * matching says whether its tier converts arguments.
+   */
+  private collectCallSiteDeductions(
+    functionSignature: Semantic.FunctionSignature,
+    calledWithArgs: CallArguments,
+    explicit: ReadonlyMap<Collect.SymbolId, Semantic.ExprId>,
+    matching: { conversions: boolean } | null,
     sourceloc: SourceLoc
-  ): Semantic.ExprId[] | null {
-    const functionSignature = this.sr.symbolNodes.get(functionSignatureId);
-    assert(functionSignature.variant === Semantic.ENode.FunctionSignature);
-
-    const collectedFunc = this.sr.cc.symbolNodes.get(collectedFunctionSymbolId);
-    assert(collectedFunc.variant === Collect.ENode.FunctionSymbol);
-
-    if (collectedFunc.generics.length === 0) {
-      return null;
-    }
-
-    if (!inference?.gonnaCallFunctionWithParameterValues) {
-      return null;
-    }
-
-    // Collect all deduction candidates across all parameter positions.
-    // Each entry records the candidate type, its nesting depth (0 = direct), and which param it came from.
-    const allDeductions = new Map<
-      Collect.SymbolId,
-      { typeUseId: Semantic.TypeUseId; depth: number; paramIndex: number }[]
-    >();
+  ): { deductions: GenericDeductions; misfit: number | null } {
+    const deductions: GenericDeductions = new Map();
+    let misfit: number | null = null;
 
     for (let i = 0; i < functionSignature.parameters.length; i++) {
       const param = functionSignature.parameters[i];
       assert(param.kind !== "param-pack");
 
-      const actualArg = inference.gonnaCallFunctionWithParameterValues.find(
-        (arg) => arg.index === i
-      );
+      const actualArg = calledWithArgs.find((arg) => arg.index === i);
       if (!actualArg) {
         continue;
       }
@@ -7980,9 +8433,8 @@ export class SemanticElaborator {
       // another one instead of competing with it: it converts like a T but
       // contributes nothing to working out what T is. Checked before the alias
       // is resolved away, because resolving it is exactly what erases the mark.
-      if (param.type !== null && this.isNoInferType(param.type)) {
-        continue;
-      }
+      // Its argument still has to have a T's shape.
+      const noInfer = param.type !== null && this.isNoInferType(param.type);
 
       if (actualArg.exprId === null) {
         // The argument is deferred (not yet elaborated), so its overall type
@@ -7990,18 +8442,30 @@ export class SemanticElaborator {
         // explicitly typed, those annotations alone can still seed a deduction
         // (e.g. `foo((a: string, b) => ...)` where the callee's generic is only
         // ever recoverable from `a`'s own annotation, nowhere else in the call).
-        this.collectGenericDeductionsFromDeferredClosureParams(
-          param,
-          actualArg.collectExprId,
-          i,
-          allDeductions
-        );
+        if (!noInfer) {
+          assert(
+            actualArg.collectExprId !== undefined,
+            "A deferred call argument always carries its collected expression"
+          );
+          this.collectGenericDeductionsFromDeferredClosureParams(
+            param,
+            actualArg.collectExprId,
+            i,
+            deductions,
+            { explicit: explicit, topLevel: null }
+          );
+        }
         continue;
       }
 
+      // A literal deduces its own comptime literal type (`1` is `const 1`).
+      // An enum value has none (literalType asserts): its type is the enum.
       const actualExpr = this.sr.exprNodes.get(actualArg.exprId);
       let argTypeUseId: Semantic.TypeUseId;
-      if (actualExpr.variant === Semantic.ENode.LiteralExpr) {
+      if (
+        actualExpr.variant === Semantic.ENode.LiteralExpr &&
+        actualExpr.literal.type !== "enum"
+      ) {
         argTypeUseId = this.sr.b.literalType(actualExpr.literal, sourceloc);
       } else {
         argTypeUseId = actualExpr.type;
@@ -8012,26 +8476,53 @@ export class SemanticElaborator {
       // own signature can have a null parameter type, and this signature always
       // belongs to the named function being called, never to a lambda argument.
       assert(param.type !== null);
-      const paramTypeUse = this.sr.typeUseNodes.get(
-        this.sr.e.resolveAlias(param.type)
-      );
-      this.collectGenericDeductions(
+      const paramTypeUseId = this.sr.e.resolveAlias(param.type);
+      const paramTypeUse = this.sr.typeUseNodes.get(paramTypeUseId);
+      const fits = this.collectGenericDeductions(
         paramTypeUse.type,
         argTypeUseId,
         0,
         i,
-        allDeductions
+        noInfer ? new Map() : deductions,
+        {
+          explicit: explicit,
+          topLevel:
+            matching === null
+              ? null
+              : {
+                  exprId: actualArg.exprId,
+                  conversions: matching.conversions,
+                  sourceloc: sourceloc,
+                },
+        }
       );
+      if (
+        !fits &&
+        misfit === null &&
+        !isTypeConcrete(this.sr, paramTypeUseId)
+      ) {
+        misfit = i;
+      }
     }
 
-    // Resolve the best candidate for each generic parameter using priority rules:
-    //   1. Among all candidates, keep only those with the minimum depth (direct > wrapped).
-    //   2. If all minimum-depth candidates agree on the resolved type → accept.
-    //   3. If they disagree → conflicting deductions, error.
-    //   4. If no candidates at all → cannot infer, error.
-    const inferredTypes = new Map<Collect.SymbolId, Semantic.TypeUseId>();
+    return { deductions: deductions, misfit: misfit };
+  }
 
-    for (const [genericId, candidates] of allDeductions) {
+  /**
+   * The second half of generic deduction: one type per generic parameter from
+   * what collectCallSiteDeductions found, by these rules:
+   *   1. Among all candidates, keep only those with the minimum depth (direct > wrapped).
+   *   2. If all minimum-depth candidates agree on the resolved type → accept.
+   *   3. If they disagree → `conflict` names the generic parameter.
+   * A generic parameter with no candidate at all is absent from `types`.
+   */
+  private resolveGenericDeductions(deductions: GenericDeductions): {
+    types: Map<Collect.SymbolId, Semantic.TypeUseId>;
+    conflict: Collect.SymbolId | null;
+  } {
+    const types = new Map<Collect.SymbolId, Semantic.TypeUseId>();
+
+    for (const [genericId, candidates] of deductions) {
       // A literal argument deduces its own comptime literal type (`1` binds T
       // to `const 1`, not to `int`), which is a worse answer than a real type
       // deduced from any other position in the same call: `push(items, 1)`
@@ -8061,16 +8552,56 @@ export class SemanticElaborator {
       );
 
       if (!allAgree) {
-        const genericSym = this.sr.cc.symbolNodes.get(genericId);
-        assert(genericSym.variant === Collect.ENode.GenericTypeParameterSymbol);
-        throw new CompilerError(
-          `Conflicting deductions for generic parameter '${genericSym.name}' of function '${collectedFunc.name}'. Please specify it explicitly.`,
-          sourceloc,
-          HazeErrorCode.ConflictingDeductionsGenericParameterFunctionPleaseSpecifyIt
-        );
+        return { types: types, conflict: genericId };
       }
 
-      inferredTypes.set(genericId, primaryCandidates[0].typeUseId);
+      types.set(genericId, primaryCandidates[0].typeUseId);
+    }
+
+    return { types: types, conflict: null };
+  }
+
+  inferGenericArgumentsFromCallSite(
+    functionSignatureId: Semantic.SymbolId,
+    collectedFunctionSymbolId: Collect.SymbolId,
+    inference: Semantic.Inference,
+    sourceloc: SourceLoc
+  ): Semantic.ExprId[] | null {
+    const functionSignature = this.sr.symbolNodes.get(functionSignatureId);
+    assert(functionSignature.variant === Semantic.ENode.FunctionSignature);
+
+    const collectedFunc = this.sr.cc.symbolNodes.get(collectedFunctionSymbolId);
+    assert(collectedFunc.variant === Collect.ENode.FunctionSymbol);
+
+    if (collectedFunc.generics.length === 0) {
+      return null;
+    }
+
+    if (!inference?.gonnaCallFunctionWithParameterValues) {
+      return null;
+    }
+
+    // Deduction only runs when no generic argument was written at the call,
+    // and it ignores whether the arguments have their parameters' shapes: a
+    // misfit simply deduces nothing there, and the argument's conversion
+    // reports it.
+    const { deductions } = this.collectCallSiteDeductions(
+      functionSignature,
+      inference.gonnaCallFunctionWithParameterValues,
+      new Map(),
+      null,
+      sourceloc
+    );
+    const { types: inferredTypes, conflict } =
+      this.resolveGenericDeductions(deductions);
+    if (conflict !== null) {
+      const genericSym = this.sr.cc.symbolNodes.get(conflict);
+      assert(genericSym.variant === Collect.ENode.GenericTypeParameterSymbol);
+      throw new CompilerError(
+        `Conflicting deductions for generic parameter '${genericSym.name}' of function '${collectedFunc.name}'. Please specify it explicitly.`,
+        sourceloc,
+        HazeErrorCode.ConflictingDeductionsGenericParameterFunctionPleaseSpecifyIt
+      );
     }
 
     // Verify every generic parameter was covered and build the result.
@@ -12397,7 +12928,7 @@ export class SemanticElaborator {
 
   elaborateFunctionSymbolDirectly(
     symbolId: Collect.SymbolId,
-    generics: Collect.ExprId[],
+    explicitGenericArgs: Semantic.ExprId[],
     inference: Semantic.Inference,
     sourceloc: SourceLoc
   ) {
@@ -12413,7 +12944,7 @@ export class SemanticElaborator {
     const functionSignature = this.sr.symbolNodes.get(functionSignatureId);
     assert(functionSignature.variant === Semantic.ENode.FunctionSignature);
     // Try to infer generic arguments if none were provided
-    let genericArgs = generics.map((g) => this.expressionAsGenericArg(g));
+    let genericArgs = explicitGenericArgs;
     if (genericArgs.length === 0 && funcsym.generics.length > 0) {
       const inferredArgs = this.inferGenericArgumentsFromCallSite(
         functionSignatureId,
@@ -12483,15 +13014,20 @@ export class SemanticElaborator {
     const overloadGroup = this.sr.cc.symbolNodes.get(overloadGroupId);
     assert(overloadGroup.variant === Collect.ENode.FunctionOverloadGroupSymbol);
 
+    // Elaborated once, before the choice: the generic arguments written at
+    // the call take part in it.
+    const genericArgs = generics.map((g) => this.expressionAsGenericArg(g));
     const chosenOverloadId = this.FunctionOverloadChoose(
       overloadGroupId,
       inference?.gonnaCallFunctionWithParameterValues,
-      sourceloc
+      sourceloc,
+      genericArgs,
+      null
     );
 
     return this.elaborateFunctionSymbolDirectly(
       chosenOverloadId,
-      generics,
+      genericArgs,
       inference,
       sourceloc
     );
@@ -12642,15 +13178,6 @@ export class SemanticElaborator {
         overloadGroup.variant === Collect.ENode.FunctionOverloadGroupSymbol
       );
 
-      const chosenOverloadId = this.FunctionOverloadChoose(
-        overloadGroupId,
-        inference?.gonnaCallFunctionWithParameterValues,
-        sourceloc
-      );
-
-      const collectedMethod = this.sr.cc.symbolNodes.get(chosenOverloadId);
-      assert(collectedMethod.variant === Collect.ENode.FunctionSymbol);
-
       let elaboratedStructCache = null as Semantic.StructDef | null;
       for (const [_, cache] of this.sr.elaboratedStructDatatypes) {
         for (const entry of cache) {
@@ -12661,6 +13188,17 @@ export class SemanticElaborator {
       }
       assert(elaboratedStructCache);
 
+      const chosenOverloadId = this.FunctionOverloadChoose(
+        overloadGroupId,
+        inference?.gonnaCallFunctionWithParameterValues,
+        sourceloc,
+        genericArgs,
+        elaboratedStructCache
+      );
+
+      const collectedMethod = this.sr.cc.symbolNodes.get(chosenOverloadId);
+      assert(collectedMethod.variant === Collect.ENode.FunctionSymbol);
+
       const parameterPackTypes = this.prepareParameterPackTypes(
         overloadGroup.name,
         collectedMethod.parameters,
@@ -12669,23 +13207,7 @@ export class SemanticElaborator {
       );
 
       const elaboratedMethodId = this.withContext(
-        {
-          context: Semantic.mergeSubstitutionContext(
-            elaboratedStructCache.substitutionContext,
-            this.currentContext,
-            {
-              currentScope: this.currentContext.currentScope,
-              genericsScope: this.currentContext.currentScope,
-              instanceDeps: {
-                instanceDependsOn: new Map(),
-                structMembersDependOn: new Map(),
-                symbolDependsOn: new Map(),
-              },
-            }
-          ),
-          inAttemptExpr: null,
-          inFunction: null,
-        },
+        this.structMemberContext(elaboratedStructCache),
         () => {
           const functionSignatureId =
             this.elaborateFunctionSignature(chosenOverloadId);
@@ -20335,7 +20857,7 @@ export class SemanticElaborator {
     } else if (symbol.variant === Collect.ENode.FunctionSymbol) {
       return this.elaborateFunctionSymbolDirectly(
         symbolId,
-        generics,
+        generics.map((g) => this.expressionAsGenericArg(g)),
         inference,
         sourceloc
       );
@@ -20793,23 +21315,7 @@ export class SemanticElaborator {
       }
 
       this.withContext(
-        {
-          context: Semantic.mergeSubstitutionContext(
-            elaboratedStructCache.substitutionContext,
-            this.currentContext,
-            {
-              currentScope: this.currentContext.currentScope,
-              genericsScope: this.currentContext.currentScope,
-              instanceDeps: {
-                instanceDependsOn: new Map(),
-                structMembersDependOn: new Map(),
-                symbolDependsOn: new Map(),
-              },
-            }
-          ),
-          inAttemptExpr: null,
-          inFunction: null,
-        },
+        this.structMemberContext(elaboratedStructCache),
         () => {
           const functionSignatureId =
             this.elaborateFunctionSignature(overloadId);

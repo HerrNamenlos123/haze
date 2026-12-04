@@ -1,0 +1,503 @@
+// ============================================================================
+// REGRESSION TEST: overload resolution with generic overloads
+// (src/Semantic/Elaborate.ts FunctionOverloadChoose).
+//
+// Found 2026-12-04 adding `fmt.format_to<K, V>(..., value: LinearMap<K, V>, ...)`
+// next to the catch-all `fmt.format_to<T>` that reports a missing formatter:
+// - a parameter whose type held a generic parameter matched every argument
+//   (`show<T>(v: Box<T>)` "matched" a bool), so the overload was picked and
+//   then failed to deduce T (H7169), or tied with the catch-all (H7060);
+// - two generic overloads that both matched were always ambiguous (H7060),
+//   even when one is strictly more specific than the other.
+//
+// - overloaded methods, constructors and operators of a generic struct
+//   crashed the compiler (an assert in elaborateParentSymbolFromCache): the
+//   choice ran outside the struct's substitutions.
+//
+// The rules under test: a generic overload is a candidate only when every
+// argument fits the shape of its parameter and the deduction does not
+// conflict; among several candidates, the one that is more specialized than
+// every other wins (it accepts a subset of what the others accept); explicit
+// generic arguments take part in both; members of a generic struct are
+// chosen with the struct's generic parameters bound.
+// ============================================================================
+
+namespace cases_generic_overload_specificity {
+
+    export fn register(s: mut testsuite.Suite) {
+
+        s.run(
+            "generic overloads: the more specific overload wins over the catch-all",
+            """
+ref struct Box<T> {
+    value: T;
+}
+
+struct Pair<A, B> {
+    first: A;
+    second: B;
+}
+
+namespace probe {
+    export fn show<T>(value: T): str { return "any"; }
+    export fn show<T>(value: Box<T>): str { return f"box {value.value}"; }
+    export fn show<A, B>(value: Pair<A, B>): str { return f"pair {value.first} {value.second}"; }
+    export fn show<T>(value: []T): str { return f"array {value.length}"; }
+    export fn show(value: int): str { return "int"; }
+}
+
+fn main(): int {
+    let i: int = 1;
+    let flag = true;
+    let b = Box<int> { value: 3 };
+    let bs = Box<str> { value: "x" };
+    let p = Pair<int, str> { first: 1, second: "a" };
+    let xs: []int = [1, 2];
+    fmt.println(probe.show(i));
+    fmt.println(probe.show(flag));
+    fmt.println(probe.show("s"));
+    fmt.println(probe.show(b));
+    fmt.println(probe.show(bs));
+    fmt.println(probe.show(p));
+    fmt.println(probe.show(xs));
+    return 0;
+}
+""",
+            "int\nany\nany\nbox 3\nbox x\npair 1 a\narray 2\n"
+        );
+
+        s.run(
+            "generic overloads: nesting, partly concrete patterns and arrays rank by specificity",
+            """
+ref struct Box<T> {
+    value: T;
+}
+
+ref struct Map<K, V> {
+    keys: []K = [];
+    values: []V = [];
+}
+
+fn nest<T>(v: T): str { return "any"; }
+fn nest<T>(v: Box<T>): str { return "box"; }
+fn nest<T>(v: Box<Box<T>>): str { return "box box"; }
+
+fn keyed<T>(v: T): str { return "any"; }
+fn keyed<K, V>(m: Map<K, V>): str { return "map"; }
+fn keyed<V>(m: Map<str, V>): str { return "str map"; }
+
+fn list<T>(v: T): str { return "any"; }
+fn list<T>(v: []T): str { return "array"; }
+fn list<T>(v: []Box<T>): str { return "boxes"; }
+
+fn main(): int {
+    let i: int = 1;
+    let b = Box<int> { value: 1 };
+    let bb = Box<Box<int>> { value: b };
+    let bbb = Box<Box<Box<int>>> { value: bb };
+    fmt.println(f"{nest(i)} {nest(b)} {nest(bb)} {nest(bbb)}");
+
+    let mi = Map<int, int> {};
+    let ms = Map<str, int> {};
+    fmt.println(f"{keyed(i)} {keyed(mi)} {keyed(ms)}");
+
+    let ints: []int = [1];
+    let boxes: []Box<int> = [b];
+    fmt.println(f"{list(i)} {list(ints)} {list(boxes)}");
+    return 0;
+}
+""",
+            "any box box box box box\nany map str map\nany array boxes\n"
+        );
+
+        s.run(
+            "generic overloads: a conflicting deduction drops the candidate, more parameters rank together",
+            """
+fn same<T>(a: T, b: T): str { return "same"; }
+fn same<T, U>(a: T, b: U): str { return "different"; }
+
+// With a lambda still to come the conflict alone drops the first overload.
+fn later<T>(a: T, b: T, f: () => int): str { return "same"; }
+fn later<T, U>(a: T, b: U, f: () => int): str { return "different"; }
+
+// T cannot come from the arguments: the first overload is no candidate,
+// although it would rank above the catch-all.
+fn make<T>(v: int): str { return "make"; }
+fn make<T>(v: T): str { return "any"; }
+
+fn main(): int {
+    let i: int = 1;
+    let j: int = 2;
+    let s: str = "s";
+    fmt.println(f"{same(i, j)} {same(i, s)} {same(s, i)}");
+    fmt.println(f"{later(i, j, () => 1)} {later(i, s, () => 1)} {make(i)}");
+    return 0;
+}
+""",
+            "same different different\nsame different any\n"
+        );
+
+        s.run(
+            "generic overloads: the implicit-conversion tier ranks too, an exact non-generic match still wins",
+            """
+ref struct Box<T> {
+    value: T;
+}
+
+// The i32 argument converts to the i64 parameter, so no overload matches
+// before the implicit-conversion tier; there both do, and the one taking a
+// Box is the more specific.
+fn put<T>(a: i64, v: T): str { return "any"; }
+fn put<T>(a: i64, v: Box<T>): str { return "box"; }
+
+fn pick(x: int): str { return "int"; }
+fn pick<T>(x: T): str { return "any"; }
+
+fn main(): int {
+    let n: i32 = 1;
+    let b = Box<int> { value: 1 };
+    let i: int = 1;
+    let r: real = 1.5;
+    fmt.println(f"{put(n, b)} {put(n, i)} {pick(i)} {pick(r)}");
+    return 0;
+}
+""",
+            "box any int any\n"
+        );
+
+        s.run(
+            "generic overloads: methods rank the same way",
+            """
+ref struct Box<T> {
+    value: T;
+}
+
+ref struct Sink {
+    n: int = 0;
+    fn put<T>(v: T): str { return "any"; }
+    fn put<T>(v: Box<T>): str { return f"box {v.value}"; }
+}
+
+fn main(): int {
+    let s = Sink {};
+    let i: int = 1;
+    let b = Box<str> { value: "x" };
+    fmt.println(f"{s.put(i)} {s.put(b)}");
+    return 0;
+}
+""",
+            "any box x\n"
+        );
+
+        s.run(
+            "generic overloads: methods, constructors and operators of a generic struct",
+            """
+ref struct Box<T> {
+    value: T;
+}
+
+// The overload is chosen with the struct's own T bound by the receiver, so
+// the struct's T is a concrete parameter there (the i32 argument converts).
+ref struct Pairy<T> {
+    a: T;
+    b: T;
+    fn constructor(a: T) { return Pairy<T> { a: a, b: a }; }
+    fn constructor(a: T, b: T) { return Pairy<T> { a: a, b: b }; }
+    fn add<U>(v: U, x: T): str { return "any"; }
+    fn add<U>(v: Box<U>, x: T): str { return f"box {v.value}"; }
+}
+
+struct Num<T> {
+    v: T;
+    fn operator==(other: Num<T>): bool { return this.v == other.v; }
+    fn operator==(other: T): bool { return this.v == other; }
+}
+
+// The argument converts in the caller's context: an Arena passes as an
+// Allocator through its `operator as`.
+ref struct Shelf<T> {
+    n: int = 0;
+    fn put(a: Allocator): str { return "allocator"; }
+    fn put(a: Allocator, v: T): str { return "allocator and value"; }
+}
+
+fn main(): int {
+    let p = Pairy<int>(1);
+    let q = Pairy<int>(1, 2);
+    let b = Box<str> { value: "x" };
+    let n: i32 = 3;
+    let i: int = 1;
+    fmt.println(f"{p.b} {q.b} {p.add(b, n)} {p.add(i, i)}");
+    let one = Num<int> { v: 1 };
+    let two = Num<int> { v: 2 };
+    fmt.println(f"{one == two} {one == i}");
+    let shelf = Shelf<int> {};
+    let arena = Alloc.arena();
+    fmt.println(f"{shelf.put(arena)} {shelf.put(arena, i)}");
+    return 0;
+}
+""",
+            "1 2 box x any\nfalse true\nallocator allocator and value\n"
+        );
+
+        s.run(
+            "generic overloads: explicit generic arguments take part in matching",
+            """
+ref struct Box<T> {
+    value: T;
+}
+
+fn show<T>(v: T): str { return "any"; }
+fn show<T>(v: Box<T>): str { return "box"; }
+
+fn pick(x: int): str { return "int"; }
+fn pick<T>(x: T): str { return "generic"; }
+
+fn main(): int {
+    let b = Box<int> { value: 1 };
+    let i: int = 1;
+    // T = int: only Box<T> takes the Box as it is, and it is the more
+    // specific. T = Box<int>: Box<T> would need a Box<Box<int>>, so only the
+    // catch-all fits.
+    fmt.println(f"{show<int>(b)} {show<Box<int>>(b)}");
+    // A generic argument rules out the overload that has no generic parameter.
+    // At the top level the argument converts to an explicit one (i32 to i64).
+    let n: i32 = 1;
+    fmt.println(f"{pick(i)} {pick<int>(i)} {pick<i64>(n)}");
+    return 0;
+}
+""",
+            "box any\nint generic generic\n"
+        );
+
+        s.run(
+            "generic overloads: fixed arrays, reactive and callable patterns, NoInfer, lambdas",
+            """
+fn arr<T>(v: T): str { return "any"; }
+fn arr<T>(v: [2]T): str { return "two"; }
+
+fn wrap<T>(v: T): str { return "any"; }
+fn wrap<T>(v: rx.Reactive<T>): str { return "reactive"; }
+
+fn describe<T>(v: T): str { return "any"; }
+fn describe<T>(f: (x: T) => int): str { return "callable"; }
+
+// NoInfer<T> takes part in matching but binds nothing, also when ranking.
+fn put<T>(items: []T, e: NoInfer<T>): str { return "array"; }
+fn put<T>(items: T, e: NoInfer<T>): str { return "any"; }
+
+// A lambda is not elaborated before the choice; its parameter's declared
+// type still ranks.
+fn run<T>(f: () => T): str { return "callable"; }
+fn run<T>(v: T): str { return "any"; }
+
+fn main(): int {
+    let a: [2]int = [1, 2];
+    let b: [3]int = [1, 2, 3];
+    let r = rx.reactive(1);
+    let xs: []i64 = [1];
+    let five: int = 5;
+    fmt.println(f"{arr(a)} {arr(b)} {wrap(r)} {wrap(1)} {describe(1)}");
+    fmt.println(f"{put(xs, 2)} {put(five, 2)} {run(() => 1)} {run(1)}");
+    return 0;
+}
+""",
+            "two any reactive any any\narray any callable any\n"
+        );
+
+        s.run(
+            "generic overloads: a union argument is an instance, a plain value converts into a union",
+            """
+ref struct Box<T> {
+    value: T;
+}
+
+type Outcome<T> = union { Ok: T, Err: str };
+
+fn opt<T>(v: T): str { return "any"; }
+fn opt<T>(v: T | none): str { return "optional"; }
+
+fn tag<T>(v: T): str { return "any"; }
+fn tag<T>(v: union { Ok: T, Err: str }): str { return "tagged"; }
+
+fn boxed<T>(v: Box<T> | none): str { return "box or none"; }
+fn boxed(v: str): str { return "str"; }
+
+// `int | str | none` is no instance of `T | none`: T cannot be two types.
+fn pair<T>(v: T | none, f: () => int): str { return "optional"; }
+fn pair<T>(v: T, f: () => int): str { return "any"; }
+
+// A call result: flow typing cannot narrow it to one member.
+fn three(): int | str | none { return "x"; }
+
+fn main(): int {
+    let i: int = 1;
+    let maybe: int | none = 1;
+    let o: Outcome<int> = Outcome<int>.Ok(1);
+    let b = Box<int> { value: 1 };
+    // A union deduces nothing, so T is given. A plain int would have to
+    // convert into `int | none`; the catch-all takes it as it is.
+    fmt.println(f"{opt<int>(maybe)} {opt<int>(i)} {tag<int>(o)} {tag<int>(i)}");
+    // No overload takes a Box as it is: in the implicit-conversion tier it
+    // converts into `Box<int> | none`.
+    fmt.println(f"{boxed<int>(b)} {boxed("s")}");
+    fmt.println(pair(three(), () => 1));
+    return 0;
+}
+""",
+            "optional any tagged any\nbox or none str\nany\n"
+        );
+
+        s.run(
+            "generic overloads: a union pattern ranks above the catch-all",
+            """
+ref struct Box<T> {
+    value: T;
+}
+
+ref struct Crate<T> {
+    value: T;
+}
+
+fn open<T>(v: T): str { return "any"; }
+fn open<T>(v: Box<T> | Crate<T>): str { return "container"; }
+
+fn main(): int {
+    let b = Box<int> { value: 1 };
+    let c = Crate<int> { value: 2 };
+    let i: int = 3;
+    fmt.println(f"{open<int>(b)} {open<int>(c)} {open<int>(i)}");
+    return 0;
+}
+""",
+            "container container any\n"
+        );
+
+        s.run(
+            "generic deduction: an enum value deduces its enum, also next to a NoInfer parameter",
+            """
+enum Mode { A, B }
+
+fn id<T>(v: T): T { return v; }
+
+fn tagOf<T>(v: T): str { return "any"; }
+fn tagOf<T>(v: []T): str { return "array"; }
+
+fn main(): int {
+    let modes: []Mode = [Mode.A];
+    // push's element is NoInfer<T>: T comes from the array.
+    modes.push(Mode.B);
+    let m = id(Mode.B);
+    fmt.println(f"{modes.length} {m == Mode.B} {tagOf(Mode.A)} {tagOf(modes)}");
+    return 0;
+}
+""",
+            "2 true any array\n"
+        );
+
+        s.compileFails(
+            "generic overloads: a generic struct parameter does not match an unrelated argument",
+            """
+ref struct Box<T> {
+    value: T;
+}
+fn show<T>(v: Box<T>): str { return "box"; }
+fn show(v: str): str { return "str"; }
+fn main(): int {
+    let x = show(true);
+    return 0;
+}
+""",
+            [
+                testsuite.mustHave(errorcodes.Code.AmbiguousOverloadCandidates),
+                testsuite.mustNotHave(errorcodes.Code.CouldNotInferGenericParameterFunctionPleaseSpecify),
+            ]
+        );
+
+        s.compileFails(
+            "generic overloads: the catch-all is still chosen when nothing more specific fits",
+            """
+ref struct Box<T> {
+    value: T;
+}
+struct Plain {
+    x: int;
+}
+fn show<T>(v: T): str {
+    static_assert(false, "no show for this type");
+    return "";
+}
+fn show<T>(v: Box<T>): str { return "box"; }
+fn main(): int {
+    let s = show(Plain { x: 1 });
+    return 0;
+}
+""",
+            [
+                testsuite.mustHave(errorcodes.Code.StaticAssertFailedWithMessage),
+                testsuite.mustNotHave(errorcodes.Code.AmbiguousOverloadNeedsStructInit),
+            ]
+        );
+
+        s.compileFails(
+            "generic overloads: a type without a formatter still reports fmt's own message",
+            """
+struct Plain {
+    x: int;
+}
+fn main(): int {
+    fmt.println(Plain { x: 1 });
+    return 0;
+}
+""",
+            [
+                testsuite.mustHave(errorcodes.Code.StaticAssertFailedWithMessage),
+                testsuite.mustNotHave(errorcodes.Code.AmbiguousOverloadNeedsStructInit),
+            ]
+        );
+
+        s.compileFails(
+            "generic overloads: overloads that accept the same arguments stay ambiguous",
+            """
+fn p<T>(v: T): int { return 1; }
+fn p<T>(v: T, extra: int = 0): int { return 2; }
+fn main(): int {
+    let x: int = 1;
+    let r = p(x);
+    return 0;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.AmbiguousOverloadNeedsStructInit)]
+        );
+
+        s.compileFails(
+            "generic overloads: a tagged union with other tags is no instance",
+            """
+type Outcome<T> = union { Ok: T, Err: str };
+type Verdict = union { Good: int, Bad: str };
+fn tag<T>(v: union { Ok: T, Err: str }): str { return "tagged"; }
+fn tag(v: bool): str { return "bool"; }
+fn main(): int {
+    let v: Verdict = Verdict.Good(1);
+    let r = tag<int>(v);
+    return 0;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.AmbiguousOverloadCandidates)]
+        );
+
+        s.compileFails(
+            "generic overloads: two equally specific overloads stay ambiguous",
+            """
+fn g<T>(a: T, b: int): int { return 1; }
+fn g<T>(a: int, b: T): int { return 2; }
+fn main(): int {
+    let x: int = 1;
+    let r = g(x, x);
+    return 0;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.AmbiguousOverloadNeedsStructInit)]
+        );
+    }
+}

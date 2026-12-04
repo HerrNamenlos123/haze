@@ -805,7 +805,9 @@ export class SemanticBuilder {
     const chosenOverloadId = this.sr.e.FunctionOverloadChoose(
       symbolId,
       [],
-      sourceloc
+      sourceloc,
+      [],
+      null
     );
 
     // Elaborate the namespace, so it can be found in the cache immediately after
@@ -889,7 +891,9 @@ export class SemanticBuilder {
     const chosenOverloadId = this.sr.e.FunctionOverloadChoose(
       symbolId,
       [],
-      sourceloc
+      sourceloc,
+      [],
+      null
     );
 
     let elaboratedNsContext = null as Semantic.ElaborationContext | null;
