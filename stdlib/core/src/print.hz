@@ -132,14 +132,39 @@ namespace fmt {
                 }
             }
         }
+        else if comptime T.category == meta.TypeCategory.Tuple {
+            format_to(writer, "(", {});
+            for comptime Element, i in T.elements {
+                if comptime Element is str {
+                    // TODO: This is actually incorrect for escape characters and we would have to preformat each element
+                    // and use string escaping to make it correct
+                    format_to(writer, "\"", {});
+                    format_to_proxy<Element>(writer, value[i], args);
+                    format_to(writer, "\"", {});
+                }
+                else {
+                    format_to_proxy<Element>(writer, value[i], args);
+                }
+                // No trailing comma. Except when there is only one element.
+                if i != T.elements.length - 1 || T.elements.length == 1 {
+                    format_to(writer, ",", {});
+                }
+            }
+            format_to(writer, ")", {});
+        }
         else if comptime T.category == meta.TypeCategory.Array || T.category == meta.TypeCategory.DynamicArray {
             format_to_proxy<str>(writer, "[", {});
             for element, i in value {
-                // TODO: This is actually incorrect for escape characters and we would have to preformat each element
-                // and use string escaping to make it correct
-                format_to_proxy<str>(writer, "\"", {});
-                format_to_proxy<T.elementType>(writer, element, args);
-                format_to_proxy<str>(writer, "\"", {});
+                if comptime element is str {
+                    // TODO: This is actually incorrect for escape characters and we would have to preformat each element
+                    // and use string escaping to make it correct
+                    format_to(writer, "\"", {});
+                    format_to(writer, element, args);
+                    format_to(writer, "\"", {});
+                }
+                else {
+                    format_to_proxy<T.elementType>(writer, element, args);
+                }
                 if i != value.length - 1 {
                     format_to_proxy<str>(writer, ", ", {});
                 }

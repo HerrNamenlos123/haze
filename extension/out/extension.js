@@ -21,7 +21,9 @@ async function startClient(_ctx) {
     else {
         args = ["run", "--cwd", "/home/fzachs/Projects/haze", "dev", "lsp"];
     }
-    client = new node_1.LanguageClient("haze", "Haze Language Server", { command: command, args: args }, { documentSelector: [{ language: "haze" }] });
+    client = new node_1.LanguageClient("haze", "Haze Language Server", { command: command, args: args }, 
+    // .hzui components are module sources too (compiled by the hzui plugin).
+    { documentSelector: [{ language: "haze" }, { language: "hzui" }] });
     await client.start();
 }
 async function stopClient() {

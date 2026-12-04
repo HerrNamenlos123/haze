@@ -105,7 +105,7 @@ export ref struct LinearMap<K, V> {
         for (let i = 0; i < this.keys.length; i++) {
             result.push((this.keys[i], this.values[i]));
         }
-        return entries;
+        return result;
     }
 
     // Converts a key to the string used as its JSON object key. `str` is
