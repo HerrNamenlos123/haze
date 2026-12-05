@@ -135,6 +135,7 @@ fn main(): int {
     cases_source_text.register(suite);
     cases_generic_struct_deduction.register(suite);
     cases_generic_overload_specificity.register(suite);
+    cases_overload_signature_reentry.register(suite);
 
     return testsuite.runAll(config, suite);
 }

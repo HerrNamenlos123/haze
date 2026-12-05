@@ -13064,10 +13064,10 @@ export class SemanticElaborator {
       functionSymbol.parentScope
     );
 
-    if (this.sr.elaboratedFunctionSignatures.has(functionSymbolId)) {
-      const signatures =
-        this.sr.elaboratedFunctionSignatures.get(functionSymbolId)!;
-      for (const signatureId of signatures) {
+    const cachedSignature = () => {
+      for (const signatureId of this.sr.elaboratedFunctionSignatures.get(
+        functionSymbolId
+      ) ?? []) {
         const signature = this.sr.symbolNodes.get(signatureId);
         assert(signature.variant === Semantic.ENode.FunctionSignature);
         if (
@@ -13080,56 +13080,51 @@ export class SemanticElaborator {
           return signatureId;
         }
       }
+      return null;
+    };
+    const cached = cachedSignature();
+    if (cached !== null) {
+      return cached;
     }
 
-    const [signature, signatureId] =
-      this.sr.b.addSymbol<Semantic.FunctionSignature>(this.sr, {
-        variant: Semantic.ENode.FunctionSignature,
-        genericPlaceholders: genericPlaceholders,
-        originalFunction: functionSymbolId,
-        extern: functionSymbol.extern,
-        name: functionSymbol.name,
-        parentSymbolId: parent,
-        parameters: [],
-        returnType: null,
+    // The parameter and return types are elaborated before the signature is
+    // cached, never after: a signature in the cache is complete. Elaborating a
+    // type can elaborate unrelated code (a type named in another namespace
+    // elaborates that namespace, function bodies included) that asks for this
+    // same signature. A signature cached first was then found without its
+    // parameters, and overload choices depended on source file order. Such a
+    // nested request builds and caches the signature itself; it is used here.
+    const parameters: Semantic.FunctionSignature["parameters"] =
+      functionSymbol.parameters.map((p) => {
+        if (p.kind === "param-pack") {
+          return {
+            kind: "param-pack",
+          };
+        } else if (p.type === null) {
+          // Closure parameter with no explicit type annotation -- left unresolved
+          // here; callableExpr() fills it in from context before the signature is
+          // used any further, or throws a CompilerError if it can't be inferred.
+          return {
+            kind: "normal",
+            name: p.name,
+            type: null,
+            immediate: p.immediate,
+          };
+        } else {
+          return {
+            kind: "normal",
+            name: p.name,
+            type: this.elaborateDeclaredParameterType(
+              functionSymbol,
+              p.type,
+              new Map()
+            ),
+            immediate: p.immediate,
+          };
+        }
       });
-    if (!this.sr.elaboratedFunctionSignatures.get(functionSymbolId)) {
-      this.sr.elaboratedFunctionSignatures.set(functionSymbolId, []);
-    }
-    this.sr.elaboratedFunctionSignatures
-      .get(functionSymbolId)!
-      .push(signatureId);
 
-    signature.parameters = functionSymbol.parameters.map((p) => {
-      if (p.kind === "param-pack") {
-        return {
-          kind: "param-pack",
-        };
-      } else if (p.type === null) {
-        // Closure parameter with no explicit type annotation -- left unresolved
-        // here; callableExpr() fills it in from context before the signature is
-        // used any further, or throws a CompilerError if it can't be inferred.
-        return {
-          kind: "normal",
-          name: p.name,
-          type: null,
-          immediate: p.immediate,
-        };
-      } else {
-        return {
-          kind: "normal",
-          name: p.name,
-          type: this.elaborateDeclaredParameterType(
-            functionSymbol,
-            p.type,
-            new Map()
-          ),
-          immediate: p.immediate,
-        };
-      }
-    });
-
-    signature.returnType =
+    const returnType =
       functionSymbol.returnType &&
       this.withContext(
         {
@@ -13150,6 +13145,29 @@ export class SemanticElaborator {
         },
         () => this.elaborateDatatype(functionSymbol.returnType!)
       );
+
+    const builtMeanwhile = cachedSignature();
+    if (builtMeanwhile !== null) {
+      return builtMeanwhile;
+    }
+
+    const [signature, signatureId] =
+      this.sr.b.addSymbol<Semantic.FunctionSignature>(this.sr, {
+        variant: Semantic.ENode.FunctionSignature,
+        genericPlaceholders: genericPlaceholders,
+        originalFunction: functionSymbolId,
+        extern: functionSymbol.extern,
+        name: functionSymbol.name,
+        parentSymbolId: parent,
+        parameters: parameters,
+        returnType: returnType,
+      });
+    if (!this.sr.elaboratedFunctionSignatures.get(functionSymbolId)) {
+      this.sr.elaboratedFunctionSignatures.set(functionSymbolId, []);
+    }
+    this.sr.elaboratedFunctionSignatures
+      .get(functionSymbolId)!
+      .push(signatureId);
 
     let parentName = "";
     if (parent) {
