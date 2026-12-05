@@ -109,12 +109,12 @@ fn stripQueryCharacters(text: str): str {
     let out = String();
     out.reserve(text.length);
     let index = 0;
-    // By character: a stripped code point that carries a combining mark is
-    // kept with it, as slicing between them would split a character.
+    // By character: only a character that is a single stripped code point
+    // goes; one carrying a combining mark stays whole.
     while index < text.length {
         let next = text.nextCharacterOffset(index);
-        let decoded = decodeUtf8(text, index);
-        if decoded.size != next - index || !isStrippedFromQuery(decoded.codepoint) {
+        let single = text.nextCodePointOffset(index) == next;
+        if !single || !isStrippedFromQuery(text.codePointAt(index)) {
             out.append(text.slice(index, next));
         }
         index = next;

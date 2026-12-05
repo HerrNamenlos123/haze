@@ -4,14 +4,6 @@ import language_server_protocol
 // (utf16UnitsBefore, offsetFromUtf16Units and the two convert functions).
 // Run: scripts/run-stdlib-test.sh stdlib/language_server_protocol/tests/utf16-position-tests.hz language_server_protocol
 
-// Whether a code point starts at `offset` (or `offset` is the end).
-fn isCodePointStart(text: str, offset: int): bool {
-    if offset >= text.length {
-        return true;
-    }
-    let lead = text[offset] as int;
-    return lead < 0x80 || lead >= 0xC0;
-}
 
 fn test_utf16_conversion_round_trips() {
     // 'a' and 'b' are 1 unit each; the emoji is a surrogate pair, so 2.
@@ -21,7 +13,7 @@ fn test_utf16_conversion_round_trips() {
     // Every offset that starts a code point converts to units and back.
     let checked = 0;
     for (let i = 0; i <= text.length; i++) {
-        if !isCodePointStart(text, i) {
+        if !text.isCodePointBoundary(i) {
             continue;
         }
         let units = language_server_protocol.utf16UnitsBefore(text, i);
@@ -36,6 +28,9 @@ fn test_units_before() {
     assert(language_server_protocol.utf16UnitsBefore(text, 0) == 0);
     assert(language_server_protocol.utf16UnitsBefore(text, 1) == 1);
     assert(language_server_protocol.utf16UnitsBefore(text, 5) == 3);
+    // An offset inside a code point counts that code point whole.
+    assert(language_server_protocol.utf16UnitsBefore(text, 2) == 3);
+    assert(language_server_protocol.utf16UnitsBefore(text, 7) == 5);
     assert(language_server_protocol.utf16UnitsBefore(text, text.length) == 6);
     // Clamped into the text.
     assert(language_server_protocol.utf16UnitsBefore(text, 99) == 6);
