@@ -87,7 +87,7 @@ fn trimLine(s: str): str {
         if c == b"\n" || c == b"\r" || c == b" " || c == b"\t" { end--; }
         else { break; }
     }
-    return cut(s, 0, end);
+    return s.slice(0, end);
 }
 
 fn runServer(): int {
@@ -109,11 +109,11 @@ fn runServer(): int {
         // are the source. Used for buffers the compiler already holds in memory
         // and for synthetic sources that have no file on disk.
         if line.startsWith("TEXT ", 0) {
-            let rest = cut(line, 5, line.length);
+            let rest = line.slice(5, line.length);
             let sp = 0;
             while sp < rest.length && rest[sp] != b" " { sp++; }
-            let byteLen = parseInt(cut(rest, 0, sp));
-            let name = cut(rest, sp + 1, rest.length);
+            let byteLen = parseInt(rest.slice(0, sp));
+            let name = rest.slice(sp + 1, rest.length);
             let source = input.readBinary(byteLen).decodeText({ normalize: false });
             if !source {
                 fmt.println(f"ERR {name}:1:1: the source is not valid UTF-8");

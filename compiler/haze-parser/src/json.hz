@@ -311,7 +311,7 @@ export nocopy struct JsonWriter {
             this.buf.push("\"\"");
             return "";
         }
-        return this.unescapedString(cut(raw, delimiters, raw.length - delimiters), false);
+        return this.unescapedString(raw.slice(delimiters, raw.length - delimiters), false);
     }
 
     // The value of a string body (delimiters already gone) as a JSON string.

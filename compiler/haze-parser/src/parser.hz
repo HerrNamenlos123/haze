@@ -165,7 +165,7 @@ ref struct Parser {
     }
 
     // Text of a token, zero-copy.
-    fn text(t: Token): str { return cut(this.src, t.start, t.end); }
+    fn text(t: Token): str { return this.src.slice(t.start, t.end); }
 
     // The token most recently consumed — the `end` anchor for a node span.
     fn lastToken(): Token {
@@ -1034,7 +1034,7 @@ ref struct Parser {
             if raw.length > 0 && raw[0] == b"b" {
                 this.w.keyString("prefix", "b");
                 this.w.key("value");
-                this.literalChecked(t, this.w.literalString(cut(raw, 1, raw.length), 1));
+                this.literalChecked(t, this.w.literalString(raw.slice(1, raw.length), 1));
             }
             else {
                 this.w.keyNull("prefix");
@@ -1050,17 +1050,23 @@ ref struct Parser {
             this.literalChecked(t, this.w.literalString(raw, 3));
         }
         else if k == TK.RegexLit {
-            // r"pattern"flags
+            // r"pattern"flags. A body holds no quote, so finding none after
+            // `r"` means the literal is unterminated (a lexer error): the
+            // pattern runs to the end and there are no flags.
             let closing = raw.length - 1;
             while closing > 1 && raw[closing] != b"\"" { closing--; }
+            let terminated = closing > 1;
             this.w.firstKey("type");
             this.w.intValue(22);
-            this.w.keyString("pattern", cut(raw, 2, closing));
+            this.w.keyString("pattern", raw.slice(2, terminated ? closing : raw.length));
             this.w.key("flags");
             this.w.array();
-            for (let i = closing + 1; i < raw.length; i++) {
-                if i > closing + 1 { this.w.comma(); }
-                this.w.stringValue(cut(raw, i, i + 1));
+            if terminated {
+                // Flags are ASCII letters (lexRegex), one byte each.
+                for (let i = closing + 1; i < raw.length; i++) {
+                    if i > closing + 1 { this.w.comma(); }
+                    this.w.stringValue(raw.slice(i, i + 1));
+                }
             }
             this.w.endArray();
             this.w.keyNull("id");
@@ -2770,8 +2776,8 @@ ref struct Parser {
         }
         if lastColon >= 0 {
             // "file:line" -> offset (line-map) mode.
-            this.overrideFile = cut(spec, 0, lastColon);
-            this.overrideStartLine = parseIntPrefix(cut(spec, lastColon + 1, spec.length));
+            this.overrideFile = spec.slice(0, lastColon);
+            this.overrideStartLine = parseIntPrefix(spec.slice(lastColon + 1, spec.length));
             this.overrideAnchorLine = anchorLine;
             this.overrideOffsetMode = true;
             this.sourcelocOverride = true;
@@ -2780,24 +2786,22 @@ ref struct Parser {
     }
 
     mut fn finishSourceSpec(spec: str, prevColon: int, lastColon: int) {
-        this.overrideFile = cut(spec, 0, prevColon);
-        this.overrideStartLine = parseIntPrefix(cut(spec, prevColon + 1, lastColon));
+        this.overrideFile = spec.slice(0, prevColon);
+        this.overrideStartLine = parseIntPrefix(spec.slice(prevColon + 1, lastColon));
 
-        let tail = cut(spec, lastColon + 1, spec.length);
+        let tail = spec.slice(lastColon + 1, spec.length);
         this.overrideStartCol = specColumn(tail);
         this.overrideHasEnd = false;
         this.overrideEndLine = this.overrideStartLine;
         this.overrideEndCol = this.overrideStartCol;
 
         // Optional `-endcol` or `-endline.endcol`.
-        let dash = indexOf(tail, "-");
-        if dash >= 0 {
-            let rest = cut(tail, dash + 1, tail.length);
+        if let dash = tail.findIndex("-") {
+            let rest = tail.slice(dash + 1, tail.length);
             this.overrideHasEnd = true;
-            let dot = indexOf(rest, ".");
-            if dot >= 0 {
+            if let dot = rest.findIndex(".") {
                 this.overrideEndLine = parseIntPrefix(rest);
-                this.overrideEndCol = specColumn(cut(rest, dot + 1, rest.length));
+                this.overrideEndCol = specColumn(rest.slice(dot + 1, rest.length));
             }
             else {
                 this.overrideEndCol = specColumn(rest);
@@ -3002,8 +3006,8 @@ ref struct Parser {
 
     // Raw source text spanning two tokens, used for `originalSourcecode`.
     fn sourceSpan(a: Token, b: Token): str {
-        if b.end <= a.start { return cut(this.src, a.start, a.end); }
-        return cut(this.src, a.start, b.end);
+        if b.end <= a.start { return this.src.slice(a.start, a.end); }
+        return this.src.slice(a.start, b.end);
     }
 
     // structDefinition
@@ -3407,16 +3411,6 @@ fn operatorIdOf(k: TK): int {
     if k == TK.OpLte { return 14; }
     if k == TK.OpGte { return 15; }
     return 0;
-}
-
-// Index of `needle` in `haystack`, or -1.
-fn indexOf(haystack: str, needle: str): int {
-    if needle.length == 0 { return 0; }
-    let limit = haystack.length - needle.length;
-    for (let i = 0; i <= limit; i++) {
-        if haystack.startsWith(needle, i) { return i; }
-    }
-    return -1;
 }
 
 // Parse a whole source file into AST JSON.

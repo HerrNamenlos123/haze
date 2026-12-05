@@ -68,15 +68,6 @@ fn appendCodepoint(out: mut stackref ByteBuffer, cp: int) {
     appendByte(out, 0x80 + cp % 64);
 }
 
-// `s` from byte `start` to byte `end`. A str slice panics inside a
-// character, and source text puts syntax right next to one: a quote or a
-// space followed by a combining mark is one character (`"́"`), yet the
-// parser must cut between them. So the parser cuts through Bytes, at its
-// own byte positions; inside a code point this still panics.
-export fn cut(s: str, start: int, end: int): str {
-    return Bytes(s).slice(start, end).string();
-}
-
 // Strip leading/trailing newline + indentation, per the reference.
 export fn trimStringBody(raw: str): str {
     let s = raw;
@@ -84,13 +75,13 @@ export fn trimStringBody(raw: str): str {
     if s.length > 0 && s[0] == b"\n" {
         let i = 1;
         while i < s.length && (s[i] == b" " || s[i] == b"\t") { i++; }
-        s = cut(s, i, s.length);
+        s = s.slice(i, s.length);
     }
 
     if s.length > 0 && s[s.length - 1] == b"\n" {
         let i = s.length - 2;
         while i >= 0 && (s[i] == b" " || s[i] == b"\t") { i--; }
-        s = cut(s, 0, i + 1);
+        s = s.slice(0, i + 1);
     }
 
     return s;
@@ -179,5 +170,5 @@ export fn unescapeString(raw: str): str | none {
 // Strip `count` delimiter characters from both ends, then unescape.
 export fn stringLiteralValue(raw: str, count: int): str | none {
     if raw.length < count * 2 { return ""; }
-    return unescapeString(cut(raw, count, raw.length - count));
+    return unescapeString(raw.slice(count, raw.length - count));
 }

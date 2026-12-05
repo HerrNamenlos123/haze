@@ -359,6 +359,34 @@ describe("function types return a union, in both parsers", () => {
   });
 });
 
+// Malformed source with non-ASCII text where the native parser cut token
+// text from inside a code point: a stray multi-byte character became a
+// one-byte token, and an unterminated regex literal had every body byte cut
+// out as a flag. The server panicked ("Bytes.string: the bytes are not valid
+// UTF-8") instead of reporting the syntax error.
+describe("non-ASCII text in malformed source, in the native parser", () => {
+  useBothParsers();
+
+  for (const [source, message] of [
+    ["fn main(): int { let \u20acx = 1; return 0; }", "Unexpected character"],
+    ["fn \u20ac() {}", "Unexpected character"],
+    ["fn main(): int { let x = 1 \u20ac 2; return 0; }", "Unexpected character"],
+    ['fn main(): int { let x = r"\u00e9\n; return 0; }', "Unterminated regex literal"],
+  ]) {
+    test(source, async () => {
+      const outcome = await parseWithNative(source);
+      expect("error" in outcome).toBe(true);
+      const error = (outcome as { error: unknown }).error;
+      expect(error).toBeInstanceOf(CompilerError);
+      expect((error as CompilerError).rawMessage).toBe(message);
+    });
+  }
+
+  test("the server still parses afterwards", async () => {
+    expect("ast" in (await parseWithNative("fn f() {}"))).toBe(true);
+  });
+});
+
 describe("extern C function types, in both parsers", () => {
   useBothParsers();
 
