@@ -672,8 +672,8 @@ export fn currentEnvironment(): []str {
 
 // The name part of a `NAME=value` entry.
 export fn environmentName(entry: str): str {
-    let cut = indexOf(entry, "=");
-    if cut < 0 {
+    let cut = entry.findIndex("=");
+    if cut is none {
         return entry;
     }
     return entry.slice(0, cut);
@@ -756,39 +756,36 @@ export fn joinPath(base: str, child: str): str {
 
 // The final segment of a path.
 export fn baseName(path: str): str {
-    return path.slice(lastSeparator(path) + 1, path.length);
+    let cut = lastSeparator(path);
+    if cut is none {
+        return path;
+    }
+    return path.slice(cut + 1);
 }
 
 // Everything before the final segment, or "" when there is no separator.
 export fn dirName(path: str): str {
     let cut = lastSeparator(path);
-    if cut <= 0 {
+    if cut is none || cut == 0 {
         return "";
     }
     return path.slice(0, cut);
 }
 
-// Where the last / or \ is, or -1.
-fn lastSeparator(path: str): int {
-    let cut = lastIndexOf(path, "/");
-    let back = lastIndexOf(path, "\\");
+// Where the last / or \ is.
+fn lastSeparator(path: str): int | none {
+    let cut = path.findLastIndex("/");
+    let back = path.findLastIndex("\\");
+    if cut is none {
+        return back;
+    }
+    if back is none {
+        return cut;
+    }
     return back > cut ? back : cut;
 }
 
 // ── Small string helpers ────────────────────────────────────────────────────
-
-// Byte offset of the first occurrence of `needle`, or -1: str.findIndex with
-// the -1 the parsers here compare against.
-export fn indexOf(haystack: str, needle: str): int {
-    return indexOfFrom(haystack, needle, 0);
-}
-
-export fn indexOfFrom(haystack: str, needle: str, start: int): int {
-    if let found = haystack.findIndex(needle, start < 0 ? 0 : start) {
-        return found;
-    }
-    return -1;
-}
 
 // Whether `a` and `b` are the same text when A-Z and a-z count as equal;
 // every other byte must match exactly (HTTP header names, which are ASCII).
@@ -811,14 +808,6 @@ fn asciiLower(byte: u8): u8 {
         return byte + (32 as u8);
     }
     return byte;
-}
-
-// Byte offset of the last occurrence of `needle`, or -1 (str.findLastIndex).
-export fn lastIndexOf(haystack: str, needle: str): int {
-    if let found = haystack.findLastIndex(needle) {
-        return found;
-    }
-    return -1;
 }
 
 // Splits on newlines, tolerating CRLF, and keeps no trailing empty line for a

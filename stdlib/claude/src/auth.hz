@@ -949,8 +949,7 @@ export ref struct LoginFlow {
 
         let authorizationCode = trimmed;
         let state = "";
-        let cut = indexOf(trimmed, "#");
-        if cut >= 0 {
+        if let cut = trimmed.findIndex("#") {
             authorizationCode = trimmed.slice(0, cut);
             state = trimmed.slice(cut + 1, trimmed.length);
         }

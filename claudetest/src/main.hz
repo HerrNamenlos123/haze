@@ -115,9 +115,6 @@ fn testNonAsciiText() {
     checkEq(claude.curlConfigQuote("a\r\nb\"\u00e9\\"), "\"a\\r\\nb\\\"\u00e9\\\\\"", "curlConfigQuote escapes both bytes of a CRLF");
     checkEq(claude.baseName("/x/\u00e9.txt"), "\u00e9.txt", "baseName");
     checkEq(claude.dirName("/\u00e9/a.txt"), "/\u00e9", "dirName");
-    checkEqInt(claude.indexOf("\u00e9a", "a"), 2, "indexOf after a two-byte character");
-    checkEqInt(claude.indexOf("\u00e9a", "b"), -1, "indexOf finds nothing");
-    checkEqInt(claude.lastIndexOf("a\u00e9a", "a"), 3, "lastIndexOf");
     check(claude.equalsIgnoringAsciiCase("Content-\u00e9", "content-\u00e9"), "ASCII case ignored next to UTF-8");
     check(!claude.equalsIgnoringAsciiCase("\u00e9", "\u00c9"), "non-ASCII case is not ASCII case");
     check(claude.isVersionNumber("1.22.3"), "a version number");
@@ -334,9 +331,9 @@ fn testDiff() {
     checkEqInt(multiDiff.added, 2, "two lines changed by the multi-edit");
 
     let unified = claude.unifiedDiff(diff);
-    check(claude.indexOf(unified, "-three") >= 0, "unified diff shows the removal");
-    check(claude.indexOf(unified, "+THREE") >= 0, "unified diff shows the addition");
-    check(claude.indexOf(unified, "@@ -") >= 0, "unified diff has a hunk header");
+    check(unified.contains("-three"), "unified diff shows the removal");
+    check(unified.contains("+THREE"), "unified diff shows the addition");
+    check(unified.contains("@@ -"), "unified diff has a hunk header");
 }
 
 fn testJson() {
@@ -453,9 +450,13 @@ fn testIdentifiers() {
     checkEqInt(block.length, 1048576, "built a 1 MiB string");
     check(claude.sha256(block).length == 64, "sha256 of 1 MiB");
 
-    checkEqInt(claude.indexOf("hello world", "world"), 6, "indexOf");
-    checkEqInt(claude.indexOf("hello", "z"), -1, "indexOf miss");
-    checkEqInt(claude.lastIndexOf("a/b/c", "/"), 3, "lastIndexOf");
+    checkEq(claude.baseName("plain.txt"), "plain.txt", "baseName without a separator");
+    checkEq(claude.dirName("plain.txt"), "", "dirName without a separator");
+    checkEq(claude.dirName("/top"), "", "dirName of a file at the root");
+    checkEq(claude.baseName("C:\\x\\y.txt"), "y.txt", "baseName after a backslash");
+    checkEq(claude.dirName("C:\\x\\y.txt"), "C:\\x", "dirName before a backslash");
+    checkEq(claude.baseName("a\\b/c"), "c", "baseName after the last of mixed separators");
+    checkEq(claude.dirName("a/b\\c"), "a/b", "dirName before the last of mixed separators");
     checkEq(claude.baseName("/a/b/c.txt"), "c.txt", "baseName");
     checkEq(claude.dirName("/a/b/c.txt"), "/a/b", "dirName");
     checkEq(claude.joinPath("/a/", "b"), "/a/b", "joinPath collapses separators");
@@ -476,17 +477,17 @@ fn testArgv() {
     });
     let joined = claude.joinStrings(base, " ");
 
-    check(claude.indexOf(joined, "--output-format stream-json") >= 0, "output format");
-    check(claude.indexOf(joined, "--input-format stream-json") >= 0, "input format");
-    check(claude.indexOf(joined, "--permission-prompt-tool stdio") >= 0, "permission prompts over stdio");
-    check(claude.indexOf(joined, "--include-partial-messages") >= 0, "streaming on by default");
-    check(claude.indexOf(joined, "--enable-auth-status") >= 0, "auth status frames");
-    check(claude.indexOf(joined, "--no-chrome") >= 0, "no chrome");
-    check(claude.indexOf(joined, "--replay-user-messages") >= 0, "replay user messages");
-    check(claude.indexOf(joined, "--setting-sources=user,project,local") >= 0, "setting sources");
-    check(claude.indexOf(joined, "--max-thinking-tokens 31999") >= 0, "thinking budget");
-    check(claude.indexOf(joined, "--permission-mode") < 0, "no permission mode unless asked");
-    check(claude.indexOf(joined, "--resume") < 0, "no resume unless asked");
+    check(joined.contains("--output-format stream-json"), "output format");
+    check(joined.contains("--input-format stream-json"), "input format");
+    check(joined.contains("--permission-prompt-tool stdio"), "permission prompts over stdio");
+    check(joined.contains("--include-partial-messages"), "streaming on by default");
+    check(joined.contains("--enable-auth-status"), "auth status frames");
+    check(joined.contains("--no-chrome"), "no chrome");
+    check(joined.contains("--replay-user-messages"), "replay user messages");
+    check(joined.contains("--setting-sources=user,project,local"), "setting sources");
+    check(joined.contains("--max-thinking-tokens 31999"), "thinking budget");
+    check(!joined.contains("--permission-mode"), "no permission mode unless asked");
+    check(!joined.contains("--resume"), "no resume unless asked");
 
     let resumed = claude.buildArgv(claude.SpawnOptions {
         binaryPath: "/bin/claude",
@@ -502,15 +503,15 @@ fn testArgv() {
         persistSession: false,
     });
     let resumedJoined = claude.joinStrings(resumed, " ");
-    check(claude.indexOf(resumedJoined, "--resume=11112222-3333-4444-5555-666677778888") >= 0, "resume flag");
-    check(claude.indexOf(resumedJoined, "--fork-session") >= 0, "fork flag");
-    check(claude.indexOf(resumedJoined, "--resume-session-at=aaaa") >= 0, "resume-at flag");
-    check(claude.indexOf(resumedJoined, "--permission-mode acceptEdits") >= 0, "permission mode");
-    check(claude.indexOf(resumedJoined, "--model claude-opus-5") >= 0, "model");
-    check(claude.indexOf(resumedJoined, "--fallback-model claude-sonnet-5") >= 0, "fallback model");
-    check(claude.indexOf(resumedJoined, "--add-dir /one --add-dir /two") >= 0, "additional directories");
-    check(claude.indexOf(resumedJoined, "--include-partial-messages") < 0, "streaming can be off");
-    check(claude.indexOf(resumedJoined, "--no-session-persistence") >= 0, "no session persistence");
+    check(resumedJoined.contains("--resume=11112222-3333-4444-5555-666677778888"), "resume flag");
+    check(resumedJoined.contains("--fork-session"), "fork flag");
+    check(resumedJoined.contains("--resume-session-at=aaaa"), "resume-at flag");
+    check(resumedJoined.contains("--permission-mode acceptEdits"), "permission mode");
+    check(resumedJoined.contains("--model claude-opus-5"), "model");
+    check(resumedJoined.contains("--fallback-model claude-sonnet-5"), "fallback model");
+    check(resumedJoined.contains("--add-dir /one --add-dir /two"), "additional directories");
+    check(!resumedJoined.contains("--include-partial-messages"), "streaming can be off");
+    check(resumedJoined.contains("--no-session-persistence"), "no session persistence");
 
     // A fallback identical to the model is dropped: the CLI rejects it.
     let same = claude.buildArgv(claude.SpawnOptions {
@@ -519,7 +520,7 @@ fn testArgv() {
         model: "m",
         fallbackModel: "m",
     });
-    check(claude.indexOf(claude.joinStrings(same, " "), "--fallback-model") < 0, "identical fallback dropped");
+    check(!claude.joinStrings(same, " ").contains("--fallback-model"), "identical fallback dropped");
 
     let disabled = claude.buildArgv(claude.SpawnOptions {
         binaryPath: "/bin/claude",
@@ -527,8 +528,8 @@ fn testArgv() {
         thinking: { mode: claude.ThinkingMode.Disabled },
     });
     let disabledJoined = claude.joinStrings(disabled, " ");
-    check(claude.indexOf(disabledJoined, "--thinking disabled") >= 0, "thinking disabled");
-    check(claude.indexOf(disabledJoined, "--thinking-display") < 0, "no display flag when disabled");
+    check(disabledJoined.contains("--thinking disabled"), "thinking disabled");
+    check(!disabledJoined.contains("--thinking-display"), "no display flag when disabled");
 
     let env = claude.buildEnv(claude.SpawnOptions {
         binaryPath: "/bin/claude",
@@ -537,12 +538,12 @@ fn testArgv() {
         configDir: "/home/u/.claude-work",
     });
     let envJoined = claude.joinStrings(env, " ");
-    check(claude.indexOf(envJoined, "CLAUDE_CODE_ENTRYPOINT=my-editor") >= 0, "entrypoint tag");
-    check(claude.indexOf(envJoined, "CLAUDE_CONFIG_DIR=/home/u/.claude-work") >= 0, "config dir selects the account");
-    check(claude.indexOf(envJoined, "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=true") >= 0, "checkpointing");
-    check(claude.indexOf(envJoined, "CLAUDECODE=") < 0, "nested-session markers removed");
-    check(claude.indexOf(envJoined, "PATH=") >= 0, "the child inherits PATH");
-    check(claude.indexOf(envJoined, "HOME=") >= 0, "the child inherits HOME");
+    check(envJoined.contains("CLAUDE_CODE_ENTRYPOINT=my-editor"), "entrypoint tag");
+    check(envJoined.contains("CLAUDE_CONFIG_DIR=/home/u/.claude-work"), "config dir selects the account");
+    check(envJoined.contains("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=true"), "checkpointing");
+    check(!envJoined.contains("CLAUDECODE="), "nested-session markers removed");
+    check(envJoined.contains("PATH="), "the child inherits PATH");
+    check(envJoined.contains("HOME="), "the child inherits HOME");
 }
 
 fn testProtocol() {
@@ -873,7 +874,7 @@ fn runFakeCli() {
             assistantText = assistantText + message.text();
         }
     }
-    check(claude.indexOf(assistantText, "Hello there") >= 0, "streamed text assembled");
+    check(assistantText.contains("Hello there"), "streamed text assembled");
 
     // The tool call found its result.
     let call = conversation.findToolUse("toolu_fake_1");
@@ -964,7 +965,7 @@ fn testProfiles() {
         checkEq(appliedDir, work.configDir, "applyProfileTo selects the account directory");
     }
     let env = claude.buildEnv(options);
-    check(claude.indexOf(claude.joinStrings(env, " "), "CLAUDE_CONFIG_DIR=" + work.configDir) >= 0,
+    check(claude.joinStrings(env, " ").contains("CLAUDE_CONFIG_DIR=" + work.configDir),
         "the child is pointed at the profile");
 
     // An OAuth profile must not be overridden by an inherited API key.
@@ -981,7 +982,7 @@ fn testProfiles() {
         let keyOptions: mut claude.SpawnOptions = claude.SpawnOptions { binaryPath: "/bin/claude", cwd: "/tmp" };
         claude.applyProfileTo(keyOptions, reloadedSecond);
         let keyEnv = claude.joinStrings(keyOptions.extraEnv, " ");
-        check(claude.indexOf(keyEnv, "ANTHROPIC_API_KEY=") >= 0, "the api key reaches the child");
+        check(keyEnv.contains("ANTHROPIC_API_KEY="), "the api key reaches the child");
     }
 
     // Credentials: import, back up, restore.
@@ -1004,7 +1005,7 @@ fn testProfiles() {
     checkEq(identity.subscriptionType, "max", "identity subscription");
     check(!identity.isExpired(), "a far-future token is not expired");
     checkEq(work.email, "tester@example.com", "refreshIdentity caches on the profile");
-    check(claude.indexOf(work.subtitle(), "tester@example.com") >= 0, "subtitle shows the account");
+    check(work.subtitle().contains("tester@example.com"), "subtitle shows the account");
 
     let backup = claude.backupCredentials(store, work);
     check(backup as bool, "credentials backed up");
@@ -1417,7 +1418,7 @@ fn runLive(): int {
         // Anything else this test asks for is harmless, but be explicit.
         if request.toolName == "Bash" {
             let bash = claude.parseBashInput(request.input);
-            if claude.indexOf(bash.command, "echo") >= 0 {
+            if bash.command.contains("echo") {
                 request.allow();
                 return;
             }
@@ -1453,7 +1454,7 @@ fn runLive(): int {
     if session.conversation.lastError.length > 0 {
         fmt.println(f"  model error    {session.conversation.lastError}");
     }
-    check(claude.indexOf(reply, "pong") >= 0, "the model answered the first turn");
+    check(reply.contains("pong"), "the model answered the first turn");
     checkEqInt(state.permissions, 0, "a text-only turn asked for no permissions");
 
     // Turn 2: a tool call, which must come through as a permission request and
@@ -1485,12 +1486,12 @@ fn runLive(): int {
             check(input as bool, "the tool input parsed");
             if input {
                 let bash = claude.parseBashInput(input);
-                check(claude.indexOf(bash.command, "echo") >= 0, "the command came through intact");
+                check(bash.command.contains("echo"), "the command came through intact");
             }
             let result = block.result;
             if result {
                 fmt.println(f"  tool output    {claude.truncate(result.text, 60)}");
-                check(claude.indexOf(result.text, "haze-claude-ok") >= 0,
+                check(result.text.contains("haze-claude-ok"),
                     "the tool result reached the call that produced it");
                 check(!result.isError, "the tool succeeded");
             }
@@ -1537,7 +1538,7 @@ fn runLive(): int {
             }
             check(result.isError, "a denied tool reports as an error");
             let reason = claude.strippedDenialReason(result.text);
-            if claude.indexOf(result.text, "Do not write any files") >= 0 {
+            if result.text.contains("Do not write any files") {
                 sawDenial = true;
                 fmt.println(f"  denial reason  {claude.truncate(reason, 70)}");
             }

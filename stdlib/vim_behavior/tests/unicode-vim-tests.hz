@@ -271,7 +271,10 @@ fn main(): int {
     doc.checkText("vim yl then p duplicated the flag", doc.text(), "🇦🇹🇦🇹x");
 
     // --- helpers that scanned bytes, on text that is not ASCII ---
-    doc.check("indexOfCharFrom after a two-byte character", vim_behavior.indexOfCharFrom("\u00e9>", ">", 0), 2);
+    let keys = vim_behavior.parseKeys("\u00e9<esc>>");
+    doc.check("parseKeys after a two-byte character: key count", keys.length, 3);
+    doc.checkText("parseKeys after a two-byte character: the bracketed key", keys[1], "<Esc>");
+    doc.checkText("parseKeys after a two-byte character: a lone >", keys[2], ">");
     let parts = vim_behavior.splitCommentString("\u00ab %s \u00bb");
     doc.checkText("comment string left of %s", parts.left, "\u00ab ");
     doc.checkText("comment string right of %s", parts.right, " \u00bb");

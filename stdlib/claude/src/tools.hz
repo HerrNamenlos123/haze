@@ -76,8 +76,8 @@ export fn mcpServerOf(name: str): str {
         return "";
     }
     let rest = name.slice(5, name.length);
-    let cut = indexOf(rest, "__");
-    if cut < 0 {
+    let cut = rest.findIndex("__");
+    if cut is none {
         return rest;
     }
     return rest.slice(0, cut);
@@ -89,8 +89,8 @@ export fn mcpToolOf(name: str): str {
         return name;
     }
     let rest = name.slice(5, name.length);
-    let cut = indexOf(rest, "__");
-    if cut < 0 {
+    let cut = rest.findIndex("__");
+    if cut is none {
         return rest;
     }
     return rest.slice(cut + 2, rest.length);
@@ -110,9 +110,9 @@ export fn isReadOnlyTool(name: str): bool {
     // An MCP tool is a black box, but its name is a strong hint and the cost
     // of guessing wrong is only a fold that should not have happened.
     let toolName = mcpToolOf(name);
-    return indexOf(toolName, "read") >= 0 || indexOf(toolName, "get") >= 0
-        || indexOf(toolName, "list") >= 0 || indexOf(toolName, "search") >= 0
-        || indexOf(toolName, "fetch") >= 0;
+    return toolName.contains("read") || toolName.contains("get")
+        || toolName.contains("list") || toolName.contains("search")
+        || toolName.contains("fetch");
 }
 
 // Tools that change something on disk or in the world. These are the ones a
@@ -625,8 +625,7 @@ export fn strippedDenialReason(resultText: str): str {
     }
     let rest = resultText.slice(prefix.length, resultText.length);
     const reasonMarker = "The user provided the following reason for the rejection: ";
-    let cut = indexOf(rest, reasonMarker);
-    if cut >= 0 {
+    if let cut = rest.findIndex(reasonMarker) {
         return rest.slice(cut + reasonMarker.length, rest.length).trim();
     }
     return "";
@@ -986,8 +985,8 @@ export fn applyEdit(content: str, oldString: str, newString: str, replaceAll: bo
         // content"; there is nothing to locate.
         return newString;
     }
-    let at = indexOf(content, oldString);
-    if at < 0 {
+    let at = content.findIndex(oldString);
+    if at is none {
         return none;
     }
     if !replaceAll {
@@ -997,8 +996,8 @@ export fn applyEdit(content: str, oldString: str, newString: str, replaceAll: bo
     let result = "";
     let cursor = 0;
     while true {
-        let found = indexOfFrom(content, oldString, cursor);
-        if found < 0 {
+        let found = content.findIndex(oldString, cursor);
+        if found is none {
             result = result + content.slice(cursor, content.length);
             break;
         }

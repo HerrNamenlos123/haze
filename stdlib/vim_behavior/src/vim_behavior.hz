@@ -3576,14 +3576,6 @@ export fn remapKey(mode: str, keys: []str): str {
     return joined;
 }
 
-// First index >= `startAt` where `needle` (one character) occurs, or -1.
-export fn indexOfCharFrom(haystack: str, needle: str, startAt: int): int {
-    if let found = haystack.findIndex(needle, startAt) {
-        return found;
-    }
-    return -1;
-}
-
 export fn startsWithStr(haystack: str, needle: str): bool {
     if needle.length > haystack.length {
         return false;
@@ -3607,8 +3599,11 @@ export fn parseKeys(spec: str): []str {
         let ch = spec.slice(i, nextChar);
         // A '<' starts a bracketed key name if there is a matching '>';
         // otherwise it is just a literal '<' the user wants to type.
-        let close = ch == "<" ? indexOfCharFrom(spec, ">", i + 1) : -1;
-        if close > 0 {
+        let close: int | none = none;
+        if ch == "<" {
+            close = spec.findIndex(">", i + 1);
+        }
+        if close is int {
             let name = spec.slice(i, close + 1);
             keys.push(canonicalKeyName(name));
             i = close + 1;

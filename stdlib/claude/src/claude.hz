@@ -106,8 +106,8 @@ const comptime MAX_ATTACHMENT_BYTES = 20971520;
 // The media type for a file extension, and whether the model can read it.
 export fn mediaTypeForPath(path: str): str {
     let name = baseName(path);
-    let dot = lastIndexOf(name, ".");
-    if dot < 0 {
+    let dot = name.findLastIndex(".");
+    if dot is none {
         return "";
     }
     let extension = name.slice(dot + 1, name.length);

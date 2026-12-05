@@ -230,7 +230,7 @@ export fn readSessionSummary(path: str): SessionSummary | none {
 
     // The very first record decides whether this is a conversation at all.
     if headLines.length > 0 {
-        if indexOf(headLines[0], "\"isSidechain\":true") >= 0 {
+        if headLines[0].contains("\"isSidechain\":true") {
             summary.isSidechain = true;
             return summary;
         }
@@ -241,7 +241,7 @@ export fn readSessionSummary(path: str): SessionSummary | none {
         if summary.createdAt.length > 0 && summary.cwd.length > 0 && summary.slug.length > 0 {
             break;
         }
-        if indexOf(line, "\"timestamp\"") < 0 {
+        if !line.contains("\"timestamp\"") {
             continue;
         }
         let node = parseJson(line);
@@ -334,10 +334,10 @@ fn lastFieldOfType(lines: []str, recordType: str, field: str): str {
     let typeMarker = "\"type\":\"" + recordType + "\"";
     for (let i = lines.length - 1; i >= 0; i--) {
         let line = lines[i];
-        if indexOf(line, marker) < 0 {
+        if !line.contains(marker) {
             continue;
         }
-        if recordType.length > 0 && indexOf(line, typeMarker) < 0 {
+        if recordType.length > 0 && !line.contains(typeMarker) {
             continue;
         }
         let node = parseJson(line);
@@ -364,7 +364,7 @@ fn firstUserPrompt(lines: []str): str {
     let slashCommandFallback = "";
 
     for line in lines {
-        if indexOf(line, "\"type\":\"user\"") < 0 {
+        if !line.contains("\"type\":\"user\"") {
             continue;
         }
         let node = parseJson(line);
@@ -423,8 +423,8 @@ fn firstUserPrompt(lines: []str): str {
 
         // A shell escape reads better as what the user typed.
         if trimmed.startsWith("<bash-input>") {
-            let close = indexOf(trimmed, "</bash-input>");
-            if close > 12 {
+            let close = trimmed.findIndex("</bash-input>");
+            if close is int && close > 12 {
                 return "! " + trimmed.slice(12, close);
             }
             continue;
@@ -435,8 +435,8 @@ fn firstUserPrompt(lines: []str): str {
         // up later in the window.
         if trimmed.startsWith("<command-name>") {
             if slashCommandFallback.length == 0 {
-                let close = indexOf(trimmed, "</command-name>");
-                if close > 14 {
+                let close = trimmed.findIndex("</command-name>");
+                if close is int && close > 14 {
                     slashCommandFallback = "/" + trimmed.slice(14, close);
                 }
             }

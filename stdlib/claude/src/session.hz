@@ -1073,8 +1073,8 @@ export ref struct Session {
     // deliver several frames, or half of one.
     mut fn drainLines() {
         while true {
-            let cut = indexOf(this._stdoutBuffer, "\n");
-            if cut < 0 {
+            let cut = this._stdoutBuffer.findIndex("\n");
+            if cut is none {
                 return;
             }
             let line = this._stdoutBuffer.slice(0, cut);

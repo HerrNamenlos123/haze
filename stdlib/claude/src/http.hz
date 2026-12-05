@@ -301,14 +301,14 @@ export fn parseCurlReply(output: str): HttpReply {
     let reply = HttpReply {};
     let sawBlock = false;
     while rest.startsWith("HTTP/") {
-        let end = indexOf(rest, "\r\n\r\n");
+        let end = rest.findIndex("\r\n\r\n");
         let separator = 4;
-        let lfEnd = indexOf(rest, "\n\n");
-        if end < 0 || (lfEnd >= 0 && lfEnd < end) {
+        let lfEnd = rest.findIndex("\n\n");
+        if lfEnd is int && (end is none || lfEnd < end) {
             end = lfEnd;
             separator = 2;
         }
-        if end < 0 {
+        if end is none {
             return HttpReply { error: "the reply's headers have no end" };
         }
         let block = rest.slice(0, end);
@@ -328,8 +328,8 @@ export fn parseCurlReply(output: str): HttpReply {
         let headers: []HttpHeader = [];
         for (let i = 1; i < lines.length; i++) {
             let line = lines[i].trim();
-            let colon = indexOf(line, ":");
-            if colon <= 0 {
+            let colon = line.findIndex(":");
+            if colon is none || colon <= 0 {
                 continue;
             }
             headers.push(HttpHeader {
