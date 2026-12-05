@@ -15120,6 +15120,51 @@ export class SemanticElaborator {
             [],
             b.intType()
           );
+        // Code points: the level below characters, for code that really
+        // works on them (a decoder, a protocol that counts them, a stream's
+        // pieces, which are cut between code points). Text as the user sees
+        // it is characters: use the character methods above unless you know
+        // you need code points. Same rules as the character methods: the
+        // offset methods panic out of range and inside a code point,
+        // isCodePointBoundary never panics, countCodePoints walks.
+        case "codePointAt":
+          return provideBuiltinMethod(
+            "__hz_str_code_point_at_",
+            "hzstd_text_code_point_at",
+            [{ name: "offset", type: b.intType() }],
+            b.intType(),
+            operationName("codePointAt")
+          );
+        case "nextCodePointOffset":
+          return provideBuiltinMethod(
+            "__hz_str_next_code_point_offset_",
+            "hzstd_text_next_code_point_offset",
+            [{ name: "offset", type: b.intType() }],
+            b.intType(),
+            operationName("nextCodePointOffset")
+          );
+        case "previousCodePointOffset":
+          return provideBuiltinMethod(
+            "__hz_str_previous_code_point_offset_",
+            "hzstd_text_previous_code_point_offset",
+            [{ name: "offset", type: b.intType() }],
+            b.intType(),
+            operationName("previousCodePointOffset")
+          );
+        case "isCodePointBoundary":
+          return provideBuiltinMethod(
+            "__hz_str_is_code_point_boundary_",
+            "hzstd_text_is_code_point_boundary",
+            [{ name: "offset", type: b.intType() }],
+            b.boolType()
+          );
+        case "countCodePoints":
+          return provideBuiltinMethod(
+            "__hz_str_count_code_points_",
+            "hzstd_text_count_code_points",
+            [],
+            b.intType()
+          );
         default:
           break;
       }
@@ -18267,8 +18312,16 @@ export class SemanticElaborator {
       );
     }
 
-    if (datatypeValue.primitive === EPrimitive.str && name === "fromByte") {
-      const funcname = "__hz_str_from_byte";
+    // str.fromByte(u8) (ASCII only) and str.fromCodePoint(int) (a code
+    // point, the level below characters: see the str code point methods).
+    if (
+      datatypeValue.primitive === EPrimitive.str &&
+      (name === "fromByte" || name === "fromCodePoint")
+    ) {
+      const fromByte = name === "fromByte";
+      const funcname = fromByte
+        ? "__hz_str_from_byte"
+        : "__hz_str_from_code_point";
 
       let [func, funcId] = [null, null] as [
         Semantic.FunctionSymbol | null,
@@ -18285,7 +18338,7 @@ export class SemanticElaborator {
           parameters: [
             {
               optional: false,
-              type: this.sr.b.u8Type(),
+              type: fromByte ? this.sr.b.u8Type() : this.sr.b.intType(),
             },
           ],
           returnType: this.sr.b.strType(),
@@ -18299,7 +18352,10 @@ export class SemanticElaborator {
           vararg: false,
         });
 
-        const code = `__c__("return hzstd_text_from_byte(hzstd_make_heap_allocator(), value);");`;
+        const cFunction = fromByte
+          ? "hzstd_text_from_byte"
+          : "hzstd_text_from_code_point";
+        const code = `__c__("return ${cFunction}(hzstd_make_heap_allocator(), value);");`;
 
         [func, funcId] = this.sr.b.syntheticFunctionFromCode({
           functionTypeId: functionType,

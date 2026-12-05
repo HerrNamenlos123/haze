@@ -5,7 +5,8 @@
 // random strings rich in code points with long-range rules (regional
 // indicators, emoji ZWJ sequences, Indic conjuncts), the local backward
 // checks (hzstd_text_cluster_start's anchors) against a forward walk from the
-// string's start.
+// string's start. The code point functions are checked on the same strings
+// against the code points each string is built from.
 //
 // Mutation check (2026-12-05): making Regional_Indicator an anchor in
 // hzstd_text_is_anchor fails the conformance part at once.
@@ -191,6 +192,48 @@ fn checkString(text: str, isBoundary: []bool, label: str): int {
     return failures;
 }
 
+// The code point functions against the code points a string is built from
+// (`codePoints`, starting at the byte offsets `starts`).
+fn checkCodePoints(text: str, codePoints: []int, starts: []int, label: str): int {
+    let failures = 0;
+    if text.countCodePoints() != codePoints.length {
+        fmt.println(f"{label}: countCodePoints = {text.countCodePoints()}, expected {codePoints.length}");
+        failures++;
+    }
+    let isStart: []bool = [];
+    for (let o = 0; o <= text.length; o++) {
+        isStart.push(o == text.length);
+    }
+    for (let i = 0; i < starts.length; i++) {
+        isStart[starts[i]] = true;
+        let end = i + 1 < starts.length ? starts[i + 1] : text.length;
+        if text.codePointAt(starts[i]) != codePoints[i] {
+            fmt.println(f"{label}: codePointAt({starts[i]}) = {text.codePointAt(starts[i])}, expected {codePoints[i]}");
+            failures++;
+        }
+        if text.nextCodePointOffset(starts[i]) != end {
+            fmt.println(f"{label}: nextCodePointOffset({starts[i]}) = {text.nextCodePointOffset(starts[i])}");
+            failures++;
+        }
+        if text.previousCodePointOffset(end) != starts[i] {
+            fmt.println(f"{label}: previousCodePointOffset({end}) = {text.previousCodePointOffset(end)}");
+            failures++;
+        }
+        if str.fromCodePoint(codePoints[i]) != text.slice(starts[i], end) {
+            fmt.println(f"{label}: fromCodePoint({codePoints[i]}) differs from the text's bytes");
+            failures++;
+        }
+    }
+    for (let o = -1; o <= text.length + 1; o++) {
+        let expected = o >= 0 && o <= text.length && isStart[o];
+        if text.isCodePointBoundary(o) != expected {
+            fmt.println(f"{label}: isCodePointBoundary({o}) = {text.isCodePointBoundary(o)}");
+            failures++;
+        }
+    }
+    return failures;
+}
+
 fn conformance(): int {
     let data = embed.text("src/GraphemeBreakTest.txt");
     let lines = data.split("\\n");
@@ -205,6 +248,8 @@ fn conformance(): int {
         let tokens = body.split(" ");
         let stackref buffer = ByteBuffer();
         let breaks: []bool = [];
+        let codePoints: []int = [];
+        let starts: []int = [];
         for (let t = 0; t < tokens.length; t++) {
             let token = tokens[t];
             if token == "÷" || token == "×" {
@@ -214,6 +259,8 @@ fn conformance(): int {
                 }
                 breaks.push(token == "÷");
             } else if token.length > 0 {
+                starts.push(buffer.length());
+                codePoints.push(hexValue(token));
                 appendCodepoint(buffer, hexValue(token));
             }
         }
@@ -221,6 +268,7 @@ fn conformance(): int {
         let text = buffer.string();
         cases++;
         failures += checkString(text, breaks, f"line {l + 1}");
+        failures += checkCodePoints(text, codePoints, starts, f"line {l + 1}");
     }
     fmt.println(f"conformance: {cases} cases, {failures} failures");
     return failures;
@@ -251,8 +299,13 @@ fn randomStrings(): int {
     for (let n = 0; n < 4000; n++) {
         let stackref buffer = ByteBuffer();
         let count = 1 + random.next(14);
+        let codePoints: []int = [];
+        let starts: []int = [];
         for (let i = 0; i < count; i++) {
-            appendCodepoint(buffer, alphabet[random.next(alphabet.length)]);
+            let codePoint = alphabet[random.next(alphabet.length)];
+            starts.push(buffer.length());
+            codePoints.push(codePoint);
+            appendCodepoint(buffer, codePoint);
         }
         buffer.commit();
         let text = buffer.string();
@@ -267,6 +320,7 @@ fn randomStrings(): int {
             isBoundary[at] = true;
         }
         failures += checkString(text, isBoundary, f"random {n}");
+        failures += checkCodePoints(text, codePoints, starts, f"random {n}");
         if failures > 20 {
             break;
         }

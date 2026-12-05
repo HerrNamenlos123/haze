@@ -285,6 +285,39 @@ export opaque ref struct String {
         return this._view().countColumns();
     }
 
+    // Code points, the level below characters (str's code point methods):
+    // only for code that really works on code points. Text as the user sees
+    // it is characters; use the character methods unless you know otherwise.
+
+    fn codePointAt(offset: int): int {
+        let text = this._view();
+        let result = 0;
+        __c__("result = hzstd_text_code_point_at(text, offset, \"String.codePointAt\");");
+        return result;
+    }
+
+    fn nextCodePointOffset(offset: int): int {
+        let text = this._view();
+        let result = 0;
+        __c__("result = hzstd_text_next_code_point_offset(text, offset, \"String.nextCodePointOffset\");");
+        return result;
+    }
+
+    fn previousCodePointOffset(offset: int): int {
+        let text = this._view();
+        let result = 0;
+        __c__("result = hzstd_text_previous_code_point_offset(text, offset, \"String.previousCodePointOffset\");");
+        return result;
+    }
+
+    fn isCodePointBoundary(offset: int): bool {
+        return this._view().isCodePointBoundary(offset);
+    }
+
+    fn countCodePoints(): int {
+        return this._view().countCodePoints();
+    }
+
     // A copy of the character starting at `offset` (str.characterAt).
     fn cloneCharacterAt(offset: int): str {
         let text = this._view();

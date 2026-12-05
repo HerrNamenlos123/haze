@@ -832,6 +832,88 @@ hzstd_int_t hzstd_text_count_character_offset(hzstd_str_t text, hzstd_int_t coun
   return at;
 }
 
+// ── Code points ──────────────────────────────────────────────────────────────
+
+hzstd_int_t hzstd_text_code_point_at(hzstd_str_t text, hzstd_int_t offset, const char *operation)
+{
+  hzstd_text_require_in_range(text, offset, 0, text.length - 1, operation);
+  hzstd_text_require_code_point_boundary(text, offset, operation);
+  return hzstd_text_codepoint_at(text, offset);
+}
+
+hzstd_int_t hzstd_text_next_code_point_offset(hzstd_str_t text, hzstd_int_t offset, const char *operation)
+{
+  hzstd_text_require_in_range(text, offset, 0, text.length - 1, operation);
+  hzstd_text_require_code_point_boundary(text, offset, operation);
+  hzstd_int_t size;
+  hzstd_text_decode_at(text, offset, &size);
+  return offset + size;
+}
+
+hzstd_int_t hzstd_text_previous_code_point_offset(hzstd_str_t text, hzstd_int_t offset, const char *operation)
+{
+  hzstd_text_require_in_range(text, offset, 1, text.length, operation);
+  hzstd_text_require_code_point_boundary(text, offset, operation);
+  return hzstd_text_previous_codepoint(text, offset);
+}
+
+hzstd_bool_t hzstd_text_is_code_point_boundary(hzstd_str_t text, hzstd_int_t offset)
+{
+  if (offset < 0 || offset > text.length) {
+    return false;
+  }
+  return offset == text.length || !HZSTD_TEXT_IS_CONTINUATION(text.data[offset]);
+}
+
+hzstd_int_t hzstd_text_count_code_points(hzstd_str_t text)
+{
+  hzstd_int_t count = 0;
+  for (hzstd_int_t at = 0; at < text.length; at++) {
+    if (!HZSTD_TEXT_IS_CONTINUATION(text.data[at])) {
+      count++;
+    }
+  }
+  return count;
+}
+
+hzstd_str_t hzstd_text_from_code_point(hzstd_allocator_t allocator, hzstd_int_t value)
+{
+  if (value < 0) {
+    hzstd_panic_fmt("str.fromCodePoint: %" PRId64 " is not a Unicode scalar value (0 to 0x10FFFF, without "
+                    "the surrogates 0xD800 to 0xDFFF)",
+                    value);
+  }
+  if (value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF)) {
+    hzstd_panic_fmt("str.fromCodePoint: 0x%" PRIX64 " is not a Unicode scalar value (0 to 0x10FFFF, without "
+                    "the surrogates 0xD800 to 0xDFFF)",
+                    (uint64_t)value);
+  }
+  char buffer[4];
+  hzstd_int_t length;
+  if (value < 0x80) {
+    buffer[0] = (char)value;
+    length = 1;
+  } else if (value < 0x800) {
+    buffer[0] = (char)(0xC0 | (value >> 6));
+    buffer[1] = (char)(0x80 | (value & 0x3F));
+    length = 2;
+  } else if (value < 0x10000) {
+    buffer[0] = (char)(0xE0 | (value >> 12));
+    buffer[1] = (char)(0x80 | ((value >> 6) & 0x3F));
+    buffer[2] = (char)(0x80 | (value & 0x3F));
+    length = 3;
+  } else {
+    buffer[0] = (char)(0xF0 | (value >> 18));
+    buffer[1] = (char)(0x80 | ((value >> 12) & 0x3F));
+    buffer[2] = (char)(0x80 | ((value >> 6) & 0x3F));
+    buffer[3] = (char)(0x80 | (value & 0x3F));
+    length = 4;
+  }
+  char *text = hzstd_text_allocate(allocator, length);
+  memcpy(text, buffer, (size_t)length);
+  return HZSTD_STRING(text, length);
+}
+
 // Monospace columns of one character: its widest code point (so an emoji
 // sequence is as wide as one emoji), 2 for a flag or an emoji asked for with
 // U+FE0F, at least 1.

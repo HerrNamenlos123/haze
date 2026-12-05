@@ -3,14 +3,17 @@
 
 // Text in Haze: the C side of every `str` and `String` operation.
 //
-// The rules this file enforces (the design is in the str method docs):
+// The rules this file enforces (the str and String methods built on them are
+// declared in src/Semantic/Elaborate.ts and stdlib/core/src/string.hz):
 //
 // - A str holds valid UTF-8 and nothing else. Every function here assumes it
 //   and panics when it finds otherwise; the ways bytes become text
 //   (hzstd_text_decode, hzstd_text_require_valid_utf8) check it.
 // - Positions are byte offsets. A character is an extended grapheme cluster
 //   (UAX #29): a flag, an emoji sequence, a letter with its accents. Its code
-//   points are the smallest unit: nothing ever splits a code point.
+//   points are the smallest unit: nothing ever splits a code point. Code
+//   that really works on code points has its own functions (Code points,
+//   below); everything else works on characters.
 // - The functions that work on text as the user sees it work on whole
 //   characters: a search counts a match only when both its ends are character
 //   boundaries, split and trim cut between characters, the walks count them.
@@ -171,6 +174,23 @@ hzstd_int_t hzstd_text_previous_character_offset(hzstd_str_t text, hzstd_int_t o
 hzstd_int_t hzstd_text_count_characters(hzstd_str_t text);
 hzstd_int_t hzstd_text_count_character_offset(hzstd_str_t text, hzstd_int_t count);
 hzstd_int_t hzstd_text_count_columns(hzstd_str_t text);
+
+// ── Code points: the level below characters ──────────────────────────────────
+// For code that really works on code points (a decoder, a protocol counting
+// them, a stream's pieces); text as the user sees it is characters, and the
+// character functions above are what code should use. Same offset rules as
+// the character functions: the offset functions panic out of range and
+// inside a code point, the boundary check never panics.
+
+hzstd_int_t hzstd_text_code_point_at(hzstd_str_t text, hzstd_int_t offset, const char *operation);
+hzstd_int_t hzstd_text_next_code_point_offset(hzstd_str_t text, hzstd_int_t offset, const char *operation);
+hzstd_int_t hzstd_text_previous_code_point_offset(hzstd_str_t text, hzstd_int_t offset, const char *operation);
+// Whether `offset` is a code point boundary; false outside [0, length].
+hzstd_bool_t hzstd_text_is_code_point_boundary(hzstd_str_t text, hzstd_int_t offset);
+hzstd_int_t hzstd_text_count_code_points(hzstd_str_t text);
+// The code point's UTF-8 text; panics unless `value` is a Unicode scalar value
+// (0 to 0x10FFFF without the surrogates 0xD800 to 0xDFFF).
+hzstd_str_t hzstd_text_from_code_point(hzstd_allocator_t allocator, hzstd_int_t value);
 
 // ── Alphabetical order (text/haze_collation.c) ───────────────────────────────
 

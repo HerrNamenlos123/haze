@@ -38,6 +38,13 @@ namespace ffi {
     extern C noemit fn hzstd_regex_replace(regex: Regex, text: str, replacement: str): str :: final;
 }
 
+// Regular expressions (PCRE2) work on code points, the level below
+// characters, by design: every pattern is compiled in UTF mode, so a match
+// never splits a code point, but it can split a character (`e` matches the e
+// of e + U+0301; `.` matches one code point, `\X` one character). Spans are
+// byte offsets that can lie between the code points of one character, where
+// slice cuts. To find text as the user sees it, use str's searches
+// (findIndex, contains, split, replace): they match whole characters only.
 namespace regex {
     export ref struct Span {
         start: int;
