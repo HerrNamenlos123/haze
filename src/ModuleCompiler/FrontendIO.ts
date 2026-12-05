@@ -10,6 +10,9 @@
 
 import fs, { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { HazeErrorCode } from "../shared/ErrorCodes";
+import { CompilerError } from "../shared/Errors";
+import { decodeTextFile } from "../shared/Text";
 import path from "node:path";
 import { reviveAST } from "../Parser/NativeParser";
 import { Parser } from "../Parser/Parser";
@@ -100,12 +103,25 @@ const parsedInterfaces = new Map<
   { stamp: string; json: Promise<string> }
 >();
 
+/** A source file's text. A file that is not UTF-8 does not compile. */
+export async function readSourceFile(filepath: string): Promise<string> {
+  const decoded = decodeTextFile(await readFile(filepath));
+  if ("notTextAt" in decoded) {
+    throw new CompilerError(
+      "This file is not valid UTF-8 text",
+      { filename: filepath, start: decoded.notTextAt },
+      HazeErrorCode.FileNotValidText
+    );
+  }
+  return decoded.text;
+}
+
 async function parseBuiltInterface(
   config: ModuleConfig,
   filepath: string
 ): Promise<ASTRoot> {
   if (getParserMode() !== "native") {
-    const text = await readFile(filepath, "utf-8");
+    const text = await readSourceFile(filepath);
     return await Parser.parseTextToASTAsync(config, text, filepath);
   }
   const stat = fs.statSync(filepath);
@@ -114,7 +130,7 @@ async function parseBuiltInterface(
   if (!entry || entry.stamp !== stamp) {
     const fresh = {
       stamp: stamp,
-      json: readFile(filepath, "utf-8").then((text) =>
+      json: readSourceFile(filepath).then((text) =>
         parseTextNativeRawAsync(text, filepath)
       ),
     };
@@ -139,7 +155,7 @@ export class DiskFrontendIO implements FrontendIO {
   ) {}
 
   readSource(filepath: string): Promise<string> {
-    return readFile(filepath, "utf-8");
+    return readSourceFile(filepath);
   }
 
   parseSource(

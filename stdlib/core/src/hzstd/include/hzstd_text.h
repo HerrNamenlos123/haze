@@ -1,0 +1,172 @@
+#ifndef HZSTD_TEXT_H
+#define HZSTD_TEXT_H
+
+// Text in Haze: the C side of every `str` and `String` operation.
+//
+// The rules this file enforces (the design is in the str method docs):
+//
+// - A str holds valid UTF-8 and nothing else. Every function here assumes it
+//   and panics when it finds otherwise; the ways bytes become text
+//   (hzstd_text_decode, hzstd_text_require_valid_utf8) check it.
+// - Positions are byte offsets. A character is an extended grapheme cluster
+//   (UAX #29): a flag, an emoji sequence, a letter with its accents.
+// - Nothing ever splits a character. A search counts a match only when both
+//   its ends are character boundaries; cutting or editing at an offset inside
+//   a character panics; reading a byte never cares.
+// - Cost: byte arithmetic is free; a boundary check is local (one comparison
+//   next to ASCII, otherwise a scan over the surrounding run of joined code
+//   points); counting characters or columns walks the string and only
+//   happens in the count functions.
+//
+// Boundary checks without walking from the string's start rest on two facts
+// about the UAX #29 state machine (utf8proc_grapheme_break_stateful):
+// started fresh at any character boundary it is exact, and started fresh at an
+// "anchor" it is exact too. An anchor is a code point no long-range rule
+// passes through: not Extend, ZWJ, Regional_Indicator or
+// Extended_Pictographic, and Indic_Conjunct_Break None. Every ASCII code
+// point is one. The break right before an anchor depends only on the pair.
+
+#include "../hzstd_types.h"
+#include "hzstd_array.h"
+#include "hzstd_memory.h"
+
+// ── UTF-8 validation ─────────────────────────────────────────────────────────
+
+typedef enum hzstd_utf8_status_t {
+  hzstd_utf8_status_valid = 0,
+  // A sequence that can never be valid UTF-8 starts at `valid`.
+  hzstd_utf8_status_invalid = 1,
+  // The bytes from `valid` to the end are the start of a sequence that is cut
+  // off: valid so far, complete only with more bytes (a stream's last read).
+  hzstd_utf8_status_incomplete = 2,
+} hzstd_utf8_status_t;
+
+typedef struct hzstd_utf8_scan_t {
+  // Bytes from the start that are complete, valid UTF-8.
+  hzstd_int_t valid;
+  hzstd_utf8_status_t status;
+} hzstd_utf8_scan_t;
+
+hzstd_utf8_scan_t hzstd_text_scan_utf8(const char *data, hzstd_int_t length);
+hzstd_bool_t hzstd_text_is_valid_utf8(const char *data, hzstd_int_t length);
+// Panics naming `operation` and the first invalid byte offset (never the
+// bytes) when the data is not valid UTF-8.
+void hzstd_text_require_valid_utf8(const char *data, hzstd_int_t length, const char *operation);
+
+// ── Turning bytes into text ──────────────────────────────────────────────────
+
+typedef struct hzstd_text_decode_result_t {
+  hzstd_str_t text;
+  // -1 when the bytes were text; else the offset of the first invalid byte
+  // (only without replace_invalid).
+  hzstd_int_t invalid_offset;
+} hzstd_text_decode_result_t;
+
+// Bytes to text. `line_endings`: CRLF and a lone CR become LF. `drop_bom`: a
+// byte order mark at the start is dropped. `replace_invalid`: every invalid
+// sequence becomes U+FFFD instead of failing. The result is a view of `data`
+// when nothing had to change (so `data` must never change afterwards), else a
+// new unscanned allocation from `allocator`.
+hzstd_text_decode_result_t hzstd_text_decode(hzstd_allocator_t allocator,
+                                             const char *data,
+                                             hzstd_int_t length,
+                                             hzstd_bool_t line_endings,
+                                             hzstd_bool_t drop_bom,
+                                             hzstd_bool_t replace_invalid);
+
+// One step of a text stream (TextStream in text.hz): the text that can go out
+// now from `data`, the bytes not handed out yet. It keeps back a sequence cut
+// off at the end and the last character (hzstd_text_stream_release_length),
+// unless `at_end`. `consumed` input bytes are covered by `text`; the rest
+// stays pending. `normalize` turns CRLF and a lone CR into LF, and drops a
+// byte order mark when `at_start` (nothing went out yet). Without
+// `replace_invalid`, invalid UTF-8 gives `invalid_offset` (else -1) and
+// consumes nothing.
+typedef struct hzstd_text_stream_step_t {
+  hzstd_str_t text;
+  hzstd_int_t consumed;
+  hzstd_int_t invalid_offset;
+} hzstd_text_stream_step_t;
+
+hzstd_text_stream_step_t hzstd_text_stream_decode(hzstd_allocator_t allocator,
+                                                  const char *data,
+                                                  hzstd_int_t length,
+                                                  hzstd_bool_t at_start,
+                                                  hzstd_bool_t at_end,
+                                                  hzstd_bool_t normalize,
+                                                  hzstd_bool_t replace_invalid);
+
+// How many leading bytes of a stream's pending text can be handed out now:
+// complete characters only, so the next read can never continue one. A
+// character is complete once the code point after it has arrived, or when it
+// ends in a line break or control code (UAX #29 breaks after those always).
+// At the stream's end everything goes. -1 when the bytes are not UTF-8 (or
+// end inside a sequence at the stream's end).
+hzstd_int_t hzstd_text_stream_release_length(const char *data, hzstd_int_t length, hzstd_bool_t at_end);
+
+// ── Character boundaries ─────────────────────────────────────────────────────
+
+// Whether `offset` is a character boundary; false outside [0, length].
+hzstd_bool_t hzstd_text_is_boundary(hzstd_str_t text, hzstd_int_t offset);
+// The start of the character containing `offset` (offset clamped to
+// [0, length]; length itself is returned as is).
+hzstd_int_t hzstd_text_cluster_start(hzstd_str_t text, hzstd_int_t offset);
+// The boundary after the character starting at `boundary` (a boundary in
+// [0, length)).
+hzstd_int_t hzstd_text_cluster_end(hzstd_str_t text, hzstd_int_t boundary);
+// Panics with the inside-a-character message unless `offset` (in [0, length])
+// is a boundary.
+void hzstd_text_require_boundary(hzstd_str_t text, hzstd_int_t offset, const char *operation);
+// Panics naming `operation` unless low <= offset <= high.
+void hzstd_text_require_in_range(hzstd_str_t text, hzstd_int_t offset, hzstd_int_t low, hzstd_int_t high, const char *operation);
+// Panics naming `operation` unless the byte is ASCII: one byte above 0x7F is
+// never a whole character.
+void hzstd_text_require_ascii(hzstd_u8_t byte, const char *operation);
+
+// ── str methods ──────────────────────────────────────────────────────────────
+// Optional positions arrive as (value, has) pairs; "not found" is -1, which
+// the Haze side turns into none. Functions that panic over a position take
+// the `operation` their message names ("str.slice", "String.cloneSlice"):
+// String's read methods run on a view of its buffer through these same
+// functions.
+
+hzstd_u8_t hzstd_text_at(hzstd_str_t text, hzstd_int_t index, const char *operation);
+hzstd_u8_t hzstd_text_byte(hzstd_str_t text, hzstd_int_t index);
+hzstd_str_t hzstd_text_slice(hzstd_str_t text, hzstd_int_t start, hzstd_bool_t has_start, hzstd_int_t end, hzstd_bool_t has_end, const char *operation);
+hzstd_int_t hzstd_text_find_index(hzstd_str_t text, hzstd_str_t search, hzstd_int_t position, hzstd_bool_t has_position);
+hzstd_int_t hzstd_text_find_last_index(hzstd_str_t text, hzstd_str_t search, hzstd_int_t position, hzstd_bool_t has_position);
+hzstd_bool_t hzstd_text_contains(hzstd_str_t text, hzstd_str_t search, hzstd_int_t position, hzstd_bool_t has_position);
+hzstd_bool_t hzstd_text_starts_with(hzstd_str_t text, hzstd_str_t search, hzstd_int_t position, hzstd_bool_t has_position);
+hzstd_bool_t hzstd_text_ends_with(hzstd_str_t text, hzstd_str_t search, hzstd_int_t end_position, hzstd_bool_t has_end_position);
+hzstd_dynamic_array_t *hzstd_text_split(hzstd_allocator_t allocator, hzstd_str_t text, hzstd_str_t separator, hzstd_int_t limit, hzstd_bool_t has_limit);
+
+typedef enum hzstd_text_replace_mode_t {
+  hzstd_text_replace_all = 0,
+  hzstd_text_replace_first = 1,
+  hzstd_text_replace_last = 2,
+} hzstd_text_replace_mode_t;
+
+hzstd_str_t hzstd_text_replace(hzstd_allocator_t allocator, hzstd_str_t text, hzstd_str_t search, hzstd_str_t replacement, hzstd_text_replace_mode_t mode);
+hzstd_str_t hzstd_text_repeat(hzstd_allocator_t allocator, hzstd_str_t text, hzstd_int_t count);
+hzstd_str_t hzstd_text_pad(hzstd_allocator_t allocator, hzstd_str_t text, hzstd_int_t length, hzstd_str_t pad, hzstd_bool_t at_start);
+hzstd_str_t hzstd_text_trim(hzstd_str_t text, hzstd_bool_t start, hzstd_bool_t end);
+hzstd_str_t hzstd_text_from_byte(hzstd_allocator_t allocator, hzstd_u8_t byte);
+
+hzstd_str_t hzstd_text_character_at(hzstd_str_t text, hzstd_int_t offset, const char *operation);
+hzstd_int_t hzstd_text_next_character_offset(hzstd_str_t text, hzstd_int_t offset, const char *operation);
+hzstd_int_t hzstd_text_previous_character_offset(hzstd_str_t text, hzstd_int_t offset, const char *operation);
+
+hzstd_int_t hzstd_text_count_characters(hzstd_str_t text);
+hzstd_int_t hzstd_text_count_character_offset(hzstd_str_t text, hzstd_int_t count);
+hzstd_int_t hzstd_text_count_columns(hzstd_str_t text);
+
+// ── Alphabetical order (text/haze_collation.c) ───────────────────────────────
+
+// A sort key: arbitrary bytes, never a str (alphabet.sortKey wraps them as
+// Bytes), and their count in *length.
+const hzstd_u8_t* hzstd_text_collation_key(hzstd_str_t text, hzstd_bool_t numeric, hzstd_int_t* length);
+hzstd_int_t hzstd_text_collate(hzstd_str_t a, hzstd_str_t b, hzstd_bool_t numeric);
+hzstd_int_t hzstd_text_compare_alphabetically(hzstd_str_t a, hzstd_str_t b, hzstd_bool_t numeric);
+hzstd_str_t hzstd_text_collation_version(void);
+
+#endif // HZSTD_TEXT_H

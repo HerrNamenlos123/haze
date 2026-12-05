@@ -737,8 +737,19 @@ namespace profiling {
     // off; any other value reads as on. This is what makes `HAZE_PROFILE=0
     // ./myapp` mean what it looks like it means, instead of the bare-presence
     // check that would treat it as enabled.
-    fn envFlag(name: str, fallback: bool): bool {
+    // The variable's value, none when it is not set. A value that is not
+    // text panics: these variables are set by hand to profile a program, and
+    // a garbled one must not silently read as unset.
+    fn envText(name: str): str | none {
         let value = env.get(name);
+        if !value {
+            sys.panic(f"The environment variable {name} is not UTF-8 text");
+        }
+        return value;
+    }
+
+    fn envFlag(name: str, fallback: bool): bool {
+        let value = envText(name);
         if !value {
             return fallback;
         }
@@ -757,7 +768,7 @@ namespace profiling {
     // sampling rate in the environment should degrade to the default, not take
     // down a program that was merely asked to profile itself.
     fn envInt(name: str, fallback: int): int {
-        let value = env.get(name);
+        let value = envText(name);
         if !value {
             return fallback;
         }
@@ -784,7 +795,7 @@ namespace profiling {
     }
 
     export fn autoProfileOutputPath(): str {
-        let path = env.get("HAZE_PROFILE_OUT");
+        let path = envText("HAZE_PROFILE_OUT");
         if path {
             return path;
         }

@@ -12,6 +12,8 @@
 #include "src/hzstd_regex.c"
 #include "src/hzstd_runtime.c"
 #include "src/hzstd_string.c"
+#include "src/hzstd_text.c"
+#include "src/text/haze_collation.c"
 #include "src/hzstd_utils.c"
 #include "src/json/hzstd_json.c"
 

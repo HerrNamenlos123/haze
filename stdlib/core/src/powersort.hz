@@ -77,10 +77,10 @@ export namespace powersort {
     export fn byAlphabet<A, T>(items: stackref Box<A>, descending: bool, numeric: bool) {
         static_assert(
             T is str || T is String,
-            f"sortByAlphabet() sorts text only (str or String), and '{T.prettyName}' is neither. Nothing is turned into text implicitly: use sort() with a comparator, e.g. unicode.compareAlphabetically() on a field."
+            f"sortByAlphabet() sorts text only (str or String), and '{T.prettyName}' is neither. Nothing is turned into text implicitly: use sort() with a comparator, e.g. alphabet.compare() on a field."
         );
-        let options = unicode.CollationOptions { numeric: numeric };
-        sortBox<A, T>(items, (a: T, b: T) => unicode.compareAlphabetically(a, b, options), descending);
+        let options = alphabet.Options { numeric: numeric };
+        sortBox<A, T>(items, (a: T, b: T) => alphabet.compare(a, b, options), descending);
     }
 
     // Sorts items.value in place. See the top of this file.

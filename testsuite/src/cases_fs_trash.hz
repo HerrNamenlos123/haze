@@ -30,7 +30,7 @@ __c__("#include <time.h>");
 __c__("#include <unistd.h>");
 
 fn workPath(name: str): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if dir is str {
         return f"{dir}/{name}";
     }
@@ -50,8 +50,8 @@ fn setEnv(name: str, value: str) {
 fn pointTrashAt(dataHome: str, home: str): bool {
     setEnv("XDG_DATA_HOME", dataHome);
     setEnv("HOME", home);
-    let data = env.get("XDG_DATA_HOME");
-    let h = env.get("HOME");
+    let data = attempt { env.get("XDG_DATA_HOME")?! } else { sys.panic("XDG_DATA_HOME is not UTF-8 text") };
+    let h = attempt { env.get("HOME")?! } else { sys.panic("HOME is not UTF-8 text") };
     return data is str && data == dataHome && h is str && h == home;
 }
 
@@ -551,7 +551,7 @@ extern C fn hz_t_binned(path: str): str :: final;
 extern C fn hz_t_purge(path: str): bool :: final;
 
 fn workDir(): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if !dir {
         sys.panic("HAZE_TEST_WORKDIR is not set. Run the suite via scripts/run-tests.sh.");
     }

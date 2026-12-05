@@ -8,6 +8,7 @@
 #include "../include/hzstd_reactive.h"
 #include "../include/hzstd_runtime.h"
 #include "../include/hzstd_string.h"
+#include "../include/hzstd_text.h"
 
 #define GC_THREADS
 #include <gc/gc.h>
@@ -91,7 +92,7 @@ hzstd_str_t hzstd_errno_to_str(int err)
   if (!msg) {
     return HZSTD_STRING("", 0);
   }
-  return hzstd_str_from_cstr_dup(hzstd_make_heap_allocator(), (char *)msg);
+  return hzstd_str_from_shown_cstr(hzstd_make_heap_allocator(), msg);
 }
 
 _Noreturn void hzstd_assert_failed(void)
@@ -108,8 +109,14 @@ _Noreturn void hzstd_assert_failed(void)
 __attribute__((noinline)) static _Noreturn void hzstd_panic_vfmt_n(int skip_n_frames, const char *fmt, va_list args)
 {
   char buf[1024];
-  vsnprintf(buf, sizeof(buf), fmt, args);
-  hzstd_panic_str_n(HZSTD_STRING_FROM_CSTR(buf), skip_n_frames + 1);
+  int written = vsnprintf(buf, sizeof(buf), fmt, args);
+  hzstd_int_t length = (hzstd_int_t)strlen(buf);
+  // A message cut short at the end of buf can end inside a character: it
+  // ends before that one instead, so it stays UTF-8 text.
+  if (written >= (int)sizeof(buf)) {
+    length = hzstd_text_scan_utf8(buf, length).valid;
+  }
+  hzstd_panic_str_n(HZSTD_STRING(buf, length), skip_n_frames + 1);
 }
 
 void hzstd_assert_fmt(bool condition, const char *fmt, ...)

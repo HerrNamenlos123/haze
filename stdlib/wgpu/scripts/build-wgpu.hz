@@ -1,9 +1,9 @@
 
 fn main(): int {
     attempt {
-        let sourceDir = env.get("HAZE_MODULE_SOURCE_DIR");
+        let sourceDir = attempt { env.get("HAZE_MODULE_SOURCE_DIR")?! } else { sys.panic("HAZE_MODULE_SOURCE_DIR is not UTF-8 text") };
         if !sourceDir { raise f"HAZE_MODULE_SOURCE_DIR not defined"; }
-        let binaryDir = env.get("HAZE_MODULE_BINARY_DIR");
+        let binaryDir = attempt { env.get("HAZE_MODULE_BINARY_DIR")?! } else { sys.panic("HAZE_MODULE_BINARY_DIR is not UTF-8 text") };
         if !binaryDir { raise f"HAZE_MODULE_BINARY_DIR not defined"; }
 
         let repoPath = f"{binaryDir}/wgpu-native";
@@ -57,7 +57,7 @@ fn main(): int {
         // the cargo registry and this build folder) starts at the home folder:
         // it becomes "~", so a binary built here does not carry its builder's
         // name. A TOML literal string, so Windows backslashes stay as they are.
-        let home = env.get(sys.isWin32() ? "USERPROFILE" : "HOME");
+        let home = attempt { env.get(sys.isWin32() ? "USERPROFILE" : "HOME")?! } else { sys.panic("The home folder (USERPROFILE / HOME) is not UTF-8 text") };
         if !home { raise "No home folder (USERPROFILE / HOME) to remap"; }
         process.run("cargo", { "build", "--release", "--config", f"build.rustflags=['--remap-path-prefix={home}=~']" }, {
             inherit_stdio : true,

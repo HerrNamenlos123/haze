@@ -375,8 +375,15 @@ fn completionLabelRuns(query: str, label: str, plainColor: str, matchColor: str)
     let next = 0;
     let runStart = 0;
     let runMatched = positions.length > 0 && positions[0] == 0;
-    for (let i = 0; i <= label.length; i++) {
-        let matched = next < positions.length && positions[next] == i;
+    // By character: a match position is a byte offset, and a character
+    // counts as matched when one falls inside it.
+    for (let i = 0; i <= label.length; i = i < label.length ? label.nextCharacterOffset(i) : i + 1) {
+        let end = i < label.length ? label.nextCharacterOffset(i) : i;
+        let matched = false;
+        while next < positions.length && positions[next] < end {
+            matched = true;
+            next = next + 1;
+        }
         if i == label.length || matched != runMatched {
             if i > runStart {
                 runs.push(CompletionRun {
@@ -386,9 +393,6 @@ fn completionLabelRuns(query: str, label: str, plainColor: str, matchColor: str)
             }
             runStart = i;
             runMatched = matched;
-        }
-        if matched {
-            next = next + 1;
         }
     }
     return runs;

@@ -964,7 +964,8 @@ export class ProjectCompiler {
         // -v2: the tool gained a --server mode and a batch request. An
         // install still holding the old binary must rebuild, or the compiler
         // would speak a protocol it does not understand.
-        regexCompiler: HAZE_CACHE + "/regex-compiler-v2",
+        // -v3: every regex is compiled in UTF mode, without \C.
+        regexCompiler: HAZE_CACHE + "/regex-compiler-v3",
       };
 
       if (!this.isStepDone(MARKERS.download)) {
@@ -1217,15 +1218,18 @@ export class ProjectCompiler {
         }`;
         const toolsDir = await getToolsDirectory();
         const projDir = join(toolsDir, "regex-compiler");
+        const buildDir = `${HAZE_TMP_DIR}/regex-compiler-build`;
         mkdirSync(dirname(outfile), { recursive: true });
+        // A build directory left by an earlier build holds a CMake cache
+        // naming that build's source directory, often another checkout, and
+        // CMake refuses to configure it from this one.
+        const { rmSync } = await import("node:fs");
+        rmSync(buildDir, { recursive: true, force: true });
         execInherit(
-          `cmake . -B "${HAZE_TMP_DIR}/regex-compiler-build" -DHAZE_GLOBAL_DIR="${HAZE_GLOBAL_DIR}" -G Ninja -DCMAKE_C_COMPILER="${HAZE_C_COMPILER}" -DCMAKE_CXX_COMPILER="${HAZE_CXX_COMPILER}"`,
+          `cmake . -B "${buildDir}" -DHAZE_GLOBAL_DIR="${HAZE_GLOBAL_DIR}" -G Ninja -DCMAKE_C_COMPILER="${HAZE_C_COMPILER}" -DCMAKE_CXX_COMPILER="${HAZE_CXX_COMPILER}"`,
           projDir
         );
-        execInherit(
-          `cmake --build "${HAZE_TMP_DIR}/regex-compiler-build"`,
-          projDir
-        );
+        execInherit(`cmake --build "${buildDir}"`, projDir);
         this.markStepDone(MARKERS.regexCompiler);
         console.info("Building Regex Compiler... Done");
       }

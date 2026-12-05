@@ -4,6 +4,7 @@
 #include "../hzstd_types.h"
 #include "../include/hzstd_memory.h"
 #include "../include/hzstd_string.h"
+#include "../include/hzstd_text.h"
 #include <signal.h>
 #include <time.h>
 
@@ -192,13 +193,25 @@ hzstd_int_t hzstd_arg_count(void)
   return hzstd_argc;
 }
 
+hzstd_bool_t hzstd_args_are_text(void)
+{
+  for (hzstd_int_t i = 0; i < hzstd_arg_count(); i++) {
+    if (!hzstd_text_is_valid_utf8(hzstd_argv[i], (hzstd_int_t)strlen(hzstd_argv[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 hzstd_str_t hzstd_arg_at(hzstd_int_t index)
 {
   if (index < 0 || index >= hzstd_arg_count()) {
     return (hzstd_str_t) { .data = 0, .length = 0 };
   }
   const char *arg = hzstd_argv[index];
-  return hzstd_utf8_sanitize_dup(arg, strlen(arg));
+  hzstd_int_t length = (hzstd_int_t)strlen(arg);
+  hzstd_text_require_valid_utf8(arg, length, "sys.args");
+  return hzstd_str_dup((hzstd_str_t) { .data = arg, .length = length });
 }
 
 void hzstd_initialize_platform(void)
@@ -1036,7 +1049,7 @@ static void hzstd_output_read(hzstd_output_t *o, int fd)
 // Both of a child's streams, read while it runs, until both end: a pipe holds
 // 64 KiB, and a child with more to say on the stream read second blocked in
 // its write forever while the parent waited for its exit.
-static void read_both_fds_gc(int out_fd, int err_fd, char **out, char **err)
+static void read_both_fds_gc(int out_fd, int err_fd, char **out, hzstd_int_t *out_length, char **err, hzstd_int_t *err_length)
 {
   hzstd_output_t o = { .buf = hzstd_heap_allocate_unscanned(4096 + 1, "process output"), .cap = 4096, .open = true };
   hzstd_output_t e = { .buf = hzstd_heap_allocate_unscanned(4096 + 1, "process output"), .cap = 4096, .open = true };
@@ -1058,10 +1071,10 @@ static void read_both_fds_gc(int out_fd, int err_fd, char **out, char **err)
       hzstd_output_read(&e, err_fd);
     }
   }
-  o.buf[o.len] = '\0';
-  e.buf[e.len] = '\0';
   *out = o.buf;
+  *out_length = (hzstd_int_t)o.len;
   *err = e.buf;
+  *err_length = (hzstd_int_t)e.len;
 }
 
 static inline char *process_build_error_message_gc(int err)
@@ -1098,6 +1111,7 @@ static inline void process_set_error_message(hzstd_process_result_t *out, int er
   char *gc = process_build_error_message_gc(err);
   if (gc) {
     out->stderr_data = gc;
+    out->stderr_length = (hzstd_int_t)strlen(gc);
   }
 }
 
@@ -1109,10 +1123,11 @@ int hzstd_spawn_process(hzstd_str_t exe,
                         hzstd_process_result_t *out)
 {
   out->exit_code = -1;
-  // Empty, not NULL: a spawn that fails leaves stdout untouched, and the
-  // Haze side reads both as C strings.
-  out->stdout_data = (char *)"";
-  out->stderr_data = (char *)"";
+  // Empty: a spawn that fails leaves stdout untouched.
+  out->stdout_data = NULL;
+  out->stdout_length = 0;
+  out->stderr_data = NULL;
+  out->stderr_length = 0;
 
   // The C strings posix_spawn needs, built before any pipe or spawn attribute
   // exists so that running out of memory has nothing to clean up. argv and the
@@ -1178,7 +1193,7 @@ int hzstd_spawn_process(hzstd_str_t exe,
   }
 
   if (!inherit_stdio) {
-    read_both_fds_gc(stdout_pipe[0], stderr_pipe[0], &out->stdout_data, &out->stderr_data);
+    read_both_fds_gc(stdout_pipe[0], stderr_pipe[0], &out->stdout_data, &out->stdout_length, &out->stderr_data, &out->stderr_length);
     close(stdout_pipe[0]);
     close(stderr_pipe[0]);
   }
@@ -1212,10 +1227,12 @@ static inline void process_set_nonblocking(int fd)
   }
 }
 
-static inline hzstd_str_t process_read_available_gc(int fd)
+static inline hzstd_process_output_t process_read_available_gc(int fd)
 {
+  hzstd_process_output_t output = { .data = NULL, .length = 0, .ended = false };
   if (fd < 0) {
-    return HZSTD_STRING(NULL, 0);
+    output.ended = true;
+    return output;
   }
 
   hzstd_allocator_t allocator = hzstd_make_heap_allocator();
@@ -1261,7 +1278,13 @@ static inline hzstd_str_t process_read_available_gc(int fd)
       continue;
     }
 
-    if (r == 0 || errno == EAGAIN || errno == EWOULDBLOCK) {
+    if (r == 0) {
+      // The child closed its end: nothing more will come.
+      output.ended = true;
+      break;
+    }
+
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
       break;
     }
 
@@ -1269,19 +1292,18 @@ static inline hzstd_str_t process_read_available_gc(int fd)
       continue;
     }
 
+    output.ended = true;
     break;
   }
 
-  if (!buf) {
-    if (len == 0) {
-      return HZSTD_STRING(NULL, 0);
-    }
-
+  if (!buf && len > 0) {
     buf = hzstd_allocate_unscanned(allocator, len, NULL);
     memcpy(buf, scratch, len);
   }
 
-  return HZSTD_STRING(buf, len);
+  output.data = buf;
+  output.length = (hzstd_int_t)len;
+  return output;
 }
 
 hzstd_process_spawn_result_t
@@ -1380,25 +1402,25 @@ hzstd_process_spawn(hzstd_str_t exe, hzstd_dynamic_array_t *argv, hzstd_dynamic_
   return result;
 }
 
-hzstd_str_t hzstd_process_read_stdout(void *proc)
+hzstd_process_output_t hzstd_process_read_stdout(void *proc)
 {
   return process_read_available_gc(proc ? ((hzstd_process_t *)proc)->stdout_fd : -1);
 }
 
-hzstd_str_t hzstd_process_read_stderr(void *proc)
+hzstd_process_output_t hzstd_process_read_stderr(void *proc)
 {
   return process_read_available_gc(proc ? ((hzstd_process_t *)proc)->stderr_fd : -1);
 }
 
-bool hzstd_process_write_stdin(void *proc_, hzstd_str_t data)
+bool hzstd_process_write_stdin(void *proc_, const void *data, hzstd_int_t length)
 {
   hzstd_process_t *proc = (hzstd_process_t *)proc_;
   if (!proc || proc->stdin_fd < 0) {
     return false;
   }
   size_t written = 0;
-  while (written < data.length) {
-    ssize_t n = write(proc->stdin_fd, data.data + written, data.length - written);
+  while (written < (size_t)length) {
+    ssize_t n = write(proc->stdin_fd, (const char *)data + written, (size_t)length - written);
     if (n < 0) {
       if (errno == EINTR) {
         continue;

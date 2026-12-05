@@ -336,3 +336,29 @@ test("an error inside a library's generic instantiated here is shown in its real
     ])
   ).toEqual([[19, true]]);
 });
+
+test("a source file on disk that is not UTF-8 is an error, as in the build", async () => {
+  // A Latin-1 e-acute (0xE9) on line 1 (0-based), after `// caf`.
+  const bad = "demo/inner/src/latin1.hz";
+  mkdirSync(path.dirname(file(bad)), { recursive: true });
+  writeFileSync(
+    file(bad),
+    Buffer.concat([
+      Buffer.from("fn latin1() {}\n// caf"),
+      Buffer.from([0xe9]),
+      Buffer.from("\n"),
+    ])
+  );
+  try {
+    const s = startEngine();
+    const done = s.idle();
+    s.open("demo/src/main.hz", APP_SOURCE);
+    await done;
+    const inBad = s.diagnostics.get(file(bad))?.diagnostics ?? [];
+    expect(
+      inBad.map((d) => [d.span.range.start.line, d.code, d.message])
+    ).toEqual([[1, "H1016", expect.stringContaining("not valid UTF-8 text")]]);
+  } finally {
+    rmSync(file(bad));
+  }
+});

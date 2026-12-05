@@ -9,10 +9,6 @@
 // hzstd_fs_exists_result_t, hzstd_file_stat_t, hzstd_open_dir_result_t,
 // hzstd_dir_entry_t are defined in hzstd_types.h.
 
-hzstd_read_file_text_result_t hzstd_read_file_text(hzstd_allocator_t allocator, hzstd_str_t path);
-hzstd_fs_error_t
-hzstd_read_file_binary(hzstd_allocator_t allocator, hzstd_str_t path, void* buffer, hzstd_int_t length);
-
 hzstd_fs_error_t hzstd_write_file_text(hzstd_allocator_t allocator, hzstd_str_t path, hzstd_str_t input);
 // hzstd_write_file_text for a file that must not exist yet: already_exists when
 // anything is at `path`, which is never replaced.
@@ -110,6 +106,7 @@ hzstd_open_dir_result_t hzstd_open_dir(hzstd_str_t path);
 // Up to `count` bytes of stdin into dest, raw on every system; fewer only at
 // the end of the input. Returns how many.
 hzstd_int_t hzstd_stdin_read(void* dest, hzstd_int_t count);
+hzstd_int_t hzstd_stdin_position(void);
 // Up to `room` bytes of the current stdin line into dest, the '\n' included
 // when it comes (see hzstd_stdin_line_part_t).
 hzstd_stdin_line_part_t hzstd_stdin_read_line_part(void* dest, hzstd_int_t room);

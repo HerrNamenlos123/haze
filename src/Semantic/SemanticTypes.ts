@@ -439,6 +439,10 @@ export namespace Semantic {
     variant: ENode.FixedArrayDatatype;
     datatype: TypeUseId;
     length: bigint;
+    // `[N]T` in a signature not yet instantiated: N's GenericParameterDatatype,
+    // which deduction binds to an argument's length (`length` is then a
+    // placeholder 0). null once the length is a number.
+    lengthParameter: TypeDefId | null;
     concrete: boolean;
     syntheticFields: SymbolId[]; // This is for synthetic fields to have symbol ids, such as ".length", for narrowing.
   };
@@ -2716,8 +2720,13 @@ export namespace Semantic {
           .map((n) => n.pretty)
           .join(".");
 
-      case Semantic.ENode.FixedArrayDatatype:
-        return `[${datatype.length}]${serializeTypeUse(sr, datatype.datatype)}`;
+      case Semantic.ENode.FixedArrayDatatype: {
+        const length =
+          datatype.lengthParameter === null
+            ? `${datatype.length}`
+            : serializeTypeDef(sr, datatype.lengthParameter);
+        return `[${length}]${serializeTypeUse(sr, datatype.datatype)}`;
+      }
 
       // As written, and re-parsable by a consumer of an exported signature.
       case Semantic.ENode.TupleDatatype: {

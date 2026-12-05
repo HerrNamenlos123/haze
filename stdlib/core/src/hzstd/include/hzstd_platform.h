@@ -54,9 +54,11 @@ bool hzstd_run_on_worker_thread(void (*fn)(void *arg), void *arg);
 //
 // What the process was started with, program name first -- read from the OS
 // rather than threaded through main, so a Haze main never takes parameters.
-// Always valid UTF-8: Windows reads the wide command line and converts it,
-// Linux replaces any byte sequence that is not UTF-8 with U+FFFD.
+// Windows reads the wide command line and converts it. hzstd_args_are_text
+// is false when an argument is not text (bytes that are not UTF-8, or on
+// Windows an unpaired surrogate); hzstd_arg_at panics on such an argument.
 hzstd_int_t hzstd_arg_count(void);
+hzstd_bool_t hzstd_args_are_text(void);
 hzstd_str_t hzstd_arg_at(hzstd_int_t index);
 
 // The operating system's id of this process (getpid / GetCurrentProcessId).
@@ -93,12 +95,13 @@ hzstd_process_spawn(hzstd_str_t exe,
                     hzstd_dynamic_array_t *envp, /* hzstd_str_t elements, empty → inherit */
                     hzstd_str_t cwd); /* empty → use current working directory */
 
-/* Returns whatever output is currently buffered; "" if none is available yet. */
-hzstd_str_t hzstd_process_read_stdout(void *proc);
-hzstd_str_t hzstd_process_read_stderr(void *proc);
+/* Whatever output is buffered now, as bytes (none when nothing is there yet),
+   and whether the stream has ended. */
+hzstd_process_output_t hzstd_process_read_stdout(void *proc);
+hzstd_process_output_t hzstd_process_read_stderr(void *proc);
 
-/* Writes to the child's stdin; returns false if the pipe is closed or the write failed. */
-bool hzstd_process_write_stdin(void *proc, hzstd_str_t data);
+/* Writes the bytes to the child's stdin; returns false if the pipe is closed or the write failed. */
+bool hzstd_process_write_stdin(void *proc, const void *data, hzstd_int_t length);
 void hzstd_process_close_stdin(void *proc);
 
 /* Non-blocking: reaps the child if it has already exited. */

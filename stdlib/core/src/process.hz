@@ -3,9 +3,20 @@ namespace process {
 
   extern C noemit ref struct hzstd_process_result_t {
     exit_code: i32 = -1;
-    stdout_data: cstr = "";
-    stderr_data: cstr = "";
+    stdout_data: cptr = none;
+    stdout_length: int = 0;
+    stderr_data: cptr = none;
+    stderr_length: int = 0;
   };
+
+  // `length` bytes at `data` (C memory the GC keeps alive) as Bytes.
+  fn bytesAt(data: cptr, length: int): Bytes {
+    let result = Bytes();
+    if length > 0 {
+      __c__("result.basePtr = data; result.offset = 0; result.length = length;");
+    }
+    return result;
+  }
 
   extern C noemit fn hzstd_spawn_process(exe: str,
                         argv: []str,
@@ -45,18 +56,35 @@ namespace process {
     return Result<none, int>.Ok(none);
   }
 
+  // What runCaptured gives: the exit code and both streams, as bytes or as
+  // text. The text forms decode with Bytes.decodeText() (CRLF and a lone CR
+  // become LF, the BOM is dropped); output that is not UTF-8 is
+  // TextError.InvalidUtf8 there, and the binary forms hand it out as it is.
   export ref struct RunCapturedResult {
     exitCode: int;
-    stdoutResult: str;
-    stderrResult: str;
+    _stdout: Bytes;
+    _stderr: Bytes;
+
+    fn stdoutText(options: TextOptions = {}): Result<str, TextError> {
+      return this._stdout.decodeText(options);
+    }
+
+    fn stdoutBinary(): Bytes {
+      return this._stdout;
+    }
+
+    fn stderrText(options: TextOptions = {}): Result<str, TextError> {
+      return this._stderr.decodeText(options);
+    }
+
+    fn stderrBinary(): Bytes {
+      return this._stderr;
+    }
   }
 
   // Like run(), but always pipes stdio and returns the captured stdout/stderr
-  // instead of discarding them, regardless of exit code. Since the child is
-  // waited on before its pipes are drained, this is only safe for children
-  // whose combined stdout+stderr stays well under the OS pipe buffer size
-  // (a few tens of KB) before they exit; a child producing more output than
-  // that before exiting can deadlock.
+  // instead of discarding them, regardless of exit code. Both streams are
+  // read while the child runs, until both end.
   export fn runCaptured(exe: str, args: []str, options: Options = {}): RunCapturedResult {
     let cwd = "";
     let userCwd = options.cwd;
@@ -70,8 +98,8 @@ namespace process {
 
     return RunCapturedResult {
       exitCode: out.exit_code,
-      stdoutResult: ffi.hzstd_str_from_cstr_ref(out.stdout_data),
-      stderrResult: ffi.hzstd_str_from_cstr_ref(out.stderr_data),
+      _stdout: bytesAt(out.stdout_data, out.stdout_length),
+      _stderr: bytesAt(out.stderr_data, out.stderr_length),
     };
   }
 
@@ -88,9 +116,15 @@ namespace process {
                         envp: []str, // empty → inherit
                         cwd: str): hzstd_process_spawn_result_t :: final; // empty → use current working directory
 
-  extern C noemit fn hzstd_process_read_stdout(handle: cptr): str :: final;
-  extern C noemit fn hzstd_process_read_stderr(handle: cptr): str :: final;
-  extern C noemit fn hzstd_process_write_stdin(handle: cptr, data: str): bool :: final;
+  extern C noemit struct hzstd_process_output_t {
+    data: cptr;
+    length: int;
+    ended: bool;
+  };
+
+  extern C noemit fn hzstd_process_read_stdout(handle: cptr): hzstd_process_output_t :: final;
+  extern C noemit fn hzstd_process_read_stderr(handle: cptr): hzstd_process_output_t :: final;
+  extern C noemit fn hzstd_process_write_stdin(handle: cptr, data: cptr, length: int): bool :: final;
   extern C noemit fn hzstd_process_close_stdin(handle: cptr) :: final;
   extern C noemit fn hzstd_process_is_alive(handle: cptr): bool :: final;
   extern C noemit fn hzstd_process_kill(handle: cptr) :: final;
@@ -100,10 +134,19 @@ namespace process {
   export ref struct SpawnOptions {
     env: []str = [];
     cwd: str | none = none;
+    // How readStdoutText() and readStderrText() decode the child's output.
+    text: TextOptions = {};
   }
 
   // A process spawned in the background via process.spawn. stdin/stdout/stderr
   // are always piped, so the process can be interacted with while it runs.
+  //
+  // Each output stream is read either as text or as bytes, by name, call by
+  // call. A text read hands out whole characters only (TextStream): one cut
+  // between two reads, or one the next bytes could still continue, waits
+  // for them, or for the end of the stream. A binary read hands out what
+  // waits first, then everything that came. What goes to stdin is never
+  // converted.
   export ref struct Process {
     handle: cptr;
     // Set once join() has released the underlying OS handle. Every other
@@ -111,6 +154,10 @@ namespace process {
     // use-after-free at the C level (observed as heap corruption / "corrupted
     // double-linked list" crashes), so we panic with a clear message instead.
     released: bool = false;
+    _stdout: TextStream;
+    _stderr: TextStream;
+    _stdoutEnded: bool = false;
+    _stderrEnded: bool = false;
 
     // Non-blocking. Reaps the child if it has already exited.
     fn isAlive(): bool {
@@ -118,22 +165,78 @@ namespace process {
       return hzstd_process_is_alive(this.handle);
     }
 
-    // Non-blocking. Returns whatever output is currently buffered, or "" if none.
-    fn readStdout(): str {
+    // Non-blocking: the stdout text that came and is complete, "" if none
+    // (see above). InvalidUtf8 when the child wrote bytes that are not
+    // UTF-8; they stay for readStdoutBinary().
+    fn readStdoutText(): Result<str, TextError> {
       assert(!this.released, "process.Process used after join() released it");
-      return hzstd_process_read_stdout(this.handle);
+      let output = hzstd_process_read_stdout(this.handle);
+      if output.ended {
+        this._stdoutEnded = true;
+      }
+      return this._stdout.decode(bytesAt(output.data, output.length), this._stdoutEnded);
     }
 
-    // Non-blocking. Returns whatever output is currently buffered, or "" if none.
-    fn readStderr(): str {
+    // Non-blocking: the stdout bytes that came (after any a text read left),
+    // empty if none.
+    fn readStdoutBinary(): Bytes {
       assert(!this.released, "process.Process used after join() released it");
-      return hzstd_process_read_stderr(this.handle);
+      let output = hzstd_process_read_stdout(this.handle);
+      if output.ended {
+        this._stdoutEnded = true;
+      }
+      return this._stdout.takePending().concat(bytesAt(output.data, output.length));
     }
 
-    // Writes to the child's stdin. Returns false if the pipe is closed or the write failed.
-    fn writeStdin(data: str): bool {
+    // readStdoutText() for stderr.
+    fn readStderrText(): Result<str, TextError> {
       assert(!this.released, "process.Process used after join() released it");
-      return hzstd_process_write_stdin(this.handle, data);
+      let output = hzstd_process_read_stderr(this.handle);
+      if output.ended {
+        this._stderrEnded = true;
+      }
+      return this._stderr.decode(bytesAt(output.data, output.length), this._stderrEnded);
+    }
+
+    // readStdoutBinary() for stderr.
+    fn readStderrBinary(): Bytes {
+      assert(!this.released, "process.Process used after join() released it");
+      let output = hzstd_process_read_stderr(this.handle);
+      if output.ended {
+        this._stderrEnded = true;
+      }
+      return this._stderr.takePending().concat(bytesAt(output.data, output.length));
+    }
+
+    // Whether the child closed its stdout and every byte of it was read.
+    fn stdoutEnded(): bool {
+      return this._stdoutEnded && this._stdout.pendingLength() == 0;
+    }
+
+    // Whether the child closed its stderr and every byte of it was read.
+    fn stderrEnded(): bool {
+      return this._stderrEnded && this._stderr.pendingLength() == 0;
+    }
+
+    // Writes the text's bytes to the child's stdin, unconverted. Returns
+    // false if the pipe is closed or the write failed.
+    fn writeStdinText(text: str): bool {
+      return this.writeStdinBinary(Bytes(text));
+    }
+
+    // Writes the bytes to the child's stdin. Returns false if the pipe is
+    // closed or the write failed.
+    fn writeStdinBinary(data: Bytes): bool {
+      assert(!this.released, "process.Process used after join() released it");
+      let pointer = none as cptr;
+      let single: u8 = 0;
+      if let byte = data.singleByte {
+        single = byte;
+        __c__("pointer = &single;");
+      } else {
+        __c__("pointer = (hzstd_u8_t*)data.basePtr + data.offset;");
+      }
+      return hzstd_process_write_stdin(this.handle, pointer, data.length);
     }
 
     fn closeStdin() {
@@ -187,7 +290,11 @@ namespace process {
       return Result<Process, int>.Err(result.error_code);
     }
 
-    return Result<Process, int>.Ok(Process { handle: result.handle });
+    return Result<Process, int>.Ok(Process {
+      handle: result.handle,
+      _stdout: TextStream { options: options.text },
+      _stderr: TextStream { options: options.text },
+    });
   }
 
   extern C noemit ref struct hzstd_process_memory_info_t {

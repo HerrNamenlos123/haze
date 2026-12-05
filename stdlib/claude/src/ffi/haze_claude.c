@@ -1,6 +1,8 @@
 
 #include "hzstd/include/hzstd_memory.h"
 #include "hzstd/include/hzstd_string.h"
+#include "hzstd/include/hzstd_runtime.h"
+#include "hzstd/include/hzstd_text.h"
 
 #include "public/haze_claude.h"
 
@@ -371,8 +373,12 @@ haze_claude_str_result_t haze_claude_realpath(hzstd_allocator_t allocator, hzstd
   DWORD length = full ? GetFullPathNameW(wide, size, full, NULL) : 0;
   free(wide);
   size_t utf8Length = 0;
-  char *utf8 = length > 0 && length < size ? hzstd_win_utf8(full, &utf8Length) : NULL;
+  bool notText = false;
+  char *utf8 = length > 0 && length < size ? hzstd_win_utf8_text(full, &utf8Length, &notText) : NULL;
   free(full);
+  if (notText) {
+    hzstd_panic_fmt("claude.realpath: the real path is not UTF-8 text");
+  }
   if (utf8 == NULL) {
     return result;
   }
@@ -384,6 +390,7 @@ haze_claude_str_result_t haze_claude_realpath(hzstd_allocator_t allocator, hzstd
   if (realpath(haze_claude_cpath(path), buffer) == NULL) {
     return result;
   }
+  hzstd_text_require_valid_utf8(buffer, (hzstd_int_t)strlen(buffer), "claude.realpath (the real path)");
   result.ok = true;
   result.value = haze_claude_make_str(allocator, buffer, strlen(buffer));
 #endif
@@ -517,7 +524,12 @@ hzstd_str_t haze_claude_environ_at(hzstd_allocator_t allocator, hzstd_int_t inde
     }
     if (seen == index) {
       size_t length = 0;
-      char *utf8 = hzstd_win_utf8(entry, &length);
+      bool notText = false;
+      char *utf8 = hzstd_win_utf8_text(entry, &length, &notText);
+      if (notText) {
+        FreeEnvironmentStringsW(block);
+        hzstd_panic_fmt("claude.currentEnvironment: an environment variable is not UTF-8 text");
+      }
       if (utf8 != NULL) {
         result = haze_claude_make_str(allocator, utf8, length);
         free(utf8);
@@ -532,7 +544,9 @@ hzstd_str_t haze_claude_environ_at(hzstd_allocator_t allocator, hzstd_int_t inde
   hzstd_int_t seen = 0;
   for (char **entry = environ; *entry != NULL; entry++) {
     if (seen == index) {
-      return haze_claude_make_str(allocator, *entry, strlen(*entry));
+      hzstd_int_t length = (hzstd_int_t)strlen(*entry);
+      hzstd_text_require_valid_utf8(*entry, length, "claude.currentEnvironment (an environment variable)");
+      return haze_claude_make_str(allocator, *entry, (size_t)length);
     }
     seen++;
   }
@@ -549,8 +563,14 @@ hzstd_str_t haze_claude_environ_at(hzstd_allocator_t allocator, hzstd_int_t inde
 // latest title and branch at the tail) are always at one end or the other.
 // Core's `fs` has no partial read -- `fs.open` is a stub -- so this is it.
 //
-// When the file is smaller than 2*limit, `head` holds all of it and `tail` is
-// empty, so a caller can scan both without seeing any byte twice.
+// When the file is at most `limit` bytes, `head` holds all of it and `tail` is
+// empty; the two windows never overlap, so a caller can scan both without
+// seeing any byte twice.
+//
+// Neither window splits a character: the head ends after its last whole
+// character and the tail starts at a code point, so a few bytes at the cuts
+// are in neither (a record cut there is incomplete in both anyway). Not ok
+// when the windows are not UTF-8 text.
 haze_claude_head_tail_t haze_claude_read_head_tail(hzstd_allocator_t allocator, hzstd_str_t path,
                                                    hzstd_int_t limit)
 {
@@ -588,20 +608,34 @@ haze_claude_head_tail_t haze_claude_read_head_tail(hzstd_allocator_t allocator, 
     fclose(file);
     return result;
   }
-  result.head = (hzstd_str_t){ .data = headBuffer, .length = (hzstd_int_t)headLength };
+  hzstd_int_t headText =
+      hzstd_text_stream_release_length(headBuffer, (hzstd_int_t)headLength, headLength == (size_t)size);
+  if (headText < 0) {
+    fclose(file);
+    return result;
+  }
+  result.head = (hzstd_str_t){ .data = headBuffer, .length = headText };
 
-  if ((size_t)size > headLength) {
-    size_t tailLength = (size_t)size - headLength;
-    if (tailLength > (size_t)limit) {
-      tailLength = (size_t)limit;
-    }
+  size_t tailStart = headLength;
+  if ((size_t)size - headLength > (size_t)limit) {
+    tailStart = (size_t)size - (size_t)limit;
+  }
+  if ((size_t)size > tailStart) {
+    size_t tailLength = (size_t)size - tailStart;
     char *tailBuffer = (char *)hzstd_allocate_unscanned(allocator, tailLength, "str");
-    if (fseek(file, (long)((size_t)size - tailLength), SEEK_SET) != 0
-        || fread(tailBuffer, 1, tailLength, file) != tailLength) {
+    if (fseek(file, (long)tailStart, SEEK_SET) != 0 || fread(tailBuffer, 1, tailLength, file) != tailLength) {
       fclose(file);
       return result;
     }
-    result.tail = (hzstd_str_t){ .data = tailBuffer, .length = (hzstd_int_t)tailLength };
+    size_t skip = 0;
+    while (skip < tailLength && skip < 3 && ((unsigned char)tailBuffer[skip] & 0xC0) == 0x80) {
+      skip++;
+    }
+    if (!hzstd_text_is_valid_utf8(tailBuffer + skip, (hzstd_int_t)(tailLength - skip))) {
+      fclose(file);
+      return result;
+    }
+    result.tail = (hzstd_str_t){ .data = tailBuffer + skip, .length = (hzstd_int_t)(tailLength - skip) };
   }
 
   fclose(file);

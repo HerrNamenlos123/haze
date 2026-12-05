@@ -16,7 +16,15 @@ fn treeNameBefore(a: str, b: str): bool {
     return a.length < b.length;
 }
 
-fn treeBefore(a: fs.DirEntry, b: fs.DirEntry): bool {
+// A listed entry whose name is text: only such an entry can be shown and
+// opened (fs.DirEntry.name).
+struct TreeEntry {
+    name: str;
+    path: str;
+    isDirectory: bool;
+}
+
+fn treeBefore(a: TreeEntry, b: TreeEntry): bool {
     if a.isDirectory != b.isDirectory {
         return a.isDirectory;
     }
@@ -37,32 +45,34 @@ fn treeRows(dir: str, depth: int, expanded: []str, out: mut []TreeRow): void :: 
     if !listed {
         return;
     }
-    let sorted: []fs.DirEntry = [];
+    let sorted: []TreeEntry = [];
     for entry in listed {
-        if quickOpenSkips(entry.name) || sorted.length >= 2000 {
+        let name = entry.name;
+        let path = entry.path();
+        if !name || !path || quickOpenSkips(name) || sorted.length >= 2000 {
             continue;
         }
+        let item = TreeEntry { name: name, path: path, isDirectory: entry.isDirectory };
         let at = sorted.length;
         while at > 0 {
             // Bound to a local: passing an indexed element of a value-struct
             // array straight into a call generates C that will not compile.
             let previous = sorted[at - 1];
-            if !treeBefore(entry, previous) {
+            if !treeBefore(item, previous) {
                 break;
             }
             at = at - 1;
         }
-        sorted.insert(at, entry);
+        sorted.insert(at, item);
     }
     for entry in sorted {
-        let entryPath = entry.path();
-        let open = entry.isDirectory && treeExpanded(expanded, entryPath);
+        let open = entry.isDirectory && treeExpanded(expanded, entry.path);
         out.push(TreeRow {
-            path: entryPath, name: entry.name, depth: depth,
+            path: entry.path, name: entry.name, depth: depth,
             isDir: entry.isDirectory, open: open,
         });
         if open {
-            treeRows(entryPath, depth + 1, expanded, out);
+            treeRows(entry.path, depth + 1, expanded, out);
         }
     }
 }

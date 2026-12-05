@@ -284,7 +284,7 @@ let rowEnd = (lineIndex: int, start: int, width: real): int => {
     let lastFit = -1;
     let column = start;
     while column < text.length {
-        let next = unicode.nextClusterOffset(text, column);
+        let next = text.nextCharacterOffset(column);
         if next <= column { break; }
         if next == column + 1 && bytes.getAt(column) == b" " {
             if spanWidth(lineIndex, start, column) > width { break; }
@@ -293,9 +293,10 @@ let rowEnd = (lineIndex: int, start: int, width: real): int => {
         column = next;
     }
     if lastFit > start { return lastFit; }
-    let end = unicode.nextClusterOffset(text, start);
+    // A row start at the end of the text (an empty line) has no next character.
+    let end = start >= text.length ? text.length : text.nextCharacterOffset(start);
     while end < text.length {
-        let next = unicode.nextClusterOffset(text, end);
+        let next = text.nextCharacterOffset(end);
         if next <= end || spanWidth(lineIndex, start, next) > width { break; }
         end = next;
     }
@@ -461,7 +462,7 @@ let columnAtX = (rowIndex: int, localX: real): int => {
     let bestDistance = distance(0.0, localX);
     let column = row.start;
     while column < limit {
-        let next = unicode.nextClusterOffset(value, column);
+        let next = value.nextCharacterOffset(column);
         if next <= column || next > limit {
             break;
         }

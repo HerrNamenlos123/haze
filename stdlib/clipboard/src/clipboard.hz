@@ -32,7 +32,8 @@ import image
 //
 // === Types ================================================================
 //
-//   text/plain      readText / writeText. Always UTF-8 with "\n" line ends,
+//   text/plain      readText / writeText. Decoded like a text file: UTF-8
+//                   (anything else is InvalidData) with "\n" line ends,
 //                   whatever the platform stores.
 //   text/html       readHtml / write({ html }). On Windows the CF_HTML
 //                   envelope is added and removed for you.
@@ -182,8 +183,9 @@ export enum ErrorKind {
     Busy,
     // The program that owns the clipboard did not answer in time (X11).
     Timeout,
-    // The data is not what its type says -- a PNG that is not a PNG, an
-    // invalid MIME type, a relative path in a file list.
+    // The data is not what its type says -- a PNG that is not a PNG, text
+    // that is not UTF-8, an invalid MIME type, a relative path in a file
+    // list.
     InvalidData,
     // The platform has no such thing, like the primary selection on Windows.
     Unsupported,
@@ -436,12 +438,19 @@ fn readFrom(selection: i32, mimeType: str): Result<Bytes, Error> {
     return bytesOf(result.data, result.length);
 }
 
-fn readStringFrom(selection: i32, mimeType: str): Result<str, Error> {
+// The text of one type, decoded like a text file (Bytes.decodeText() with
+// `options`). InvalidData when it is not UTF-8.
+fn readStringFrom(selection: i32, mimeType: str, options: TextOptions): Result<str, Error> {
     let result = clipboard_ffi.haze_clipboard_read(selection, mimeType);
     if result.status != 0 {
         return errorOf(result.status, result.message);
     }
-    return bytesOf(result.data, result.length).string();
+    let decoded = bytesOf(result.data, result.length).decodeText(options);
+    if !decoded {
+        return Error { kind: ErrorKind.InvalidData, message: "the text is not UTF-8" };
+    }
+    let text: str = decoded;
+    return text;
 }
 
 fn typesOf(selection: i32): []str {
@@ -483,9 +492,11 @@ export fn clear(): Result<none, Error> {
 
 // ── Reading ──────────────────────────────────────────────────────────────────
 
-// The clipboard's text. NotFound when it holds none.
-export fn readText(): Result<str, Error> {
-    return readStringFrom(CLIPBOARD, mime.Text);
+// The clipboard's text, decoded like a text file with `options` (CRLF and a
+// lone CR become LF, a byte order mark is dropped). NotFound when it holds
+// none; InvalidData when it is not UTF-8, unless `options.replaceInvalid`.
+export fn readText(options: TextOptions = {}): Result<str, Error> {
+    return readStringFrom(CLIPBOARD, mime.Text, options);
 }
 
 export fn readHtml(): Result<Html, Error> {
@@ -493,20 +504,27 @@ export fn readHtml(): Result<Html, Error> {
     if result.status != 0 {
         return errorOf(result.status, result.message);
     }
+    // The fragment's offsets come from the source program: a pair that does
+    // not cut the markup at character boundaries is not what CF_HTML says.
+    let markup = result.markup;
+    if result.fragmentStart > result.fragmentEnd
+        || !markup.isCharacterBoundary(result.fragmentStart) || !markup.isCharacterBoundary(result.fragmentEnd) {
+        return Error { kind: ErrorKind.InvalidData, message: "the HTML fragment does not start and end between characters" };
+    }
     let html = Html {
-        markup: result.markup,
-        fragment: result.markup.slice(result.fragmentStart, result.fragmentEnd),
+        markup: markup,
+        fragment: markup.slice(result.fragmentStart, result.fragmentEnd),
         sourceUrl: result.sourceUrl,
     };
     return html;
 }
 
-export fn readRtf(): Result<str, Error> {
-    return readStringFrom(CLIPBOARD, mime.Rtf);
+export fn readRtf(options: TextOptions = {}): Result<str, Error> {
+    return readStringFrom(CLIPBOARD, mime.Rtf, options);
 }
 
-export fn readSvg(): Result<str, Error> {
-    return readStringFrom(CLIPBOARD, mime.Svg);
+export fn readSvg(options: TextOptions = {}): Result<str, Error> {
+    return readStringFrom(CLIPBOARD, mime.Svg, options);
 }
 
 // The clipboard's image as a PNG file, whatever form the source put it in.
@@ -721,8 +739,8 @@ export namespace primary {
         return writeTo(PRIMARY, Content { text: text });
     }
 
-    export fn readText(): Result<str, Error> {
-        return readStringFrom(PRIMARY, mime.Text);
+    export fn readText(options: TextOptions = {}): Result<str, Error> {
+        return readStringFrom(PRIMARY, mime.Text, options);
     }
 
     export fn readData(mimeType: str): Result<Bytes, Error> {

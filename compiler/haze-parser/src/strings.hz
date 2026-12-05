@@ -68,6 +68,15 @@ fn appendCodepoint(out: mut stackref ByteBuffer, cp: int) {
     appendByte(out, 0x80 + cp % 64);
 }
 
+// `s` from byte `start` to byte `end`. A str slice panics inside a
+// character, and source text puts syntax right next to one: a quote or a
+// space followed by a combining mark is one character (`"́"`), yet the
+// parser must cut between them. So the parser cuts through Bytes, at its
+// own byte positions; inside a code point this still panics.
+export fn cut(s: str, start: int, end: int): str {
+    return Bytes(s).slice(start, end).string();
+}
+
 // Strip leading/trailing newline + indentation, per the reference.
 export fn trimStringBody(raw: str): str {
     let s = raw;
@@ -75,21 +84,22 @@ export fn trimStringBody(raw: str): str {
     if s.length > 0 && s[0] == b"\n" {
         let i = 1;
         while i < s.length && (s[i] == b" " || s[i] == b"\t") { i++; }
-        s = s.slice(i);
+        s = cut(s, i, s.length);
     }
 
     if s.length > 0 && s[s.length - 1] == b"\n" {
         let i = s.length - 2;
         while i >= 0 && (s[i] == b" " || s[i] == b"\t") { i--; }
-        s = s.slice(0, i + 1);
+        s = cut(s, 0, i + 1);
     }
 
     return s;
 }
 
-// Unescape a string body (delimiters already removed). Allocates only when
-// there is an escape to decode.
-export fn unescapeString(raw: str): str {
+// Unescape a string body (delimiters already removed); none when the value
+// is not UTF-8 (escaped bytes that make no whole character, a surrogate).
+// Allocates only when there is an escape to decode.
+export fn unescapeString(raw: str): str | none {
     let s = trimStringBody(raw);
 
     // Fast path: no backslash means no work at all.
@@ -106,7 +116,7 @@ export fn unescapeString(raw: str): str {
     while i < s.length {
         if s[i] != b"\\" { i++; continue; }
 
-        if i > chunkStart { out.push(s.slice(chunkStart, i)); }
+        if i > chunkStart { out.push(Bytes(s).slice(chunkStart, i)); }
         i++;
         if i >= s.length { break; }
 
@@ -156,13 +166,18 @@ export fn unescapeString(raw: str): str {
         chunkStart = i;
     }
 
-    if s.length > chunkStart { out.push(s.slice(chunkStart, s.length)); }
+    if s.length > chunkStart { out.push(Bytes(s).slice(chunkStart, s.length)); }
     out.commit();
-    return out.string();
+    let value = out.bytes().decodeText({ normalize: false });
+    if !value {
+        return none;
+    }
+    let text: str = value;
+    return text;
 }
 
 // Strip `count` delimiter characters from both ends, then unescape.
-export fn stringLiteralValue(raw: str, count: int): str {
+export fn stringLiteralValue(raw: str, count: int): str | none {
     if raw.length < count * 2 { return ""; }
-    return unescapeString(raw.slice(count, raw.length - count));
+    return unescapeString(cut(raw, count, raw.length - count));
 }

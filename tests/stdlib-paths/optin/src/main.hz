@@ -16,7 +16,7 @@ fn usage(): int {
 }
 
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length < 2 {
         return usage();
     }

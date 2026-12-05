@@ -43,7 +43,7 @@ struct Cache {
 }
 
 fn cachePath(name: str): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if dir is str {
         return f"{dir}/{name}";
     }

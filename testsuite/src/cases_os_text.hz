@@ -1,0 +1,136 @@
+// ============================================================================
+// REGRESSION TEST: names and values from the operating system that are not
+// UTF-8 text never become a str.
+//
+// On Linux an environment value, a command-line argument and a file name can
+// be any bytes. They came through as they were (env.get, fs.listDir names,
+// fs.realPath), so a str held bytes that are not UTF-8, or were silently
+// replaced (sys.args() turned them into U+FFFD). Now env.get and sys.args()
+// return TextError.InvalidUtf8, a listed entry whose name is not text has
+// neither a name nor a path, and realPath returns fs.Error.InvalidEncoding.
+// The bytes here are "caf" and the Latin-1 byte for e-acute (0xE9).
+// ============================================================================
+
+namespace cases_os_text {
+
+    export fn register(s: mut testsuite.Suite) {
+
+        s.run(
+            "OS text: a Latin-1 environment value, argument, file name and link target are errors, never a str",
+            """
+__c__("#include <fcntl.h>");
+__c__("#include <stdio.h>");
+__c__("#include <stdlib.h>");
+__c__("#include <sys/wait.h>");
+__c__("#include <unistd.h>");
+__c__("
+static const char hz_t_latin1[] = { 'c', 'a', 'f', (char)0xe9, 0 };
+
+// In `dir`: a file with the Latin-1 name and a link named link to it.
+hzstd_bool_t hz_t_make_names(hzstd_str_t dir) {
+    char path[4096];
+    snprintf(path, sizeof path, \\"%.*s/%s\\", (int)dir.length, dir.data, hz_t_latin1);
+    int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    if (fd < 0) return false;
+    close(fd);
+    snprintf(path, sizeof path, \\"%.*s/link\\", (int)dir.length, dir.data);
+    unlink(path);
+    return symlink(hz_t_latin1, path) == 0;
+}
+
+void hz_t_set_latin1_env(void) { setenv(\\"HZ_T_LATIN1\\", hz_t_latin1, 1); }
+
+// This program again, with the Latin-1 argument and HZ_T_CHILD set; its exit
+// code.
+hzstd_int_t hz_t_run_with_latin1_arg(void) {
+    char exe[4096];
+    ssize_t n = readlink(\\"/proc/self/exe\\", exe, sizeof exe - 1);
+    if (n < 0) return -1;
+    exe[n] = 0;
+    pid_t pid = fork();
+    if (pid == 0) {
+        char *argv[] = { exe, (char *)hz_t_latin1, NULL };
+        char *envp[] = { \\"HZ_T_CHILD=1\\", NULL };
+        execve(exe, argv, envp);
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) return -1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+");
+extern C fn hz_t_make_names(dir: str): bool :: final;
+extern C fn hz_t_set_latin1_env(): void :: final;
+extern C fn hz_t_run_with_latin1_arg(): int :: final;
+
+fn workPath(name: str): str {
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
+    if dir is str {
+        return f"{dir}/{name}";
+    }
+    return f"/tmp/{name}";
+}
+
+fn main(): int {
+    let child = attempt { env.get("HZ_T_CHILD")?! } else { sys.panic("HZ_T_CHILD is not UTF-8 text") };
+    if child is str {
+        let args = sys.args();
+        if args is TextError && args == TextError.InvalidUtf8 {
+            return 7;
+        }
+        return 3;
+    }
+
+    hz_t_set_latin1_env();
+    let latin1 = env.get("HZ_T_LATIN1");
+    fmt.println(f"env.get of a Latin-1 value: {latin1}");
+    let unset = env.get("HZ_T_NEVER_SET");
+    fmt.println(f"env.get of an unset variable: {unset}");
+
+    let code = hz_t_run_with_latin1_arg();
+    fmt.println(f"sys.args() with a Latin-1 argument: InvalidUtf8 {code == 7}");
+
+    let dir = workPath("os_text");
+    fs.createDirectory(dir);
+    if !hz_t_make_names(dir) {
+        fmt.println("setup failed");
+        return 1;
+    }
+    let listed = fs.listDir(dir);
+    if !listed {
+        fmt.println(f"listDir failed: {listed}");
+        return 1;
+    }
+    let entries: []fs.DirEntry = listed;
+    let unnamed = 0;
+    let unnamedWithoutPath = 0;
+    let named: []str = [];
+    for entry in entries {
+        let name = entry.name;
+        if let text = name {
+            named.push(text);
+        } else {
+            unnamed = unnamed + 1;
+            if !entry.path() && !entry.path(Alloc.heap()) {
+                unnamedWithoutPath = unnamedWithoutPath + 1;
+            }
+        }
+    }
+    fmt.println(f"listDir: {entries.length} entries, {unnamed} without a name, {unnamedWithoutPath} of them without a path, named {named}");
+
+    let resolved = fs.realPath(f"{dir}/link");
+    fmt.println(f"realPath of a link to the Latin-1 name: InvalidEncoding {resolved is fs.Error && resolved == fs.Error.InvalidEncoding}");
+    return 0;
+}
+""",
+            """
+env.get of a Latin-1 value: InvalidUtf8
+env.get of an unset variable: none
+sys.args() with a Latin-1 argument: InvalidUtf8 true
+listDir: 2 entries, 1 without a name, 1 of them without a path, named ["link"]
+realPath of a link to the Latin-1 name: InvalidEncoding true
+""");
+        s.onlyOn(sys.Platform.Linux, "names that are not UTF-8 are made with Linux calls; Windows names with unpaired surrogates are not tested");
+
+    }
+}

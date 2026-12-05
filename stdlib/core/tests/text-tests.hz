@@ -1,0 +1,329 @@
+// Tests for characters (grapheme clusters) in str and for alphabetical order
+// (stdlib/core/src/alphabet.hz).
+//
+// The cases below are chosen so that each one would fail under a *different*
+// wrong implementation:
+//
+//   - byte-indexed   : the flag/family/CJK cases fail
+//   - codepoint-only : the flag and family cases fail (GB12/GB13, GB11)
+//   - no CRLF rule   : the crlf case fails (GB3)
+//   - no state reset : the two-flags case fails (regional indicators pair up
+//                      in twos, so a stale state merges all four into one)
+
+
+// "🇦🇹" -- Austrian flag: 2 regional indicators, 8 bytes, 1 cluster.
+fn flagAT(): str { return "🇦🇹"; }
+// "🇦🇹🇩🇪" -- two flags: 4 regional indicators, must NOT merge into one.
+fn flagsATDE(): str { return "🇦🇹🇩🇪"; }
+// Woman+woman+girl+boy joined by ZWJ: 7 codepoints, 25 bytes, 1 cluster.
+fn family(): str { return "👩‍👩‍👧‍👦"; }
+// "e" followed by U+0301 COMBINING ACUTE ACCENT: 3 bytes, 2 codepoints, 1
+// cluster. This is the DECOMPOSED form and must be built explicitly -- typing
+// "é" in source normally yields precomposed U+00E9, which is 2 bytes and a
+// single codepoint and so would not exercise the combining-mark rule at all.
+fn eCombining(): str {
+    let buffer = ByteBuffer();
+    buffer.push("e");
+    buffer.push(Bytes(0xCC as u8));  // U+0301 first byte
+    buffer.push(Bytes(0x81 as u8));  // U+0301 second byte
+    buffer.commit();
+    return buffer.string();
+}
+
+// The precomposed form of the same character: 2 bytes, 1 codepoint.
+fn ePrecomposed(): str { return "é"; }
+
+// The start of the character containing `offset` (clamped into the text):
+// the round-down loop for offsets that may fall inside a character.
+fn characterStart(text: str, offset: int): int {
+    let at = offset < 0 ? 0 : (offset > text.length ? text.length : offset);
+    while !text.isCharacterBoundary(at) {
+        at = at - 1;
+    }
+    return at;
+}
+
+// Collation order without alphabet.compare's byte tie-break: compare the
+// sort keys.
+fn collate(a: str, b: str, options: alphabet.Options = {}): int {
+    return alphabet.compareSortKeys(alphabet.sortKey(a, options), alphabet.sortKey(b, options));
+}
+
+fn test_byte_length_is_still_bytes() {
+    // The module must not change what str.length means.
+    assert(flagAT().length == 8);
+    assert(family().length == 25);
+    assert(eCombining().length == 3);
+}
+
+fn test_character_count_differs_from_byte_count() {
+    assert(flagAT().countCharacters() == 1);
+    assert(family().countCharacters() == 1);
+    assert(eCombining().countCharacters() == 1);
+    assert(flagsATDE().countCharacters() == 2);
+    assert("hello".countCharacters() == 5);
+}
+
+fn test_precomposed_and_decomposed_both_count_as_one_character() {
+    // The same visible character reached two ways. Both are ONE cluster and
+    // one column wide, but they differ in bytes and codepoints -- which is
+    // exactly why the cursor must move by clusters and not by either of the
+    // other two units.
+    let decomposed = eCombining();
+    let precomposed = ePrecomposed();
+
+    assert(decomposed.length == 3);
+    assert(precomposed.length == 2);
+
+    assert(decomposed.countCharacters() == 1);
+    assert(precomposed.countCharacters() == 1);
+    assert(decomposed.countColumns() == 1);
+    assert(precomposed.countColumns() == 1);
+
+    // One keypress clears either form completely.
+    assert(decomposed.nextCharacterOffset(0) == 3);
+    assert(precomposed.nextCharacterOffset(0) == 2);
+    assert(decomposed.previousCharacterOffset(3) == 0);
+    assert(precomposed.previousCharacterOffset(2) == 0);
+}
+
+fn test_forward_movement_crosses_whole_clusters() {
+    let flag = flagAT();
+    // One step must clear all 8 bytes, not 1 and not 4.
+    assert(flag.nextCharacterOffset(0) == 8);
+
+    let fam = family();
+    assert(fam.nextCharacterOffset(0) == 25);
+
+    // Two flags are two separate stops -- the regional indicator rule pairs
+    // them up in twos rather than merging every RI in a run.
+    let both = flagsATDE();
+    assert(both.nextCharacterOffset(0) == 8);
+    assert(both.nextCharacterOffset(8) == 16);
+}
+
+fn test_backward_movement_crosses_whole_clusters() {
+    let flag = flagAT();
+    assert(flag.previousCharacterOffset(8) == 0);
+
+    let fam = family();
+    assert(fam.previousCharacterOffset(25) == 0);
+
+    let both = flagsATDE();
+    assert(both.previousCharacterOffset(16) == 8);
+    assert(both.previousCharacterOffset(8) == 0);
+}
+
+fn test_movement_is_symmetric() {
+    let text = "fn 👍() 日本 é end";
+    let forward = 0;
+    let steps = 0;
+    while forward < text.length {
+        let next = text.nextCharacterOffset(forward);
+        assert(next > forward, "forward movement must always progress");
+        forward = next;
+        steps++;
+    }
+    assert(forward == text.length, "forward walk must land exactly on the end");
+
+    let backward = text.length;
+    let backSteps = 0;
+    while backward > 0 {
+        let prev = text.previousCharacterOffset(backward);
+        assert(prev < backward, "backward movement must always progress");
+        backward = prev;
+        backSteps++;
+    }
+    assert(backward == 0, "backward walk must land exactly on zero");
+    assert(steps == backSteps, "both directions must find the same boundaries");
+}
+
+fn test_cluster_start_snaps_interior_offsets() {
+    let flag = flagAT();
+    // Every byte inside the flag belongs to the cluster starting at 0. This
+    // is the invariant that keeps an edit from splitting a codepoint.
+    for (let i = 0; i < 8; i++) {
+        assert(characterStart(flag, i) == 0);
+    }
+    assert(characterStart(flag, 8) == 8);
+
+    let fam = family();
+    for (let i = 0; i < 25; i++) {
+        assert(characterStart(fam, i) == 0);
+    }
+}
+
+fn test_cluster_start_is_idempotent() {
+    let text = "a👍b日é";
+    for (let i = 0; i <= text.length; i++) {
+        let start = characterStart(text, i);
+        assert(characterStart(text, start) == start);
+        assert(text.isCharacterBoundary(start));
+        assert(start <= i, "snapping must never move an offset forward");
+    }
+}
+
+fn test_out_of_range_offsets_are_clamped() {
+    let text = "abc";
+    assert(characterStart(text, -5) == 0);
+    assert(characterStart(text, 99) == 3);
+    // The character methods refuse an offset outside the text instead of
+    // clamping it.
+    assert((attempt { text.nextCharacterOffset(99); "no panic" } recover e { "panic" }) == "panic");
+    assert((attempt { text.previousCharacterOffset(-5); "no panic" } recover e { "panic" }) == "panic");
+}
+
+fn test_crlf_is_one_cluster() {
+    // UAX #29 GB3: CR LF must never be split by cursor movement.
+    let text = "a\r\nb";
+    assert(text.nextCharacterOffset(1) == 3);
+    assert(text.previousCharacterOffset(3) == 1);
+    assert(text.countCharacters() == 3);
+}
+
+fn test_display_width_counts_columns_not_characters() {
+    // CJK and emoji are double-width; this is what a monospace grid needs and
+    // it is deliberately different from the character count.
+    assert("日本".countColumns() == 4);
+    assert("日本".countCharacters() == 2);
+    assert(flagAT().countColumns() == 2);
+    assert("abc".countColumns() == 3);
+    // A combining mark adds no width of its own.
+    assert(eCombining().countColumns() == 1);
+}
+
+fn test_character_index_round_trip() {
+    let text = "a👍b日é";
+    let count = text.countCharacters();
+    for (let i = 0; i < count; i++) {
+        let offset = text.countCharacterOffset(i);
+        assert(text.slice(0, offset).countCharacters() == i);
+        assert(text.isCharacterBoundary(offset));
+    }
+}
+
+fn test_collation_ignores_case_and_accents_until_a_tie() {
+    // Primary level first: the base letters decide, wherever case or
+    // accents differ -- a byte compare would put every capital first.
+    assert(collate("apple", "Banana") < 0);
+    assert(collate("Äpfel", "banana") < 0);
+    assert(collate("Zebra", "apple") > 0);
+    // Only a tie on the letters falls through to accents, then to case.
+    assert(collate("a", "ä") < 0);
+    assert(collate("ä", "ae") < 0);
+    assert(collate("a", "A") < 0);
+    assert(collate("ss", "ß") < 0);
+    assert(collate("ß", "st") < 0);
+    // Canonically equivalent spellings are equal: precomposed and combining.
+    assert(collate(eCombining(), ePrecomposed()) == 0);
+}
+
+fn test_collation_orders_character_groups() {
+    // whitespace < punctuation < symbols < digits < letters
+    assert(collate("a b", "a_b") < 0);
+    assert(collate("a_b", "a-b") < 0);
+    assert(collate("a-b", "a€b") < 0);
+    assert(collate("a€b", "a1b") < 0);
+    assert(collate("a1b", "aab") < 0);
+}
+
+fn test_collation_numeric_compares_digit_runs_by_value() {
+    assert(collate("file 2", "file 10") > 0);
+    assert(collate("file 2", "file 10", { numeric: true }) < 0);
+    assert(collate("a01", "a1", { numeric: true }) == 0);
+    assert(collate("0", "000", { numeric: true }) == 0);
+    assert(collate("x9", "x10", { numeric: true }) < 0);
+    // Digit-like non-digits keep their ordinary weights, after every number.
+    assert(collate("x²", "x10", { numeric: true }) > 0);
+}
+
+// The base letters decide first; the umlaut only breaks a tie. ICU's root
+// order agrees (Intl.Collator("de"): Äpfel, apple, banana).
+// alphabet.compare is the sort-key order plus a byte tie-break: wherever the
+// keys differ, both agree.
+fn test_compare_agrees_with_sort_keys() {
+    let words: []str = ["b", "A", "a", "ä", "Ä", "ae", "a1", "a10", "a2", "", " ", "_", "日本"];
+    for x in words {
+        for y in words {
+            for (let mode = 0; mode < 2; mode++) {
+                let options = alphabet.Options { numeric: mode == 1 };
+                let viaKeys = collate(x, y, options);
+                if viaKeys != 0 {
+                    assert(alphabet.compare(x, y, options) == viaKeys);
+                }
+            }
+        }
+    }
+}
+
+// Texts past 128 code points, where sort-key building outgrows its stack
+// buffers: a long equal prefix puts the difference after that point.
+fn test_compare_long_texts() {
+    let base = "";
+    for (let i = 0; i < 300; i++) {
+        base = f"{base}abä";
+    }
+    // The base letters decide: a < b, and a capital A still beats b.
+    assert(alphabet.compare(f"{base}a", f"{base}b") < 0);
+    assert(alphabet.compare(f"{base}A", f"{base}b") < 0);
+    assert(alphabet.compare(f"{base}b", f"{base}a") > 0);
+    // Only the case differs: lower case first.
+    assert(alphabet.compare(f"{base}a", f"{base}A") < 0);
+    // A prefix goes before its extension.
+    assert(alphabet.compare(base, f"{base}a") < 0);
+    // Digit runs by value when numeric.
+    assert(alphabet.compare(f"{base}9", f"{base}10", { numeric: true }) < 0);
+    assert(alphabet.compare(f"{base}9", f"{base}10") > 0);
+    assert(alphabet.compare(f"{base}a", f"{base}a") == 0);
+}
+
+fn test_collation_accent_only_breaks_ties() {
+    assert(collate("Äpfel", "apple") < 0);
+    assert(collate("apple", "banana") < 0);
+    assert(collate("apfel", "Äpfel") < 0);
+}
+
+// alphabet.compare: the collation order, then bytes. 0 only for identical texts.
+fn test_compare_alphabetically_is_total() {
+    // Equal for collate, told apart by their bytes ('0' < '1').
+    assert(collate("a01", "a1", { numeric: true }) == 0);
+    assert(alphabet.compare("a01", "a1", { numeric: true }) < 0);
+    assert(alphabet.compare("a1", "a01", { numeric: true }) > 0);
+    // Canonically equivalent spellings of the same letter: precomposed
+    // (C3 A4) and a + combining diaeresis (61 CC 88).
+    let precomposed = "ä";
+    let decomposed = "ä";
+    assert(collate(precomposed, decomposed) == 0);
+    assert(alphabet.compare(decomposed, precomposed) < 0);
+    assert(alphabet.compare(precomposed, decomposed) > 0);
+    // Different texts keep the collation order.
+    assert(alphabet.compare("apple", "Banana") < 0);
+    assert(alphabet.compare("banana", "Banana") < 0);
+    assert(alphabet.compare("same", "same") == 0);
+    assert(alphabet.compare("", "") == 0);
+}
+
+// Runs every test above: scripts/run-stdlib-test.sh stdlib/core/tests/text-tests.hz
+fn main(): int {
+    test_byte_length_is_still_bytes();
+    test_character_count_differs_from_byte_count();
+    test_precomposed_and_decomposed_both_count_as_one_character();
+    test_forward_movement_crosses_whole_clusters();
+    test_backward_movement_crosses_whole_clusters();
+    test_movement_is_symmetric();
+    test_cluster_start_snaps_interior_offsets();
+    test_cluster_start_is_idempotent();
+    test_out_of_range_offsets_are_clamped();
+    test_crlf_is_one_cluster();
+    test_display_width_counts_columns_not_characters();
+    test_character_index_round_trip();
+    test_collation_ignores_case_and_accents_until_a_tie();
+    test_collation_orders_character_groups();
+    test_collation_numeric_compares_digit_runs_by_value();
+    test_compare_agrees_with_sort_keys();
+    test_compare_long_texts();
+    test_collation_accent_only_breaks_ties();
+    test_compare_alphabetically_is_total();
+    fmt.println("text tests passed");
+    return 0;
+}

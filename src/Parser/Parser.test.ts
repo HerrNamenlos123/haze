@@ -663,3 +663,63 @@ describe("tuples, in both parsers (docs/tuples.md)", () => {
     }
   });
 });
+
+describe("string literals are UTF-8 text, in both parsers", () => {
+  useBothParsers();
+
+  // `\x` and octal escapes are raw bytes, which must make whole UTF-8
+  // characters; `\u` / `\U` name a code point. The value is what both parsers
+  // agree on, as text.
+  const accepted: [string, string, string][] = [
+    ["two-byte \\x run", String.raw`"\xC3\xA9"`, "é"],
+    ["four-byte \\x run", String.raw`"\xF0\x9F\x98\x80"`, "😀"],
+    ["ASCII by \\x and octal", String.raw`"a\x41\101"`, "aAA"],
+    ["\\u and \\U", String.raw`"é\U0001F600"`, "é😀"],
+    ["octal bytes", String.raw`"\303\251"`, "é"],
+    ["starts with a combining mark (escaped)", '"́x"', "́x"],
+    ["starts with a combining mark (literal)", '"́x"', "́x"],
+    ["f-string text", String.raw`f"\xC3\xA9{x}"`, "é"],
+    ["an escaped U+FEFF", String.raw`"\xEF\xBB\xBFx"`, "\uFEFFx"],
+  ];
+
+  for (const [name, literal, value] of accepted) {
+    test(`accepts ${name}`, async () => {
+      const ast = await parseBoth(`fn f() { let s = ${literal}; }`);
+      expect(JSON.stringify(ast)).toContain(JSON.stringify(value));
+    });
+  }
+
+  const rejected: [string, string, string][] = [
+    ["a cut-off character", String.raw`"\xC3"`, "end inside a UTF-8 character"],
+    ["a cut-off character before text", String.raw`"\xC3x"`, "end inside a UTF-8 character"],
+    ["a byte that starts no character", String.raw`"\xFF"`, "are not UTF-8"],
+    ["a stray continuation byte", String.raw`"\x80"`, "are not UTF-8"],
+    ["an overlong form", String.raw`"\xE0\x80\xA9"`, "are not UTF-8"],
+    ["an encoded surrogate", String.raw`"\xED\xA0\x80"`, "are not UTF-8"],
+    ["a \\u surrogate", String.raw`"\uD800"`, "names a surrogate"],
+    ["a \\U past U+10FFFF", String.raw`"\U00110000"`, "no code point at all"],
+    ["an octal escape past one byte", String.raw`"\777"`, "larger than one byte"],
+    ["a cut-off character in f-string text", String.raw`f"\xC3{x}"`, "end inside a UTF-8 character"],
+  ];
+
+  for (const [name, literal, problem] of rejected) {
+    test(`rejects ${name}`, async () => {
+      const source = `fn f() { let s = ${literal}; }`;
+      const describeError = (outcome: Outcome) => {
+        expect("error" in outcome).toBe(true);
+        const e = (outcome as { error: unknown }).error as CompilerError;
+        expect(e).toBeInstanceOf(CompilerError);
+        return {
+          message: e.rawMessage,
+          line: e.loc?.start.line,
+          column: e.loc?.start.column,
+        };
+      };
+      const antlr = describeError(parseWithAntlr(source));
+      const native = describeError(await parseWithNative(source));
+      expect(native).toEqual(antlr);
+      expect(antlr.message).toStartWith("This string literal is not valid text: ");
+      expect(antlr.message).toContain(problem);
+    });
+  }
+});

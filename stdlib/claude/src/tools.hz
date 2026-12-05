@@ -551,7 +551,7 @@ fn countLines(text: str): int {
     }
     let lines = 1;
     for (let i = 0; i < text.length; i++) {
-        if text.slice(i, i + 1) == "\n" {
+        if text[i] == 10 {
             lines = lines + 1;
         }
     }

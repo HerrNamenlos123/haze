@@ -42,9 +42,9 @@ export fn projectKeyFor(cwd: str): str {
     let resolved = realpath(cwd);
     let key = "";
     for (let i = 0; i < resolved.length; i++) {
-        let byte = resolved.slice(i, i + 1);
+        let byte = resolved[i];
         if isAlphanumericByte(byte) {
-            key = key + byte;
+            key = key + str.fromByte(byte);
         }
         else {
             key = key + "-";
@@ -60,14 +60,8 @@ export fn projectKeyFor(cwd: str): str {
     return key.slice(0, 200) + "-" + sha256(resolved).slice(0, 8);
 }
 
-fn isAlphanumericByte(byte: str): bool {
-    if indexOf("abcdefghijklmnopqrstuvwxyz", byte) >= 0 {
-        return true;
-    }
-    if indexOf("ABCDEFGHIJKLMNOPQRSTUVWXYZ", byte) >= 0 {
-        return true;
-    }
-    return indexOf("0123456789", byte) >= 0;
+fn isAlphanumericByte(byte: u8): bool {
+    return (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 57);
 }
 
 export fn projectsRoot(configDir: str): str {
@@ -98,8 +92,13 @@ export fn projectDirectories(configDir: str, cwd: str): []str {
         return directories;
     }
     for entry in listed {
-        if entry.isDirectory && entry.name.startsWith(prefix) && entry.name != key {
-            directories.push(entry.path());
+        let name = entry.name;
+        let path = entry.path();
+        if !name || !path {
+            continue;
+        }
+        if entry.isDirectory && name.startsWith(prefix) && name != key {
+            directories.push(path);
         }
     }
     return directories;
@@ -154,10 +153,12 @@ export fn listSessions(configDir: str, cwd: str, options: ListOptions): []Sessio
             continue;
         }
         for entry in listed {
-            if !entry.isFile || !entry.name.endsWith(".jsonl") {
+            let name = entry.name;
+            let path = entry.path();
+            if !name || !path || !entry.isFile || !name.endsWith(".jsonl") {
                 continue;
             }
-            let summary = readSessionSummary(entry.path());
+            let summary = readSessionSummary(path);
             if !summary {
                 continue;
             }
@@ -684,10 +685,12 @@ export fn listRunningSessions(configDir: str): []RunningSession {
         return running;
     }
     for entry in listed {
-        if !entry.isFile || !entry.name.endsWith(".json") {
+        let name = entry.name;
+        let path = entry.path();
+        if !name || !path || !entry.isFile || !name.endsWith(".json") {
             continue;
         }
-        let text = fs.readText(entry.path());
+        let text = fs.readText(path);
         if !text {
             continue;
         }

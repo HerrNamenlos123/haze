@@ -247,6 +247,51 @@ fn main(): int {
     doc.checkText("dragging back takes the whole accented word too",
         selectedText(u), "héllo 日本語");
 
+    // === Character classes: what a word grab treats alike ================
+    //
+    // A word range is the run of characters of one class around the click:
+    // letters, digits, `_` and every non-ASCII letter, mark or ideograph are
+    // Word; ASCII space, tab and the Unicode space separators are
+    // Whitespace; other ASCII is Punctuation. Each line puts the class under
+    // test next to a letter, so a wrong class shows as a range that is too
+    // wide or too narrow.
+    doc.setText("naïve +");
+    let c1 = makeContext(doc);
+    doc.check("accented letter is a word character", c1.wordRangeAt(at(0, 0)).end.x, 6);
+    doc.setText("日本 +");
+    let c2 = makeContext(doc);
+    doc.check("ideographs are word characters", c2.wordRangeAt(at(0, 0)).end.x, 6);
+    doc.setText("é +");
+    let c3 = makeContext(doc);
+    doc.check("base letter plus combining mark is one word character",
+        c3.wordRangeAt(at(0, 0)).end.x, 3);
+    doc.setText(" a");
+    let c4 = makeContext(doc);
+    doc.check("ASCII space is whitespace, not part of the word", c4.wordRangeAt(at(0, 0)).end.x, 1);
+    doc.setText("+a");
+    let c5 = makeContext(doc);
+    doc.check("ASCII punctuation is its own class", c5.wordRangeAt(at(0, 0)).end.x, 1);
+    doc.setText("_x");
+    let c6 = makeContext(doc);
+    doc.check("underscore is a word character", c6.wordRangeAt(at(0, 0)).end.x, 2);
+    doc.setText("9x");
+    let c7 = makeContext(doc);
+    doc.check("a digit is a word character", c7.wordRangeAt(at(0, 0)).end.x, 2);
+    doc.setText(" a");
+    let c8 = makeContext(doc);
+    doc.check("no-break space U+00A0 is whitespace", c8.wordRangeAt(at(0, 0)).end.x, 2);
+    doc.setText("　a");
+    let c9 = makeContext(doc);
+    doc.check("ideographic space U+3000 is whitespace", c9.wordRangeAt(at(0, 0)).end.x, 3);
+    doc.setText(" a");
+    let c10 = makeContext(doc);
+    doc.check("narrow no-break space U+202F is whitespace", c10.wordRangeAt(at(0, 0)).end.x, 3);
+    // All the space characters form one run, a space among them.
+    doc.setText("a 　  b");
+    let c11 = makeContext(doc);
+    doc.check("mixed whitespace run starts after 'a'", c11.wordRangeAt(at(1, 0)).start.x, 1);
+    doc.check("mixed whitespace run ends before 'b'", c11.wordRangeAt(at(1, 0)).end.x, 10);
+
     // === An empty line has nothing to select ============================
     doc.setText("abc\n\ndef");
     let e = makeContext(doc);

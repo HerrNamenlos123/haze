@@ -18,6 +18,14 @@ struct PinnedFile {
     blob: str;
 }
 
+// The text, or a panic when the bytes are not UTF-8.
+fn textOf(text: Result<str, TextError>): str {
+    if !text {
+        sys.panic("not UTF-8");
+    }
+    return text;
+}
+
 fn pinned(): []PinnedFile {
     return [
         { source: "fonts/Geist/ttf/Geist-Regular.ttf", name: "Geist-Regular.ttf", blob: "71cb8160a35149c54c83f5ea92f034f3bae67e61" },
@@ -30,7 +38,7 @@ fn pinned(): []PinnedFile {
 
 fn main(): int {
     attempt {
-        let sourceDir = env.get("HAZE_MODULE_SOURCE_DIR");
+        let sourceDir = attempt { env.get("HAZE_MODULE_SOURCE_DIR")?! } else { sys.panic("HAZE_MODULE_SOURCE_DIR is not UTF-8 text") };
         if !sourceDir { raise "HAZE_MODULE_SOURCE_DIR not defined"; }
         let fontsDir = f"{sourceDir}/resources/fonts";
         fs.createDirectory(fontsDir)?!;
@@ -45,9 +53,9 @@ fn main(): int {
             // --no-filters: the file as fetched, whatever git would convert on checkout.
             let hashed = process.runCaptured("git", { "hash-object", "--no-filters", partial }, process.Options {});
             if hashed.exitCode != 0 {
-                raise f"git hash-object failed: {hashed.stderrResult}";
+                raise f"git hash-object failed: {textOf(hashed.stderrText({ replaceInvalid: true }))}";
             }
-            let blob = hashed.stdoutResult.trim();
+            let blob = textOf(hashed.stdoutText()).trim();
             if blob != file.blob {
                 fs.removeFile(partial);
                 raise f"{file.source} from geist-font {commit} is not the pinned file: git blob {blob}, expected {file.blob}";

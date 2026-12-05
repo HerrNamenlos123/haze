@@ -1,0 +1,186 @@
+// ============================================================================
+// REGRESSION TEST: process and stdin I/O as text or bytes, by name.
+//
+// runCaptured cut a child's output at the first NUL byte (it went through a
+// C string), and every read handed out whatever bytes the pipe held as a
+// str: a character split across two writes came out as two invalid halves,
+// and bytes that are not UTF-8 became a str. Now the text forms decode
+// (CRLF to LF, the BOM dropped once, InvalidUtf8 for bytes that are not
+// UTF-8) and hold back a character until it is whole; the binary forms hand
+// out the bytes as they are, including those a text read refused.
+// ============================================================================
+
+namespace cases_process_text {
+
+    export fn register(s: mut testsuite.Suite) {
+
+        s.run(
+            "process text: captured output as text and as bytes",
+            """
+__c__("#include <stdio.h>\\nstatic void write_raw(void) { fwrite(\\"\\\\xEF\\\\xBB\\\\xBFx\\\\r\\\\ny\\\\0z\\\\xC3\\\\xA9\\", 1, 11, stdout); fwrite(\\"bad\\\\xFF\\", 1, 4, stderr); fflush(stdout); fflush(stderr); }");
+
+fn main(): int {
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
+    if args.length > 1 && args[1] == "child" {
+        do unsafe { __c__("write_raw();"); };
+        return 0;
+    }
+    let r = process.runCaptured(args[0], ["child"]);
+    fmt.println(f"stdout bytes: {r.stdoutBinary().length}");
+    let text = r.stdoutText();
+    if text {
+        let t: str = text;
+        let head = t.slice(0, 3) == "x\ny";
+        let tail = t.slice(4) == "zé";
+        fmt.println(f"stdout text: {t.length} bytes, {head} {t[3] as int} {tail}");
+    }
+    let err = r.stderrText();
+    let errState = err ? "ok" : "invalid";
+    fmt.println(f"stderr text: {errState}");
+    let lossy = r.stderrText({ replaceInvalid: true });
+    if lossy {
+        let l: str = lossy;
+        let replaced = l == "bad�";
+        fmt.println(f"stderr replaced: {replaced}");
+    }
+    return 0;
+}
+""",
+            """
+stdout bytes: 11
+stdout text: 7 bytes, true 0 true
+stderr text: invalid
+stderr replaced: true
+""");
+
+        s.run(
+            "process text: a streamed character waits until it is whole, bytes go on after a refusal",
+            """
+__c__("#include <stdio.h>\\nstatic void part(const char *bytes, int n) { fwrite(bytes, 1, n, stdout); fflush(stdout); }");
+
+fn main(): int {
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
+    if args.length > 1 && args[1] == "child" {
+        // A character and a CR LF cut between writes, then a byte that is not UTF-8.
+        do unsafe { __c__("part(\\"h\\\\xC3\\", 2);"); };
+        time.sleep(0.1);
+        do unsafe { __c__("part(\\"\\\\xA9llo\\\\r\\", 5);"); };
+        time.sleep(0.1);
+        do unsafe { __c__("part(\\"\\\\n> \\\\xFF\\", 4);"); };
+        time.sleep(0.1);
+        do unsafe { __c__("part(\\"end\\", 3);"); };
+        return 0;
+    }
+    let spawned = process.spawn(args[0], ["child"]);
+    if let p = spawned {
+        let text = "";
+        let refused = false;
+        while !p.stdoutEnded() {
+            let read = p.readStdoutText();
+            if !read {
+                refused = true;
+                break;
+            }
+            let piece: str = read;
+            text = text + piece;
+            time.sleep(0.005);
+        }
+        let rest = ByteBuffer();
+        while !p.stdoutEnded() {
+            rest.push(p.readStdoutBinary());
+            time.sleep(0.005);
+        }
+        rest.commit();
+        let bytes = rest.bytes();
+        p.join();
+        let whole = text == "héllo\\n> ";
+        let tail = bytes.length == 4 && bytes[0] as int == 255 && bytes.slice(1) == Bytes("end");
+        fmt.println(f"text: {whole} {text.length}, refused: {refused}, bytes after: {tail}");
+    }
+    return 0;
+}
+""",
+            """
+text: true 9, refused: true, bytes after: true
+""");
+
+        s.run(
+            "process text: stdin lines as text and bytes, the BOM dropped only at the start",
+            """
+fn raw(values: []u8): Bytes {
+    let buffer = ByteBuffer();
+    for v in values {
+        buffer.push(v);
+    }
+    buffer.commit();
+    return buffer.bytes();
+}
+
+fn child(): int {
+    let input = sys.stdin();
+    for (let i = 0; i < 4; i++) {
+        let line = input.readLineText();
+        if !line {
+            fmt.println("line: invalid");
+            continue;
+        }
+        let value: str | none = line;
+        if let t = value {
+            fmt.println(f"line: {t.length} bytes, starts with BOM: {t.startsWith("\\uFEFF")}");
+        }
+    }
+    let digits = input.readBinary(3);
+    let same = digits == Bytes("123");
+    fmt.println(f"readBinary: {digits.length} {same}");
+    if let rest = input.readLineBinary() {
+        fmt.println(f"readLineBinary: {rest.length}");
+    }
+    let end = input.readLineText();
+    if end {
+        let value: str | none = end;
+        fmt.println(f"then: {value is none}");
+    }
+    return 0;
+}
+
+fn main(): int {
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
+    if args.length > 1 && args[1] == "child" {
+        return child();
+    }
+    let spawned = process.spawn(args[0], ["child"]);
+    if let p = spawned {
+        p.writeStdinBinary(raw([0xEF, 0xBB, 0xBF]));
+        p.writeStdinText("first\\r\\nzweite ö\\n");
+        p.writeStdinBinary(raw([0xEF, 0xBB, 0xBF]));
+        p.writeStdinText("mid\\n");
+        p.writeStdinBinary(raw([0xFF, 10]));
+        p.writeStdinText("12345");
+        p.closeStdin();
+        let out = "";
+        while !p.stdoutEnded() {
+            let read = p.readStdoutText();
+            if !read {
+                break;
+            }
+            let piece: str = read;
+            out = out + piece;
+            time.sleep(0.005);
+        }
+        p.join();
+        fmt.print(out);
+    }
+    return 0;
+}
+""",
+            """
+line: 5 bytes, starts with BOM: false
+line: 9 bytes, starts with BOM: false
+line: 6 bytes, starts with BOM: true
+line: invalid
+readBinary: 3 true
+readLineBinary: 2
+then: true
+""");
+    }
+}

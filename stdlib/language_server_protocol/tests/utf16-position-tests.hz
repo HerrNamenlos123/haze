@@ -1,0 +1,81 @@
+import language_server_protocol
+
+// Tests for the UTF-16 position conversion at the LSP boundary
+// (utf16UnitsBefore, offsetFromUtf16Units and the two convert functions).
+// Run: scripts/run-stdlib-test.sh stdlib/language_server_protocol/tests/utf16-position-tests.hz language_server_protocol
+
+// Whether a code point starts at `offset` (or `offset` is the end).
+fn isCodePointStart(text: str, offset: int): bool {
+    if offset >= text.length {
+        return true;
+    }
+    let lead = text[offset] as int;
+    return lead < 0x80 || lead >= 0xC0;
+}
+
+fn test_utf16_conversion_round_trips() {
+    // 'a' and 'b' are 1 unit each; the emoji is a surrogate pair, so 2.
+    let text = "a👍b";
+    assert(language_server_protocol.utf16UnitsBefore(text, text.length) == 4);
+
+    // Every offset that starts a code point converts to units and back.
+    let checked = 0;
+    for (let i = 0; i <= text.length; i++) {
+        if !isCodePointStart(text, i) {
+            continue;
+        }
+        let units = language_server_protocol.utf16UnitsBefore(text, i);
+        assert(language_server_protocol.offsetFromUtf16Units(text, units) == i);
+        checked++;
+    }
+    assert(checked == 4);
+}
+
+fn test_units_before() {
+    let text = "a👍b日é";
+    assert(language_server_protocol.utf16UnitsBefore(text, 0) == 0);
+    assert(language_server_protocol.utf16UnitsBefore(text, 1) == 1);
+    assert(language_server_protocol.utf16UnitsBefore(text, 5) == 3);
+    assert(language_server_protocol.utf16UnitsBefore(text, text.length) == 6);
+    // Clamped into the text.
+    assert(language_server_protocol.utf16UnitsBefore(text, 99) == 6);
+    assert(language_server_protocol.utf16UnitsBefore(text, -3) == 0);
+}
+
+fn test_offset_from_units() {
+    let text = "a👍b日é";
+    assert(language_server_protocol.offsetFromUtf16Units(text, 0) == 0);
+    assert(language_server_protocol.offsetFromUtf16Units(text, 1) == 1);
+    // A count inside the surrogate pair rounds down to before the emoji.
+    assert(language_server_protocol.offsetFromUtf16Units(text, 2) == 1);
+    assert(language_server_protocol.offsetFromUtf16Units(text, 3) == 5);
+    assert(language_server_protocol.offsetFromUtf16Units(text, 4) == 6);
+    // Past the end stops at the end.
+    assert(language_server_protocol.offsetFromUtf16Units(text, 99) == text.length);
+}
+
+fn test_positions_inside_a_character_are_snapped() {
+    // A flag is two regional indicators: 8 bytes, 4 UTF-16 units, one
+    // character. A server position between them lands inside the character
+    // and is snapped to its start rather than left mid-character.
+    let flag = "🇦🇹x";
+    assert(language_server_protocol.convertCharacterToByteOffset(flag, 2, false) == 0);
+    assert(language_server_protocol.convertCharacterToByteOffset(flag, 4, false) == 8);
+    assert(language_server_protocol.convertCharacterToByteOffset(flag, 5, false) == 9);
+    // A byte offset from a server that uses utf-8 is snapped too.
+    assert(language_server_protocol.convertCharacterToByteOffset("a👍b", 3, true) == 1);
+    assert(language_server_protocol.convertCharacterToByteOffset("a👍b", 5, true) == 5);
+    assert(language_server_protocol.convertCharacterToByteOffset("a👍b", 99, true) == 6);
+    // And out to the server.
+    assert(language_server_protocol.convertByteOffsetToCharacter("a👍b", 5, false) == 3);
+    assert(language_server_protocol.convertByteOffsetToCharacter("a👍b", 5, true) == 5);
+}
+
+fn main(): int {
+    test_utf16_conversion_round_trips();
+    test_units_before();
+    test_offset_from_units();
+    test_positions_inside_a_character_are_snapped();
+    fmt.println("utf16 position tests passed");
+    return 0;
+}

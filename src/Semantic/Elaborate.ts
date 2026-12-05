@@ -44,6 +44,7 @@ import {
 } from "../shared/Errors";
 import { HazeErrorCode } from "../shared/ErrorCodes";
 import { makeTempId, makeTempName } from "../shared/store";
+import { decodeTextFile } from "../shared/Text";
 import {
   ConditionFacts,
   type ConstraintPath,
@@ -1404,7 +1405,18 @@ export class SemanticElaborator {
             );
           }
 
-          const _fileContent = readFileSync(absolutePath);
+          const content = readFileSync(absolutePath);
+          if (!isBinary) {
+            const decoded = decodeTextFile(content);
+            if ("notTextAt" in decoded) {
+              const at = decoded.notTextAt;
+              throw new CompilerError(
+                `Embedded text file is not valid UTF-8 text: ${absolutePath}:${at.line}:${at.column + 1}`,
+                callExpr.sourceloc,
+                HazeErrorCode.EmbeddedTextNotValidText
+              );
+            }
+          }
         } catch (error) {
           if (error instanceof CompilerError) {
             throw error;
@@ -3802,6 +3814,161 @@ export class SemanticElaborator {
     );
   }
 
+  // The call `receiver.operator<op>(argument)` when the receiver's type is a
+  // struct declaring that operator with an overload that takes the argument;
+  // null when it declares none or none of its overloads takes the argument.
+  overloadedOperatorCall(
+    receiverId: Semantic.ExprId,
+    argumentId: Semantic.ExprId,
+    operation: EBinaryOperation,
+    sourceloc: SourceLoc,
+    inference?: { unsafe?: boolean }
+  ): [Semantic.Expression, Semantic.ExprId] | null {
+    const receiver = this.sr.exprNodes.get(receiverId);
+    const receiverTypeUse = this.sr.typeUseNodes.get(
+      this.resolveAlias(receiver.type)
+    );
+    const receiverTypeDef = this.sr.typeDefNodes.get(receiverTypeUse.type);
+    if (receiverTypeDef.variant !== Semantic.ENode.StructDatatype) {
+      return null;
+    }
+
+    // Map binary operations to overloaded operators
+    const operatorMap: Record<EBinaryOperation, EOverloadedOperator | null> = {
+      [EBinaryOperation.Equal]: EOverloadedOperator.Equal,
+      [EBinaryOperation.NotEqual]: EOverloadedOperator.NotEqual,
+      [EBinaryOperation.LessThan]: EOverloadedOperator.LessThan,
+      [EBinaryOperation.GreaterThan]: EOverloadedOperator.GreaterThan,
+      [EBinaryOperation.LessEqual]: EOverloadedOperator.LessThanOrEqual,
+      [EBinaryOperation.GreaterEqual]: EOverloadedOperator.GreaterThanOrEqual,
+      [EBinaryOperation.Add]: EOverloadedOperator.Add,
+      [EBinaryOperation.Subtract]: EOverloadedOperator.Sub,
+      [EBinaryOperation.Multiply]: EOverloadedOperator.Mul,
+      [EBinaryOperation.Divide]: EOverloadedOperator.Div,
+      [EBinaryOperation.Modulo]: EOverloadedOperator.Mod,
+      [EBinaryOperation.BitwiseOr]: null,
+      [EBinaryOperation.BoolAnd]: null,
+      [EBinaryOperation.BoolOr]: null,
+      [EBinaryOperation.NullishCoalesce]: null,
+    };
+    const overloadedOp = operatorMap[operation];
+    if (overloadedOp === null) {
+      return null;
+    }
+
+    const original = this.sr.cc.typeDefNodes.get(
+      receiverTypeDef.originalCollectedDefinition
+    );
+    assert(original.variant === Collect.ENode.StructTypeDef);
+    const structScope = this.sr.cc.scopeNodes.get(original.lexicalScope);
+    assert(structScope.variant === Collect.ENode.StructLexicalScope);
+
+    const overloadGroupId = [...structScope.symbols].find((mId) => {
+      const m = this.sr.cc.symbolNodes.get(mId);
+      return (
+        m.variant === Collect.ENode.FunctionOverloadGroupSymbol &&
+        m.overloadedOperator === overloadedOp
+      );
+    });
+    if (!overloadGroupId) {
+      return null;
+    }
+
+    let elaboratedStructCache = null as Semantic.StructDef | null;
+    for (const [_, cache] of this.sr.elaboratedStructDatatypes) {
+      for (const entry of cache) {
+        if (entry.result === receiverTypeUse.type) {
+          elaboratedStructCache = entry;
+        }
+      }
+    }
+    assert(elaboratedStructCache);
+
+    const thisExprType = () =>
+      makeTypeUse(
+        this.sr,
+        receiverTypeUse.type,
+        EDatatypeMutability.Mut,
+        EStorageClass.Ref,
+        sourceloc
+      )[1];
+
+    // An operator whose overloads cannot take the argument is not an
+    // operator for this comparison: that is an answer, not an error. Errors
+    // inside the chosen operator's own signature still surface.
+    let operatorId: Collect.SymbolId;
+    try {
+      operatorId = this.FunctionOverloadChoose(
+        overloadGroupId,
+        [{ index: 0, exprId: argumentId }],
+        sourceloc,
+        [],
+        elaboratedStructCache
+      );
+    } catch (e) {
+      if (e instanceof CompilerError) {
+        return null;
+      }
+      throw e;
+    }
+    const collectedMethod = this.sr.cc.symbolNodes.get(operatorId);
+    assert(collectedMethod.variant === Collect.ENode.FunctionSymbol);
+
+    const parameterPackTypes = this.prepareParameterPackTypes(
+      collectedMethod.name,
+      collectedMethod.parameters,
+      undefined,
+      sourceloc
+    );
+    const elaboratedMethodId = this.withContext(
+      this.structMemberContext(elaboratedStructCache),
+      () =>
+        this.elaborateFunctionSymbolWithGenerics(
+          this.elaborateFunctionSignature(operatorId),
+          [],
+          sourceloc,
+          parameterPackTypes,
+          { type: "method", thisExprType: thisExprType() }
+        )
+    );
+    assert(elaboratedMethodId);
+    const elaboratedMethod = this.sr.symbolNodes.get(elaboratedMethodId);
+    assert(elaboratedMethod.variant === Semantic.ENode.FunctionSymbol);
+    const operatorFunctype = this.sr.typeDefNodes.get(elaboratedMethod.type);
+    assert(operatorFunctype.variant === Semantic.ENode.FunctionDatatype);
+
+    // A single overload is chosen without looking at the argument, so the
+    // argument may still not convert to its parameter.
+    const convertedArgument = Conversion.MakeConversion(
+      this.sr,
+      argumentId,
+      operatorFunctype.parameters[0].type,
+      this.currentContext.constraints,
+      sourceloc,
+      Conversion.Mode.Implicit,
+      inference?.unsafe ?? false
+    );
+    if (!convertedArgument.ok) {
+      return null;
+    }
+
+    // Create a callable expression that wraps the method with the this pointer
+    const callableExpr = this.sr.b.callableExpr(
+      elaboratedMethodId,
+      { type: "method", thisExprType: thisExprType() },
+      { type: "method", thisExpr: receiverId },
+      sourceloc
+    )[1];
+
+    assert(this.inFunction);
+    return this.sr.b.callExpr(
+      callableExpr,
+      [convertedArgument.expr],
+      this.inFunction,
+      sourceloc
+    );
+  }
+
   compareElaboratedExprs(
     leftId: Semantic.ExprId,
     rightId: Semantic.ExprId,
@@ -3811,163 +3978,48 @@ export class SemanticElaborator {
   ): [Semantic.Expression, Semantic.ExprId] {
     const left = this.sr.exprNodes.get(leftId);
     const _right2 = this.sr.exprNodes.get(rightId);
-    // Try to find an overloaded operator on the left operand's type
-    const leftTypeUse = this.sr.typeUseNodes.get(this.resolveAlias(left.type));
-    const leftTypeDef = this.sr.typeDefNodes.get(leftTypeUse.type);
 
-    if (leftTypeDef.variant === Semantic.ENode.StructDatatype) {
-      const original = this.sr.cc.typeDefNodes.get(
-        leftTypeDef.originalCollectedDefinition
+    // A declared operator decides. `==` and `!=` are symmetric: the left
+    // operand's operator when it takes the right operand, else the right
+    // operand's with the sides swapped (so `text == s` works like
+    // `s == text`). When two different types both offer one, neither may
+    // silently win. Everything else keeps its order: `a < b` and `b < a` ask
+    // different questions.
+    const viaLeft = this.overloadedOperatorCall(
+      leftId,
+      rightId,
+      operation,
+      sourceloc,
+      inference
+    );
+    const symmetric =
+      operation === EBinaryOperation.Equal ||
+      operation === EBinaryOperation.NotEqual;
+    const sameType =
+      this.sr.typeUseNodes.get(this.resolveAlias(left.type)).type ===
+      this.sr.typeUseNodes.get(this.resolveAlias(_right2.type)).type;
+    const viaRight =
+      symmetric && !sameType
+        ? this.overloadedOperatorCall(
+            rightId,
+            leftId,
+            operation,
+            sourceloc,
+            inference
+          )
+        : null;
+    if (viaLeft && viaRight) {
+      throw new CompilerError(
+        `Both '${Semantic.serializeTypeUse(this.sr, left.type)}' and '${Semantic.serializeTypeUse(this.sr, _right2.type)}' declare an operator for this comparison; it is ambiguous which one decides`,
+        sourceloc,
+        HazeErrorCode.ComparisonOperatorOnBothOperands
       );
-      assert(original.variant === Collect.ENode.StructTypeDef);
-
-      const structScope = this.sr.cc.scopeNodes.get(original.lexicalScope);
-      assert(structScope.variant === Collect.ENode.StructLexicalScope);
-
-      // Map binary operations to overloaded operators
-      const operatorMap: Record<EBinaryOperation, EOverloadedOperator | null> =
-        {
-          [EBinaryOperation.Equal]: EOverloadedOperator.Equal,
-          [EBinaryOperation.NotEqual]: EOverloadedOperator.NotEqual,
-          [EBinaryOperation.LessThan]: EOverloadedOperator.LessThan,
-          [EBinaryOperation.GreaterThan]: EOverloadedOperator.GreaterThan,
-          [EBinaryOperation.LessEqual]: EOverloadedOperator.LessThanOrEqual,
-          [EBinaryOperation.GreaterEqual]:
-            EOverloadedOperator.GreaterThanOrEqual,
-          [EBinaryOperation.Add]: EOverloadedOperator.Add,
-          [EBinaryOperation.Subtract]: EOverloadedOperator.Sub,
-          [EBinaryOperation.Multiply]: EOverloadedOperator.Mul,
-          [EBinaryOperation.Divide]: EOverloadedOperator.Div,
-          [EBinaryOperation.Modulo]: EOverloadedOperator.Mod,
-          [EBinaryOperation.BitwiseOr]: null,
-          [EBinaryOperation.BoolAnd]: null,
-          [EBinaryOperation.BoolOr]: null,
-          [EBinaryOperation.NullishCoalesce]: null,
-        };
-
-      const overloadedOp = operatorMap[operation];
-      if (overloadedOp !== null) {
-        const overloadGroupId = [...structScope.symbols].find((mId) => {
-          const m = this.sr.cc.symbolNodes.get(mId);
-          return (
-            m.variant === Collect.ENode.FunctionOverloadGroupSymbol &&
-            m.overloadedOperator === overloadedOp
-          );
-        });
-
-        if (overloadGroupId) {
-          // Found an overloaded operator, try to use it
-          const decisiveArguments = [{ index: 0, exprId: rightId }];
-
-          try {
-            let elaboratedStructCache = null as Semantic.StructDef | null;
-            for (const [_, cache] of this.sr.elaboratedStructDatatypes) {
-              for (const entry of cache) {
-                if (entry.result === leftTypeUse.type) {
-                  elaboratedStructCache = entry;
-                }
-              }
-            }
-            assert(elaboratedStructCache);
-
-            const operatorId = this.FunctionOverloadChoose(
-              overloadGroupId,
-              decisiveArguments,
-              sourceloc,
-              [],
-              elaboratedStructCache
-            );
-
-            const collectedMethod = this.sr.cc.symbolNodes.get(operatorId);
-            assert(collectedMethod.variant === Collect.ENode.FunctionSymbol);
-
-            const parameterPackTypes = this.prepareParameterPackTypes(
-              collectedMethod.name,
-              collectedMethod.parameters,
-              undefined,
-              sourceloc
-            );
-
-            const elaboratedMethodId = this.withContext(
-              this.structMemberContext(elaboratedStructCache),
-              () =>
-                this.elaborateFunctionSymbolWithGenerics(
-                  this.elaborateFunctionSignature(operatorId),
-                  [],
-                  sourceloc,
-                  parameterPackTypes,
-                  {
-                    type: "method",
-                    thisExprType: makeTypeUse(
-                      this.sr,
-                      leftTypeUse.type,
-                      EDatatypeMutability.Mut,
-                      EStorageClass.Ref,
-                      sourceloc
-                    )[1],
-                  }
-                )
-            );
-            assert(elaboratedMethodId);
-            const elaboratedMethod =
-              this.sr.symbolNodes.get(elaboratedMethodId);
-            assert(elaboratedMethod.variant === Semantic.ENode.FunctionSymbol);
-
-            const operatorFunctype = this.sr.typeDefNodes.get(
-              elaboratedMethod.type
-            );
-            assert(
-              operatorFunctype.variant === Semantic.ENode.FunctionDatatype
-            );
-
-            // Create a callable expression that wraps the method with the this pointer
-            const callableExpr = this.sr.b.callableExpr(
-              elaboratedMethodId,
-              {
-                type: "method",
-                thisExprType: makeTypeUse(
-                  this.sr,
-                  leftTypeUse.type,
-                  EDatatypeMutability.Mut,
-                  EStorageClass.Ref,
-                  sourceloc
-                )[1],
-              },
-              {
-                type: "method",
-                thisExpr: leftId,
-              },
-              sourceloc
-            )[1];
-
-            // Apply implicit conversions for the right operand
-            const rightParam = operatorFunctype.parameters[0];
-            const convertedRight = Conversion.MakeConversionOrThrow(
-              this.sr,
-              rightId,
-              rightParam.type,
-              this.currentContext.constraints,
-              sourceloc,
-              Conversion.Mode.Implicit,
-              inference?.unsafe ?? false
-            );
-
-            assert(this.inFunction);
-            return this.sr.b.callExpr(
-              callableExpr,
-              [convertedRight],
-              this.inFunction,
-              sourceloc
-            );
-          } catch (e) {
-            // If overload resolution fails, fall through to default behavior
-            console.error(
-              "Operator overload resolution failed:",
-              e instanceof Error ? e.message : String(e)
-            );
-          }
-        }
-      }
+    }
+    if (viaLeft) {
+      return viaLeft;
+    }
+    if (viaRight) {
+      return viaRight;
     }
 
     // No user-defined operator on the left type. If this is a type the
@@ -8253,12 +8305,49 @@ export class SemanticElaborator {
           inner(patternDef.originalType, argTypeDef.originalType)
         );
       }
+      // `[N]T` binds N, a generic parameter, to the argument's length the
+      // way any parameter binds to a type: N's deduction is the length as a
+      // literal type (`const 3`), and an N given explicitly must equal it.
       case Semantic.ENode.FixedArrayDatatype: {
-        return (
-          argTypeDef.variant === Semantic.ENode.FixedArrayDatatype &&
-          patternDef.length === argTypeDef.length &&
-          inner(patternDef.datatype, argTypeDef.datatype)
-        );
+        if (argTypeDef.variant !== Semantic.ENode.FixedArrayDatatype) {
+          return false;
+        }
+        if (patternDef.lengthParameter === null) {
+          if (patternDef.length !== argTypeDef.length) {
+            return false;
+          }
+        } else {
+          const lengthParameter = this.sr.typeDefNodes.get(
+            patternDef.lengthParameter
+          );
+          assert(
+            lengthParameter.variant === Semantic.ENode.GenericParameterDatatype
+          );
+          const lengthType = this.sr.b.literalType(
+            { type: EPrimitive.int, unit: null, value: argTypeDef.length },
+            argTypeUse.sourceloc
+          );
+          const given = shape.explicit.get(lengthParameter.collectedParameter);
+          if (given !== undefined) {
+            if (
+              typeDefOf(this.evaluateExpressionToDatatype(given)) !==
+              typeDefOf(lengthType)
+            ) {
+              return false;
+            }
+          } else {
+            const key = lengthParameter.collectedParameter;
+            if (!out.has(key)) {
+              out.set(key, []);
+            }
+            out.get(key)!.push({
+              typeUseId: lengthType,
+              depth: depth + 1,
+              paramIndex: paramIndex,
+            });
+          }
+        }
+        return inner(patternDef.datatype, argTypeDef.datatype);
       }
       // A tuple pattern, `(A, B)`, matches a tuple of the same length
       // element by element.
@@ -11487,6 +11576,8 @@ export class SemanticElaborator {
         // call-site instantiation (elaborateFunctionSymbol), where `N` is
         // concrete and this placeholder length is discarded in favor of the
         // real one.
+        // The placeholder remembers N, so that overload resolution can
+        // deduce it from an argument's length (collectGenericDeductions).
         if (
           lengthExpr.variant === Semantic.ENode.DatatypeAsValueExpr &&
           this.sr.typeDefNodes.get(
@@ -11499,7 +11590,8 @@ export class SemanticElaborator {
             0n,
             type.mutability,
             EStorageClass.Value,
-            type.sourceloc
+            type.sourceloc,
+            this.sr.typeUseNodes.get(lengthExpr.type).type
           );
         }
 
@@ -14742,7 +14834,10 @@ export class SemanticElaborator {
           type: Semantic.TypeUseId;
         }[],
         returnType: Semantic.TypeUseId,
-        trailingCArgs: string[] = []
+        trailingCArgs: string[] = [],
+        // Haze source of the method body; by default it returns
+        // cFunction(this, parameters..., trailingCArgs...).
+        body?: string
       ) => {
         let [func, funcId] = [null, null] as [
           Semantic.FunctionSymbol | null,
@@ -14784,7 +14879,9 @@ export class SemanticElaborator {
             ...parameters.map((p) => p.name),
             ...trailingCArgs,
           ].join(", ");
-          const code = `__c__("return ${cFunction}(this${argList.length > 0 ? ", " + argList : ""});");`;
+          const code =
+            body ??
+            `__c__("return ${cFunction}(this${argList.length > 0 ? ", " + argList : ""});");`;
 
           [func, funcId] = this.sr.b.syntheticFunctionFromCode({
             functionTypeId: functionType,
@@ -14817,126 +14914,213 @@ export class SemanticElaborator {
         );
       };
 
-      if (name === "slice") {
-        return provideBuiltinMethod(
-          "__hz_string_slice_",
-          "HZSTD_STRING_SLICE",
-          [
-            {
-              name: "start",
-              type: this.sr.b.optionalIntType(),
-            },
-            {
-              name: "end",
-              optional: true,
-              type: this.sr.b.optionalIntType(),
-            },
-          ],
-          this.sr.b.strType()
-        );
-      }
-      if (name === "startsWith") {
-        return provideBuiltinMethod(
-          "__hz_string_starts_with_",
-          "HZSTD_STRING_STARTS_WITH",
-          [
-            {
-              name: "search",
-              type: this.sr.b.strType(),
-            },
-            {
-              name: "position",
-              optional: true,
-              type: this.sr.b.optionalIntType(),
-            },
-          ],
-          this.sr.b.boolType()
-        );
-      }
-      if (name === "endsWith") {
-        return provideBuiltinMethod(
-          "__hz_string_ends_with_",
-          "HZSTD_STRING_ENDS_WITH",
-          [
-            {
-              name: "search",
-              type: this.sr.b.strType(),
-            },
-            {
-              name: "endPosition",
-              optional: true,
-              type: this.sr.b.optionalIntType(),
-            },
-          ],
-          this.sr.b.boolType()
-        );
-      }
-      if (name === "contains") {
-        return provideBuiltinMethod(
-          "__hz_string_contains_",
-          "HZSTD_STRING_CONTAINS",
-          [
-            {
-              name: "search",
-              type: this.sr.b.strType(),
-            },
-            {
-              name: "startIndex",
-              optional: true,
-              type: this.sr.b.intType(),
-            },
-          ],
-          this.sr.b.boolType()
-        );
-      }
-      if (name === "split") {
-        return provideBuiltinMethod(
-          "__hz_string_split_",
-          "HZSTD_STRING_SPLIT",
-          [
-            {
-              name: "separator",
-              type: this.sr.b.strType(),
-            },
-            {
-              name: "limit",
-              optional: true,
-              type: this.sr.b.optionalIntType(),
-            },
-          ],
-          makeDynamicArrayDatatypeAvailable(
-            this.sr,
-            this.sr.b.strType(),
-            EDatatypeMutability.Mut,
-            EStorageClass.Value,
-            sourceloc
-          ),
-          ["hzstd_make_heap_allocator()"]
-        );
-      }
-      if (name === "trim") {
-        return provideBuiltinMethod(
-          "__hz_string_trim_",
-          "HZSTD_STRING_TRIM",
-          [],
-          this.sr.b.strType()
-        );
-      }
-      if (name === "trimStart") {
-        return provideBuiltinMethod(
-          "__hz_string_trim_start_",
-          "HZSTD_STRING_TRIM_START",
-          [],
-          this.sr.b.strType()
-        );
-      }
-      if (name === "trimEnd") {
-        return provideBuiltinMethod(
-          "__hz_string_trim_end_",
-          "HZSTD_STRING_TRIM_END",
-          [],
-          this.sr.b.strType()
-        );
+      // The str methods. Their C side is hzstd_text.h, where the rules are:
+      // byte offsets, a negative position wraps once and then lies on a
+      // band, searches only match whole characters, cutting inside a
+      // character panics, and walks are the count* methods.
+      const b = this.sr.b;
+      const optionalInt = (paramName: string) => ({
+        name: paramName,
+        optional: true,
+        type: b.optionalIntType(),
+      });
+      // A union `int | none` argument as the (value, has) pair C takes.
+      const cOptionalInt = (paramName: string) =>
+        `${paramName}.tag == 0 ? ${paramName}.as_tag_0 : 0, ${paramName}.tag == 0`;
+      const searchParam = { name: "search", type: b.strType() };
+      // `int | none` result: C returns -1 for none.
+      const optionalIntBody = (call: string) =>
+        `let found: int = 0; __c__("found = ${call};"); if found < 0 { return none; } return found;`;
+      // The operation a panic message names, as a trailing C argument.
+      const operationName = (method: string) => [`\\"str.${method}\\"`];
+
+      switch (name) {
+        case "at":
+          return provideBuiltinMethod(
+            "__hz_str_at_",
+            "hzstd_text_at",
+            [{ name: "index", type: b.intType() }],
+            b.u8Type(),
+            operationName("at")
+          );
+        case "findIndex":
+        case "findLastIndex": {
+          const cFunction =
+            name === "findIndex"
+              ? "hzstd_text_find_index"
+              : "hzstd_text_find_last_index";
+          return provideBuiltinMethod(
+            name === "findIndex"
+              ? "__hz_str_find_index_"
+              : "__hz_str_find_last_index_",
+            cFunction,
+            [searchParam, optionalInt("position")],
+            b.optionalIntType(),
+            [],
+            optionalIntBody(
+              `${cFunction}(this, search, ${cOptionalInt("position")})`
+            )
+          );
+        }
+        case "contains":
+        case "startsWith": {
+          const cFunction =
+            name === "contains"
+              ? "hzstd_text_contains"
+              : "hzstd_text_starts_with";
+          return provideBuiltinMethod(
+            name === "contains"
+              ? "__hz_str_contains_"
+              : "__hz_str_starts_with_",
+            cFunction,
+            [searchParam, optionalInt("position")],
+            b.boolType(),
+            [],
+            `__c__("return ${cFunction}(this, search, ${cOptionalInt("position")});");`
+          );
+        }
+        case "endsWith":
+          return provideBuiltinMethod(
+            "__hz_str_ends_with_",
+            "hzstd_text_ends_with",
+            [searchParam, optionalInt("endPosition")],
+            b.boolType(),
+            [],
+            `__c__("return hzstd_text_ends_with(this, search, ${cOptionalInt("endPosition")});");`
+          );
+        case "slice":
+          return provideBuiltinMethod(
+            "__hz_str_slice_",
+            "hzstd_text_slice",
+            [optionalInt("start"), optionalInt("end")],
+            b.strType(),
+            [],
+            `__c__("return hzstd_text_slice(this, ${cOptionalInt("start")}, ${cOptionalInt("end")}, \\"str.slice\\");");`
+          );
+        case "split":
+          return provideBuiltinMethod(
+            "__hz_str_split_",
+            "hzstd_text_split",
+            [{ name: "separator", type: b.strType() }, optionalInt("limit")],
+            makeDynamicArrayDatatypeAvailable(
+              this.sr,
+              b.strType(),
+              EDatatypeMutability.Mut,
+              EStorageClass.Value,
+              sourceloc
+            ),
+            [],
+            `__c__("return hzstd_text_split(hzstd_make_heap_allocator(), this, separator, ${cOptionalInt("limit")});");`
+          );
+        case "replace":
+        case "replaceFirst":
+        case "replaceLast": {
+          const modes: Record<string, string> = {
+            replace: "hzstd_text_replace_all",
+            replaceFirst: "hzstd_text_replace_first",
+            replaceLast: "hzstd_text_replace_last",
+          };
+          const mode = modes[name];
+          return provideBuiltinMethod(
+            `__hz_str_${name}_`,
+            "hzstd_text_replace",
+            [searchParam, { name: "replacement", type: b.strType() }],
+            b.strType(),
+            [],
+            `__c__("return hzstd_text_replace(hzstd_make_heap_allocator(), this, search, replacement, ${mode});");`
+          );
+        }
+        case "repeat":
+          return provideBuiltinMethod(
+            "__hz_str_repeat_",
+            "hzstd_text_repeat",
+            [{ name: "count", type: b.intType() }],
+            b.strType(),
+            [],
+            `__c__("return hzstd_text_repeat(hzstd_make_heap_allocator(), this, count);");`
+          );
+        case "padStart":
+        case "padEnd":
+          return provideBuiltinMethod(
+            name === "padStart" ? "__hz_str_pad_start_" : "__hz_str_pad_end_",
+            "hzstd_text_pad",
+            [
+              { name: "length", type: b.intType() },
+              {
+                name: "pad",
+                optional: true,
+                type: b.untaggedUnionTypeUse([b.strType(), b.noneType()], null),
+              },
+            ],
+            b.strType(),
+            [],
+            `__c__("return hzstd_text_pad(hzstd_make_heap_allocator(), this, length, pad.tag == 0 ? pad.as_tag_0 : HZSTD_STRING(\\" \\", 1), ${name === "padStart"});");`
+          );
+        case "trim":
+        case "trimStart":
+        case "trimEnd":
+          return provideBuiltinMethod(
+            `__hz_str_${name}_`,
+            "hzstd_text_trim",
+            [],
+            b.strType(),
+            [],
+            `__c__("return hzstd_text_trim(this, ${name !== "trimEnd"}, ${name !== "trimStart"});");`
+          );
+        case "characterAt":
+          return provideBuiltinMethod(
+            "__hz_str_character_at_",
+            "hzstd_text_character_at",
+            [{ name: "offset", type: b.intType() }],
+            b.strType(),
+            operationName("characterAt")
+          );
+        case "nextCharacterOffset":
+          return provideBuiltinMethod(
+            "__hz_str_next_character_offset_",
+            "hzstd_text_next_character_offset",
+            [{ name: "offset", type: b.intType() }],
+            b.intType(),
+            operationName("nextCharacterOffset")
+          );
+        case "previousCharacterOffset":
+          return provideBuiltinMethod(
+            "__hz_str_previous_character_offset_",
+            "hzstd_text_previous_character_offset",
+            [{ name: "offset", type: b.intType() }],
+            b.intType(),
+            operationName("previousCharacterOffset")
+          );
+        case "isCharacterBoundary":
+          return provideBuiltinMethod(
+            "__hz_str_is_character_boundary_",
+            "hzstd_text_is_boundary",
+            [{ name: "offset", type: b.intType() }],
+            b.boolType()
+          );
+        case "countCharacters":
+          return provideBuiltinMethod(
+            "__hz_str_count_characters_",
+            "hzstd_text_count_characters",
+            [],
+            b.intType()
+          );
+        case "countCharacterOffset":
+          return provideBuiltinMethod(
+            "__hz_str_count_character_offset_",
+            "hzstd_text_count_character_offset",
+            [{ name: "count", type: b.intType() }],
+            b.intType()
+          );
+        case "countColumns":
+          return provideBuiltinMethod(
+            "__hz_str_count_columns_",
+            "hzstd_text_count_columns",
+            [],
+            b.intType()
+          );
+        default:
+          break;
       }
 
       // TODO: Turn this into a slice [N]u8
@@ -16936,8 +17120,13 @@ export class SemanticElaborator {
         inference
       );
       // A method that takes the array type generically (`sum<A>(items: A)`)
+      // or has a fixed-array form (`findIndex<T, N>(items: [N]T, ...)`)
       // takes a fixed array too, by value like any argument: it only reads.
-      if (inPlace !== null || receiverGeneric === null) {
+      if (
+        inPlace !== null ||
+        (receiverGeneric === null &&
+          !this.arrayMethodHasFixedArrayForm(extensionId))
+      ) {
         return inPlace;
       }
     } else if (objectTypeDef.variant !== Semantic.ENode.DynamicArrayDatatype) {
@@ -16974,6 +17163,32 @@ export class SemanticElaborator {
       sourceloc: callExpr.sourceloc,
     });
     return this.callExpr(rewritten, inference);
+  }
+
+  /**
+   * Whether an array method, or one of its overloads, takes a fixed array
+   * as its receiver (`fn findIndex<T, N>(items: [N]T, ...)`): overload
+   * resolution then picks that form for a fixed array.
+   */
+  private arrayMethodHasFixedArrayForm(extensionId: Collect.SymbolId): boolean {
+    const symbol = this.sr.cc.symbolNodes.get(extensionId);
+    const functions =
+      symbol.variant === Collect.ENode.FunctionOverloadGroupSymbol
+        ? [...symbol.overloads].map((id) => this.sr.cc.symbolNodes.get(id))
+        : [symbol];
+    return functions.some((fn) => {
+      if (fn.variant !== Collect.ENode.FunctionSymbol) {
+        return false;
+      }
+      const receiver = fn.parameters[0];
+      return (
+        receiver !== undefined &&
+        receiver.kind === "normal" &&
+        receiver.type !== null &&
+        this.sr.cc.exprNodes.get(receiver.type).variant ===
+          Collect.ENode.StackArrayTypeDefinitionExpr
+      );
+    });
   }
 
   /**
@@ -18083,7 +18298,7 @@ export class SemanticElaborator {
           vararg: false,
         });
 
-        const code = `__c__("return HZSTD_STRING_FROM_BYTE(hzstd_make_heap_allocator(), value);");`;
+        const code = `__c__("return hzstd_text_from_byte(hzstd_make_heap_allocator(), value);");`;
 
         [func, funcId] = this.sr.b.syntheticFunctionFromCode({
           functionTypeId: functionType,

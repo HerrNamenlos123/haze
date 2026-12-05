@@ -67,16 +67,16 @@ fn main(): int {
             }
         }
 
-        let binaryDir = env.get("HAZE_MODULE_BINARY_DIR");
+        let binaryDir = attempt { env.get("HAZE_MODULE_BINARY_DIR")?! } else { sys.panic("HAZE_MODULE_BINARY_DIR is not UTF-8 text") };
         if !binaryDir { raise f"HAZE_MODULE_BINARY_DIR not defined"; }
 
-        let sourceDir = env.get("HAZE_MODULE_SOURCE_DIR");
+        let sourceDir = attempt { env.get("HAZE_MODULE_SOURCE_DIR")?! } else { sys.panic("HAZE_MODULE_SOURCE_DIR is not UTF-8 text") };
         if !sourceDir { raise f"HAZE_MODULE_SOURCE_DIR not defined"; }
 
-        let cCompiler = env.get("HAZE_C_COMPILER");
+        let cCompiler = attempt { env.get("HAZE_C_COMPILER")?! } else { sys.panic("HAZE_C_COMPILER is not UTF-8 text") };
         if !cCompiler { raise f"HAZE_C_COMPILER not defined"; }
 
-        let cxxCompiler = env.get("HAZE_CXX_COMPILER");
+        let cxxCompiler = attempt { env.get("HAZE_CXX_COMPILER")?! } else { sys.panic("HAZE_CXX_COMPILER is not UTF-8 text") };
         if !cxxCompiler { raise f"HAZE_CXX_COMPILER not defined"; }
 
         let repoPath = f"{binaryDir}/SDL";

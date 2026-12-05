@@ -1,0 +1,63 @@
+
+// Files the compiler reads as text are UTF-8 or an error, never U+FFFD in
+// place of the bytes: a source file (FrontendIO.readSourceFile) and a file
+// embed.text embeds (Elaborate, CodeGenerator.normalizeCRLF; both go through
+// decodeTextFile in src/shared/Text.ts). embed.binary keeps any bytes.
+//
+// Regressions it pins (2026-12-05): a source file was decoded lossily, so a
+// Latin-1 byte compiled as U+FFFD; embed.text copied any bytes into a str, so
+// a program held a str that is not UTF-8.
+
+namespace cases_text_files {
+    // `text`, a Latin-1 e-acute (0xE9, not UTF-8), then a newline.
+    fn withLatin1(text: str): Bytes {
+        let latin1: u8 = 233;
+        let buffer = ByteBuffer();
+        buffer.push(text);
+        buffer.push(latin1);
+        buffer.push("\n");
+        buffer.commit();
+        return buffer.cloneBytes();
+    }
+
+    export fn register(s: mut testsuite.Suite) {
+        s.compileFailsWithFiles(
+            "text files: a source file that is not UTF-8 does not compile",
+            [],
+            """
+fn main(): int {
+    return 0;
+}
+""",
+            [testsuite.TestFile { name: "other.hz", content: withLatin1("fn f() {}\n// caf") }],
+            [testsuite.mustHave(errorcodes.Code.FileNotValidText)],
+        );
+
+        s.compileFailsWithFiles(
+            "text files: embed.text of a file that is not UTF-8 does not compile",
+            [],
+            """
+fn main(): int {
+    let text = embed.text("src/latin1.txt");
+    return text.length;
+}
+""",
+            [testsuite.TestFile { name: "latin1.txt", content: withLatin1("caf") }],
+            [testsuite.mustHave(errorcodes.Code.EmbeddedTextNotValidText)],
+        );
+
+        s.runWithFiles(
+            "text files: embed.binary of the same file keeps its bytes",
+            [],
+            """
+fn main(): int {
+    let data = embed.binary("src/latin1.bin");
+    fmt.println(f"{data.length} {data[3] as int}");
+    return 0;
+}
+""",
+            [testsuite.TestFile { name: "latin1.bin", content: withLatin1("caf") }],
+            "5 233\n",
+        );
+    }
+}

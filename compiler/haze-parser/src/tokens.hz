@@ -168,7 +168,7 @@ export enum TK {
 // A token is deliberately a flat, fixed-size value type: the whole token stream
 // is one contiguous []Token allocation, and a token carries only offsets into
 // the source rather than an owned string. Materialising the text is a zero-copy
-// `src.slice(start, end)` and only happens for the few tokens that need it.
+// `cut(src, start, end)` (strings.hz) and only happens for the few tokens that need it.
 export struct Token {
     kind: TK = TK.Invalid;
     start: int = 0;     // byte offset of first char

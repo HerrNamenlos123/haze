@@ -24,6 +24,17 @@ export extern C fn hzstd_str_from_ccstr_ref(data: ccstr): str :: final;
 // current text at any time is cloneString(), a copy, or no copy at all where
 // the text cannot change any more. Built from a `str`, a String borrows it
 // until the first edit, so wrapping a literal costs the object alone.
+//
+// It is text by the same rules as `str` (hzstd_text.h): valid UTF-8, byte
+// offsets, and no operation ever splits a character. Edits at an offset
+// inside a character panic, and a single byte goes in only when it is ASCII,
+// so a String can never hold anything but text. `==` compares contents, with
+// another String or with a str on either side. The read methods are str's,
+// with the same results; where str hands out a part of itself (slice,
+// characterAt), a String hands out a copy (cloneSlice, cloneCharacterAt),
+// because its bytes keep changing. Building new text from it (split,
+// replace, trim, pad) goes through cloneString(), or string() once
+// committed.
 export opaque ref struct String {
     _buffer: ByteBuffer;
 
@@ -72,6 +83,48 @@ export opaque ref struct String {
         this._buffer.commit();
     }
 
+    // The current bytes as a str that is only valid until the next edit:
+    // what the read methods below run str's code on. Never handed out.
+    fn _view(): str {
+        let text = "";
+        __c__("if (this->_buffer._length > 0) { text = HZSTD_STRING((const char*)this->_buffer._data, this->_buffer._length); }");
+        return text;
+    }
+
+    // Panics unless `offset` is in [low, high] and a character boundary.
+    fn _requireBoundary(offset: int, low: int, high: int, operation: ccstr) {
+        let text = this._view();
+        __c__("""
+            hzstd_text_require_in_range(text, offset, low, high, operation);
+            hzstd_text_require_boundary(text, offset, operation);
+        """);
+    }
+
+    fn _requireAscii(value: u8, operation: ccstr) {
+        __c__("hzstd_text_require_ascii(value, operation);");
+    }
+
+    // --- Equality ------------------------------------------------------------
+
+    // Same bytes, whatever the phase; `text == s` works as well as `s == text`.
+    fn operator==(other: String): bool {
+        return this._view() == other._view();
+    }
+
+    fn operator!=(other: String): bool {
+        return this._view() != other._view();
+    }
+
+    fn operator==(other: str): bool {
+        return this._view() == other;
+    }
+
+    fn operator!=(other: str): bool {
+        return this._view() != other;
+    }
+
+    // --- Editing -------------------------------------------------------------
+
     ref mut fn append(string: String) {
         // A copy unless the other text can no longer change: appending a
         // String to itself must read it before it grows.
@@ -84,7 +137,9 @@ export opaque ref struct String {
         return this;
     }
 
+    // One ASCII byte; anything above 0x7F panics (never a whole character).
     ref mut fn append(value: u8) {
+        this._requireAscii(value, "String.append");
         this._buffer.push(value);
         return this;
     }
@@ -97,32 +152,48 @@ export opaque ref struct String {
         return this;
     }
 
+    // Overwrites the character at `index` with an ASCII byte: the byte there
+    // must be a whole character of its own.
     ref mut fn setAt(index: int, value: u8) {
+        this._requireAscii(value, "String.setAt");
+        this._requireBoundary(index, 0, this.length() - 1, "String.setAt");
+        this._requireBoundary(index + 1, 0, this.length(), "String.setAt");
         this._buffer.setAt(index, value);
         return this;
     }
 
+    // The byte at `index`; reading never cares where characters end.
     fn getAt(index: int): u8 {
         return this._buffer.getAt(index);
     }
 
     ref mut fn insert(index: int, value: str) {
+        this._requireBoundary(index, 0, this.length(), "String.insert");
         this._buffer.insert(index, value);
         return this;
     }
 
     ref mut fn insert(index: int, value: u8) {
+        this._requireAscii(value, "String.insert");
+        this._requireBoundary(index, 0, this.length(), "String.insert");
         this._buffer.insert(index, value);
         return this;
     }
 
+    // Removes bytes [index, index + count): whole characters.
     ref mut fn remove(index: int, count: int) {
+        if count < 0 {
+            sys.panic(f"String.remove: the count {count} is negative");
+        }
+        this._requireBoundary(index, 0, this.length(), "String.remove");
+        this._requireBoundary(index + count, index, this.length(), "String.remove");
         this._buffer.remove(index, count);
         return this;
     }
 
     // Drops everything from `length` on.
     ref mut fn truncate(length: int) {
+        this._requireBoundary(length, 0, this.length(), "String.truncate");
         this._buffer.truncate(length);
         return this;
     }
@@ -134,13 +205,16 @@ export opaque ref struct String {
     }
 
     // Moves the bytes [middle, end) to `start`, and [start, middle) after
-    // them, in place (ByteBuffer.rotate).
+    // them, in place (ByteBuffer.rotate). All three are character boundaries.
     ref mut fn rotate(start: int, middle: int, end: int) {
+        this._requireBoundary(start, 0, this.length(), "String.rotate");
+        this._requireBoundary(middle, start, this.length(), "String.rotate");
+        this._requireBoundary(end, middle, this.length(), "String.rotate");
         this._buffer.rotate(start, middle, end);
         return this;
     }
 
-    // `text[i] := v` writes a byte, `text[i].get()` reads one.
+    // `text[i] := v` overwrites like setAt(), `text[i].get()` reads a byte.
     ref mut fn operator[](index: int): StringByteRef {
         return StringByteRef {
             string: this,
@@ -148,86 +222,90 @@ export opaque ref struct String {
         };
     }
 
-    fn startsWith(prefix: str): bool {
-        if prefix.length > this.length() {
-            return false;
-        }
-        for (let i = 0; i < prefix.length; i++) {
-            if this._buffer.getAt(i) != prefix[i] {
-                return false;
-            }
-        }
-        return true;
+    // --- Reading: str's methods on the current text --------------------------
+
+    // The byte at `index`; a negative index counts from the end.
+    fn at(index: int): u8 {
+        let text = this._view();
+        let result: u8 = 0;
+        __c__("result = hzstd_text_at(text, index, \"String.at\");");
+        return result;
     }
 
-    fn endsWith(suffix: str): bool {
-        let len = this.length();
-        if suffix.length > len {
-            return false;
-        }
-        let offset = len - suffix.length;
-        for (let i = 0; i < suffix.length; i++) {
-            if this._buffer.getAt(offset + i) != suffix[i] {
-                return false;
-            }
-        }
-        return true;
+    fn findIndex(search: str, position?: int): int | none {
+        return this._view().findIndex(search, position);
     }
 
-    fn contains(needle: str): bool {
-        let len = this.length();
-        if needle.length == 0 {
-            return true;
-        }
-        if needle.length > len {
-            return false;
-        }
-        for (let start = 0; start <= len - needle.length; start++) {
-            let matches = true;
-            for (let j = 0; j < needle.length; j++) {
-                if this._buffer.getAt(start + j) != needle[j] {
-                    matches = false;
-                    break;
-                }
-            }
-            if matches {
-                return true;
-            }
-        }
-        return false;
+    fn findLastIndex(search: str, position?: int): int | none {
+        return this._view().findLastIndex(search, position);
     }
 
-    // A copy of bytes [start, end); negative positions count from the end.
-    fn cloneSlice(start: int, end?: int): str {
-        if !end {
-            end = this.length();
-        }
-        assert(end);
-        let len = this.length();
+    fn contains(search: str, position?: int): bool {
+        return this._view().contains(search, position);
+    }
 
-        let s = start;
-        let e = end;
+    fn startsWith(search: str, position?: int): bool {
+        return this._view().startsWith(search, position);
+    }
 
-        if s < 0 {
-            s += len;
-        }
-        if e < 0 {
-            e += len;
-        }
+    fn endsWith(search: str, endPosition?: int): bool {
+        return this._view().endsWith(search, endPosition);
+    }
 
-        s = clamp<int>(s, 0, len);
-        e = clamp<int>(e, 0, len);
+    fn isCharacterBoundary(offset: int): bool {
+        return this._view().isCharacterBoundary(offset);
+    }
 
-        if e < s {
-            e = s;
-        }
+    fn nextCharacterOffset(offset: int): int {
+        let text = this._view();
+        let result = 0;
+        __c__("result = hzstd_text_next_character_offset(text, offset, \"String.nextCharacterOffset\");");
+        return result;
+    }
 
-        let result = ByteBuffer(e - s);
-        for (let i = s; i < e; i++) {
-            result.push(this._buffer.getAt(i));
-        }
-        result.commit();
-        return result.string();
+    fn previousCharacterOffset(offset: int): int {
+        let text = this._view();
+        let result = 0;
+        __c__("result = hzstd_text_previous_character_offset(text, offset, \"String.previousCharacterOffset\");");
+        return result;
+    }
+
+    fn countCharacters(): int {
+        return this._view().countCharacters();
+    }
+
+    fn countCharacterOffset(count: int): int {
+        return this._view().countCharacterOffset(count);
+    }
+
+    fn countColumns(): int {
+        return this._view().countColumns();
+    }
+
+    // A copy of the character starting at `offset` (str.characterAt).
+    fn cloneCharacterAt(offset: int): str {
+        let text = this._view();
+        let character = "";
+        __c__("character = hzstd_str_dup(hzstd_text_character_at(text, offset, \"String.cloneCharacterAt\"));");
+        return character;
+    }
+
+    // A copy of bytes [start, end), with str.slice's rules: a negative
+    // position counts from the end, positions clamp to the text, and an end
+    // inside a character panics.
+    fn cloneSlice(start?: int, end?: int): str {
+        let text = this._view();
+        let part = "";
+        __c__("""
+            part = hzstd_text_slice(text,
+                                    start.tag == 0 ? start.as_tag_0 : 0, start.tag == 0,
+                                    end.tag == 0 ? end.as_tag_0 : 0, end.tag == 0,
+                                    "String.cloneSlice");
+            if (part.length > 0) {
+                part = hzstd_str_dup(part);
+            }
+        """);
+        return part;
     }
 }
 
@@ -241,6 +319,7 @@ export struct StringByteRef {
         return this.string.getAt(this.index);
     }
 
+    // String.setAt(): an ASCII byte over a character of one byte.
     fn operator:=(value: u8) {
         this.string.setAt(this.index, value);
     }
@@ -255,25 +334,5 @@ namespace fmt {
         // committed". Formatting must not mutate what it formats -- a
         // document line has to stay editable after being rendered.
         format_to(writer, value.cloneString(), args);
-    }
-}
-namespace unicode {
-    /**
-     * {@link compareAlphabetically} for two Strings. Reads both texts where
-     * they are, in either phase of their buffers: nothing is copied, and the
-     * texts never leave this call.
-     *
-     * @example
-     * lines.sortByAlphabet(); // a []String: uses this
-     */
-    export fn compareAlphabetically(a: String, b: String, options: CollationOptions = {}): int {
-        let result = 0;
-        let numeric = options.numeric;
-        __c__("""
-            hzstd_str_t textA = HZSTD_STRING((const char*)a->_buffer._data, a->_buffer._length);
-            hzstd_str_t textB = HZSTD_STRING((const char*)b->_buffer._data, b->_buffer._length);
-            result = haze_unicode_compare_alphabetically(textA, textB, numeric);
-        """);
-        return result;
     }
 }

@@ -495,7 +495,10 @@ export function makeStackArrayDatatypeAvailable(
   length: bigint,
   mutability: EDatatypeMutability,
   storage: EStorageClass,
-  sourceloc: SourceLoc
+  sourceloc: SourceLoc,
+  // `[N]T` before instantiation: N's GenericParameterDatatype (see
+  // FixedArrayDatatypeDef.lengthParameter); `length` is then 0.
+  lengthParameter: Semantic.TypeDefId | null = null
 ): Semantic.TypeUseId {
   // Interned by the element's definition AND storage class. The element's
   // mutability is deliberately not part of the key (see ffba18fc), but its
@@ -510,7 +513,8 @@ export function makeStackArrayDatatypeAvailable(
     if (
       cachedElemUse.type !== resolvedElemUse.type ||
       cachedElemUse.storage !== resolvedElemUse.storage ||
-      type.length !== length
+      type.length !== length ||
+      type.lengthParameter !== lengthParameter
     ) {
       continue;
     }
@@ -523,7 +527,8 @@ export function makeStackArrayDatatypeAvailable(
     variant: Semantic.ENode.FixedArrayDatatype,
     datatype: datatype,
     length: length,
-    concrete: isTypeConcrete(sr, datatype),
+    lengthParameter: lengthParameter,
+    concrete: lengthParameter === null && isTypeConcrete(sr, datatype),
     syntheticFields: [lengthFieldId],
   });
   sr.fixedArrayTypeCache.push(typeId);

@@ -350,22 +350,22 @@ fn main(): int {
             [
                 testsuite.TestFile {
                     name: "a.hz",
-                    source: """
+                    content: Bytes("""
 from shapes import Props, Box;
 fn makeA(): () => Props { return () => { return Props { x: 1 }; }; }
 fn boxA(): Box<Props> { return Box<Props> { v: Props { x: 3 } }; }
-""",
+"""),
                 },
                 testsuite.TestFile {
                     name: "b.hz",
-                    source: """
+                    content: Bytes("""
 from shapes import Props, Box;
 fn makeB(): () => Props { return () => { return Props { x: 2 }; }; }
 // Takes what a.hz produced: one file's callable type has to BE the other's,
 // not merely convert to it.
 fn roundTrip(f: () => Props): () => Props { return f; }
 fn boxB(b: Box<Props>): int { return b.v.x; }
-""",
+"""),
                 },
             ],
             """

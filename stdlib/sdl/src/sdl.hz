@@ -22,7 +22,11 @@ namespace ffi {
 	extern C fn haze_sdl_takeGlobalHotkey(): bool :: final;
 	extern C fn haze_sdl_moveWindowToTray(window: SDL_Window, tray: SDL_Tray): void :: final;
 	extern C fn haze_sdl_setWindowCorners(window: SDL_Window, corners: int): void :: final;
-	extern C fn haze_sdl_getPrefPath(org: str, app: str): str :: final;
+	extern C noemit struct haze_sdl_pref_path_t {
+		isText: bool;
+		path: str;
+	};
+	extern C fn haze_sdl_getPrefPath(org: str, app: str): haze_sdl_pref_path_t :: final;
 
 	extern C fn haze_sdl_init(platformDecorations: bool): bool :: final;
 	extern C fn haze_sdl_terminate(): void :: final;
@@ -118,12 +122,14 @@ namespace ffi {
 		pointer: HazeSdlPointerFn;
 	}
 
-	// Duplicates a C string into an owned, GC'd Haze str -- needed because
-	// SDL's SDL_TextInputEvent.text points into a buffer SDL owns and reuses
-	// across events, so it's only valid for the duration of this exact
-	// trampoline call. hazeTextInputDispatch below copies it immediately via
-	// this before the string ever reaches a Haze-level queue.
-	extern C fn hzstd_cstr_dup(data: cstr): str :: final;
+	// Copies a C string into an owned, GC'd Haze str, what is not UTF-8 in
+	// it becoming U+FFFD -- needed because SDL's SDL_TextInputEvent.text
+	// points into a buffer SDL owns and reuses across events, so it's only
+	// valid for the duration of this exact trampoline call.
+	// hazeTextInputDispatch below copies it immediately via this before the
+	// string ever reaches a Haze-level queue; getError() copies SDL's
+	// message, which can quote a name from the system.
+	extern C fn hzstd_str_from_shown_cstr(allocator: Allocator, data: ccstr): str :: final;
 
 	extern C fn haze_sdl_register_trampolines(t: haze_sdl_trampolines_t): void :: final;
 	export extern C fn haze_sdl_set_window_event_userdata(window: SDL_Window, userdata: cptr): void :: final;
@@ -221,7 +227,7 @@ namespace ffi {
 	}
 
 	export fn getError(): str {
-		return hzstd_str_from_ccstr_ref(SDL_GetError());
+		return hzstd_str_from_shown_cstr(Alloc.heap(), SDL_GetError());
 	}
 
 	export fn consumeWindowSizeChanged(window: SDL_Window): bool {
@@ -635,12 +641,12 @@ extern C fn hazeTextInputDispatch(ctx: Context, userdata: cptr, text: ccstr): vo
 	do unsafe {
 		let window: Window = uninitialized;
 		__c__("window = userdata;");
-		// hzstd_cstr_dup only reads its argument (to copy it) despite taking
-		// a non-const char*, so dropping the const here is safe. Copied out here,
-		// not inside the closure below: inline C cannot name a capture.
-		let mutableText: cstr = uninitialized;
-		__c__("mutableText = (char*)text;");
-		let copied = ffi.hzstd_cstr_dup(mutableText);
+		// Copied out here, not inside the closure below: inline C cannot name
+		// a capture, and Alloc.heap() needs the context Context.init sets up.
+		// SDL gives UTF-8; anything else becomes U+FFFD, so that typing never
+		// ends the program.
+		let copied = "";
+		__c__("copied = hzstd_str_from_shown_cstr(hzstd_make_heap_allocator(), text);");
 		Context.init(ctx, () => {
 			let e = TextInputEvent { text: copied };
 			window.dispatchTextInput(e);
@@ -1414,6 +1420,12 @@ export fn takeGlobalHotkey(): bool {
 	return ffi.haze_sdl_takeGlobalHotkey();
 }
 
-export fn prefPath(org: str, app: str): str {
-	return ffi.haze_sdl_getPrefPath(org, app);
+// SDL's folder for the app's preferences, ending in a separator; "" when SDL
+// cannot name one, TextError.InvalidUtf8 when its path is not text.
+export fn prefPath(org: str, app: str): Result<str, TextError> {
+	let found = ffi.haze_sdl_getPrefPath(org, app);
+	if !found.isText {
+		return Result<str, TextError>.Err(TextError.InvalidUtf8);
+	}
+	return Result<str, TextError>.Ok(found.path);
 }

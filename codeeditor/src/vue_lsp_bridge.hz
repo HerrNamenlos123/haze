@@ -670,7 +670,8 @@ export fn reapRetiredProcesses() {
 export opaque ref struct VueLspBridge {
     _lsp: language_server_protocol.Context<VueInitializationOptions>;
     _tsserverProcess: process.Process;
-    _tsserverInputBuffer: str = "";
+    // What came from tsserver and is no whole message yet.
+    _tsserverInputBuffer: Bytes;
     _tsserverNextSeq: int = 0;
     _logAllRequests: bool = false;
 
@@ -824,6 +825,7 @@ export opaque ref struct VueLspBridge {
         let bridge = VueLspBridge {
             _lsp: lsp,
             _tsserverProcess: tsserverProcess,
+            _tsserverInputBuffer: Bytes(),
             _projectRootPath: args.projectRoot,
             _documentReady: rx.reactive<bool>(false),
         };
@@ -1166,7 +1168,7 @@ export opaque ref struct VueLspBridge {
         }
 
         // tsserver always counts UTF-16 code units.
-        let tsserverOffset = unicode.utf16UnitsBefore(lineText, byteColumn);
+        let tsserverOffset = language_server_protocol.utf16UnitsBefore(lineText, byteColumn);
         // The LSP side may have negotiated byte offsets instead.
         let lspCharacter = this._lsp.characterFromByteOffset(lineText, byteColumn);
 
@@ -1231,7 +1233,7 @@ export opaque ref struct VueLspBridge {
             return;
         }
         // tsserver always counts UTF-16 code units, never bytes.
-        let tsserverOffset = unicode.utf16UnitsBefore(lineText, byteColumn);
+        let tsserverOffset = language_server_protocol.utf16UnitsBefore(lineText, byteColumn);
         let argsNode = json.encodeToJsonNode<DefinitionArgs>({
             file: filepath, line: line + 1, offset: tsserverOffset + 1,
         });
@@ -1277,7 +1279,7 @@ export opaque ref struct VueLspBridge {
         let args = CompletionInfoArgs {
             file: filepath,
             line: line + 1,
-            offset: unicode.utf16UnitsBefore(lineText, byteColumn) + 1,
+            offset: language_server_protocol.utf16UnitsBefore(lineText, byteColumn) + 1,
             triggerKind: retrigger ? 3 : (triggerCharacter.length > 0 ? 2 : 1),
         };
         if triggerCharacter.length > 0 {
@@ -1331,7 +1333,7 @@ export opaque ref struct VueLspBridge {
         let argsNode = json.encodeToJsonNode<CompletionDetailsArgs>({
             file: filepath,
             line: line + 1,
-            offset: unicode.utf16UnitsBefore(lineText, byteColumn) + 1,
+            offset: language_server_protocol.utf16UnitsBefore(lineText, byteColumn) + 1,
             entryNames: [identifier],
         });
         if !argsNode {
@@ -1415,7 +1417,7 @@ export opaque ref struct VueLspBridge {
     // A diagnostic's column in bytes, given the text of its line.
     fn byteColumn(diagnostic: ServerDiagnostic, lineText: str, character: int): int {
         if diagnostic.fromTsServer {
-            return unicode.offsetFromUtf16Units(lineText, character);
+            return language_server_protocol.offsetFromUtf16Units(lineText, character);
         }
         return this._lsp.byteOffsetFromCharacter(lineText, character);
     }
@@ -1600,16 +1602,20 @@ export opaque ref struct VueLspBridge {
             this._flushPendingOpens();
         }
 
-        let stderr = this._tsserverProcess.readStderr();
-        if stderr.length > 0 {
-            fmt.println("tsserver stderr: ", stderr);
+        let stderr = this._tsserverProcess.readStderrText();
+        if !stderr {
+            fmt.println("tsserver stderr: bytes that are not UTF-8");
+            this._tsserverProcess.readStderrBinary();
+        }
+        else if (stderr as str).length > 0 {
+            fmt.println("tsserver stderr: ", stderr as str);
         }
 
-        let stdout = this._tsserverProcess.readStdout();
+        let stdout = this._tsserverProcess.readStdoutBinary();
         if stdout.length == 0 {
             return;
         }
-        this._tsserverInputBuffer = this._tsserverInputBuffer + stdout;
+        this._tsserverInputBuffer = this._tsserverInputBuffer.concat(stdout);
 
         while true {
             let framed = language_server_protocol.extractFramedMessage(this._tsserverInputBuffer);
@@ -1617,7 +1623,12 @@ export opaque ref struct VueLspBridge {
                 return;
             }
             this._tsserverInputBuffer = framed.remaining;
-            this._handleTsServerMessage(framed.message);
+            let message = framed.body.decodeText({ normalize: false });
+            if !message {
+                fmt.println("tsserver: a message is not UTF-8");
+                continue;
+            }
+            this._handleTsServerMessage(message as str);
         }
     }
 
@@ -1631,7 +1642,7 @@ export opaque ref struct VueLspBridge {
         if this._logAllRequests {
             fmt.println(f"ts-> {message}");
         }
-        this._tsserverProcess.writeStdin(message + "\n");
+        this._tsserverProcess.writeStdinText(message + "\n");
     }
 
     fn _handleTsServerMessage(message: str) {

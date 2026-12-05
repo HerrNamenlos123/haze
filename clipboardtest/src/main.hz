@@ -17,6 +17,14 @@ __c__("#include <gc/gc.h>");
 let failures = 0;
 let checks = 0;
 
+// The text, or a panic when the bytes are not UTF-8.
+fn textOf(text: Result<str, TextError>): str {
+    if !text {
+        sys.panic("not UTF-8");
+    }
+    return text;
+}
+
 fn check(condition: bool, label: str) {
     checks = checks + 1;
     if !condition {
@@ -102,7 +110,7 @@ fn shell(command: str): bool {
 
 fn capture(command: str): str {
     let result = process.runCaptured("sh", ["-c", command]);
-    return result.stdoutResult;
+    return textOf(result.stdoutText());
 }
 
 // A foreign copy is noticed asynchronously; give it a moment.

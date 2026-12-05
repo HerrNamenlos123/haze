@@ -21,6 +21,7 @@
 
 import { EVariableContext } from "../shared/common";
 import type { SourceLoc } from "../shared/Errors";
+import type { NotTextAt } from "../shared/Text";
 import { Semantic } from "../Semantic/SemanticTypes";
 import type { LineTable } from "./EditLog";
 import type { FileIndex, IndexEntry, Location, Span } from "./Protocol";
@@ -33,6 +34,11 @@ export type SourceText = {
   version: number | null;
   hash: string;
   lines: LineTable;
+  /**
+   * Where a file read from disk stops being UTF-8, or null. `text` is then a
+   * lossy decode, for the editor's features; the build refuses the file.
+   */
+  notTextAt: NotTextAt | null;
 };
 
 /** How far from a declaration's start its name is looked for. */

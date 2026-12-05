@@ -30,7 +30,16 @@ const DIGITS: str = "0123456789";
 const HEX_DIGITS: str = "0123456789abcdef";
 
 export nocopy struct JsonWriter {
-    buf: mut String;
+    buf: ByteBuffer;
+
+    // Escaped bytes above 0x7F (`\x`, octal, a `\u` code point's UTF-8)
+    // wait here until they make one whole UTF-8 character, which then goes
+    // out as text: a string literal's value is UTF-8, or the literal is an
+    // error (`literalProblem`, set by the string being written).
+    pending: [4]u8 = [0, 0, 0, 0];
+    pendingCount: int = 0;
+    pendingNeed: int = 0;
+    literalProblem: str = "";
 
     fn length(): int {
         return this.buf.length();
@@ -61,70 +70,70 @@ export nocopy struct JsonWriter {
 
     // `{"variant":"<variant>"`: how every AST node begins.
     mut fn node(variant: str) {
-        this.buf.append("{\"variant\":\"");
-        this.buf.append(variant);
-        this.buf.append(b"\"");
+        this.buf.push("{\"variant\":\"");
+        this.buf.push(variant);
+        this.buf.push(b"\"");
     }
 
     // `{` of an object that has no variant.
     mut fn object() {
-        this.buf.append(b"{");
+        this.buf.push(b"{");
     }
 
     // `"<name>":`, the first key of an object without a variant.
     mut fn firstKey(name: str) {
-        this.buf.append(b"\"");
-        this.buf.append(name);
-        this.buf.append("\":");
+        this.buf.push(b"\"");
+        this.buf.push(name);
+        this.buf.push("\":");
     }
 
     // `,"<name>":`, any later key.
     mut fn key(name: str) {
-        this.buf.append(",\"");
-        this.buf.append(name);
-        this.buf.append("\":");
+        this.buf.push(",\"");
+        this.buf.push(name);
+        this.buf.push("\":");
     }
 
     mut fn end() {
-        this.buf.append(b"}");
+        this.buf.push(b"}");
     }
 
     mut fn array() {
-        this.buf.append(b"[");
+        this.buf.push(b"[");
     }
 
     mut fn endArray() {
-        this.buf.append(b"]");
+        this.buf.push(b"]");
     }
 
     mut fn comma() {
-        this.buf.append(b",");
+        this.buf.push(b",");
     }
 
     // --- Values -------------------------------------------------------------
 
     mut fn nullValue() {
-        this.buf.append("null");
+        this.buf.push("null");
     }
 
     mut fn boolValue(v: bool) {
-        if v { this.buf.append("true"); }
-        else { this.buf.append("false"); }
+        if v { this.buf.push("true"); }
+        else { this.buf.push("false"); }
     }
 
     mut fn intValue(v: int) {
-        this.buf.appendFmt(v);
+        this.buf.pushFmt(v);
     }
 
     mut fn stringValue(v: str) {
-        this.buf.append(b"\"");
+        this.buf.push(b"\"");
         this.escapedRun(v, 0, v.length, false);
-        this.buf.append(b"\"");
+        this.buf.push(b"\"");
     }
 
     // A string value written in pieces: openString, stringPart..., closeString.
     mut fn openString() {
-        this.buf.append(b"\"");
+        this.buf.push(b"\"");
     }
 
     mut fn stringPart(v: str) {
@@ -132,7 +141,7 @@ export nocopy struct JsonWriter {
     }
 
     mut fn closeString() {
-        this.buf.append(b"\"");
+        this.buf.push(b"\"");
     }
 
     mut fn keyString(name: str, v: str) { this.key(name); this.stringValue(v); }
@@ -155,13 +164,14 @@ export nocopy struct JsonWriter {
     // With `collapseBraces`, `{{` and `}}` are one brace each: f-string text
     // keeps them doubled in the token so it can stay a slice of the source.
     mut fn escapedRun(v: str, start: int, end: int, collapseBraces: bool) {
+        this.requireWholeCharacter();
         let chunkStart = start;
         let i = start;
         while i < end {
             let c = v[i];
             if c >= 32 && c != 34 && c != 92 {
                 if collapseBraces && (c == b"{" || c == b"}") && i + 1 < end && v[i + 1] == c {
-                    this.buf.append(v.slice(chunkStart, i + 1));
+                    this.buf.push(Bytes(v).slice(chunkStart, i + 1));
                     i += 2;
                     chunkStart = i;
                     continue;
@@ -169,47 +179,108 @@ export nocopy struct JsonWriter {
                 i++;
                 continue;
             }
-            if i > chunkStart { this.buf.append(v.slice(chunkStart, i)); }
+            if i > chunkStart { this.buf.push(Bytes(v).slice(chunkStart, i)); }
             this.escapeSpecial(c);
             i++;
             chunkStart = i;
         }
-        if end > chunkStart { this.buf.append(v.slice(chunkStart, end)); }
+        if end > chunkStart { this.buf.push(Bytes(v).slice(chunkStart, end)); }
     }
 
     // A byte that JSON does not allow inside a string as it is.
     mut fn escapeSpecial(c: u8) {
-        if c == 34 { this.buf.append("\\\""); }
-        else if c == 92 { this.buf.append("\\\\"); }
-        else if c == 10 { this.buf.append("\\n"); }
-        else if c == 9 { this.buf.append("\\t"); }
-        else if c == 13 { this.buf.append("\\r"); }
-        else if c == 8 { this.buf.append("\\b"); }
-        else if c == 12 { this.buf.append("\\f"); }
+        if c == 34 { this.buf.push("\\\""); }
+        else if c == 92 { this.buf.push("\\\\"); }
+        else if c == 10 { this.buf.push("\\n"); }
+        else if c == 9 { this.buf.push("\\t"); }
+        else if c == 13 { this.buf.push("\\r"); }
+        else if c == 8 { this.buf.push("\\b"); }
+        else if c == 12 { this.buf.push("\\f"); }
         else {
             // Other control characters: \u00XX.
-            this.buf.append("\\u00");
-            this.buf.append(HEX_DIGITS[(c as int) / 16]);
-            this.buf.append(HEX_DIGITS[(c as int) % 16]);
+            this.buf.push("\\u00");
+            this.buf.push(HEX_DIGITS[(c as int) / 16]);
+            this.buf.push(HEX_DIGITS[(c as int) % 16]);
         }
     }
 
     // One decoded byte of a string literal, escaped. `\x` and octal escapes
-    // denote raw bytes (String.fromCharCode in the reference parser); a
-    // value past 255 (`\777`) is dropped, as the reference drops it.
+    // denote raw bytes; an octal value past 255 (`\777`) is no byte at all.
     mut fn escapedByte(v: int) {
-        if v >= 0 && v <= 255 {
+        if v > 255 {
+            this.literalProblem = "an octal escape is larger than one byte (\\377)";
+            return;
+        }
+        if v >= 128 && v <= 255 {
+            this.pendingByte(v as u8);
+            return;
+        }
+        this.requireWholeCharacter();
+        if v >= 0 && v <= 127 {
             let c = v as u8;
             if c >= 32 && c != 34 && c != 92 {
-                this.buf.append(c);
+                this.buf.push(c);
                 return;
             }
             this.escapeSpecial(c);
         }
     }
 
+    // An escaped byte above 0x7F: kept until its character is whole.
+    mut fn pendingByte(v: u8) {
+        if this.pendingCount == 0 {
+            if v >= 0xC2 && v <= 0xDF { this.pendingNeed = 2; }
+            else if v >= 0xE0 && v <= 0xEF { this.pendingNeed = 3; }
+            else if v >= 0xF0 && v <= 0xF4 { this.pendingNeed = 4; }
+            else {
+                this.literalProblem = "its escaped bytes are not UTF-8";
+                return;
+            }
+            this.pending[0] = v;
+            this.pendingCount = 1;
+            return;
+        }
+        if v > 0xBF {
+            this.literalProblem = "its escaped bytes are not UTF-8";
+            this.pendingCount = 0;
+            return;
+        }
+        this.pending[this.pendingCount] = v;
+        this.pendingCount++;
+        if this.pendingCount < this.pendingNeed {
+            return;
+        }
+        let bytes = ByteBuffer(4);
+        for (let i = 0; i < this.pendingCount; i++) {
+            bytes.push(this.pending[i]);
+        }
+        bytes.commit();
+        this.pendingCount = 0;
+        // Overlong forms and surrogates are not UTF-8 either.
+        let text = bytes.bytes().decodeText({ normalize: false });
+        if text {
+            let character: str = text;
+            this.buf.push(character);
+        }
+        else {
+            this.literalProblem = "its escaped bytes are not UTF-8";
+        }
+    }
+
+    // Whatever comes next is not an escaped continuation byte.
+    mut fn requireWholeCharacter() {
+        if this.pendingCount > 0 {
+            this.literalProblem = "its escaped bytes end inside a UTF-8 character";
+            this.pendingCount = 0;
+        }
+    }
+
     // A code point from `\u` / `\U`, as UTF-8.
     mut fn escapedCodepoint(cp: int) {
+        if (cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF {
+            this.literalProblem = "a \\u escape names a surrogate or no code point at all";
+            return;
+        }
         if cp < 0x80 {
             this.escapedByte(cp);
             return;
@@ -234,13 +305,13 @@ export nocopy struct JsonWriter {
     // A string literal's value, written straight from its source text: the
     // delimiters are stripped, the text is trimmed and unescaped (strings.hz
     // has the rules) and escaped again for JSON, all in one pass with no
-    // intermediate string.
-    mut fn literalString(raw: str, delimiters: int) {
+    // intermediate string. "" when the value is UTF-8, else what is wrong.
+    mut fn literalString(raw: str, delimiters: int): str {
         if raw.length < delimiters * 2 {
-            this.buf.append("\"\"");
-            return;
+            this.buf.push("\"\"");
+            return "";
         }
-        this.unescapedString(raw.slice(delimiters, raw.length - delimiters), false);
+        return this.unescapedString(cut(raw, delimiters, raw.length - delimiters), false);
     }
 
     // The value of a string body (delimiters already gone) as a JSON string.
@@ -251,9 +322,11 @@ export nocopy struct JsonWriter {
     // `}}` pairs are collapsed on the way, exactly as collapsing them first
     // would: a pair is two braces, so it never touches the trimmed
     // whitespace, a hex or octal digit, or a backslash.
-    mut fn unescapedString(raw: str, collapseBraces: bool) {
+    mut fn unescapedString(raw: str, collapseBraces: bool): str {
         let s = trimStringBody(raw);
-        this.buf.append(b"\"");
+        this.buf.push(b"\"");
+        this.literalProblem = "";
+        this.pendingCount = 0;
 
         let i = 0;
         let chunkStart = 0;
@@ -317,7 +390,9 @@ export nocopy struct JsonWriter {
         }
 
         if s.length > chunkStart { this.escapedRun(s, chunkStart, s.length, collapseBraces); }
-        this.buf.append(b"\"");
+        this.requireWholeCharacter();
+        this.buf.push(b"\"");
+        return this.literalProblem;
     }
 
     // --- Numbers ------------------------------------------------------------
@@ -329,9 +404,9 @@ export nocopy struct JsonWriter {
     mut fn decimalString(dec: str) {
         let first = 0;
         while first < dec.length - 1 && dec[first] == b"0" { first++; }
-        this.buf.append(b"\"");
-        this.buf.append(dec.slice(first));
-        this.buf.append(b"\"");
+        this.buf.push(b"\"");
+        this.buf.push(dec.slice(first));
+        this.buf.push(b"\"");
     }
 
     // Hex digits (no 0x) as a decimal JSON string. Values may exceed 64 bits
@@ -340,22 +415,22 @@ export nocopy struct JsonWriter {
     mut fn hexAsDecimalString(hex: str) {
         let first = 0;
         while first < hex.length && hex[first] == b"0" { first++; }
-        this.buf.append(b"\"");
+        this.buf.push(b"\"");
 
         if hex.length - first <= 15 {
             let v = 0;
             for (let i = first; i < hex.length; i++) {
                 v = v * 16 + hexDigitOrZero(hex[i]);
             }
-            this.buf.appendFmt(v);
-            this.buf.append(b"\"");
+            this.buf.pushFmt(v);
+            this.buf.push(b"\"");
             return;
         }
 
         // Most significant digit first, starting from 0: for each hex digit,
         // value = value * 16 + digit, carrying into new leading digits.
         let at = this.buf.length();
-        this.buf.append(b"0");
+        this.buf.push(b"0");
         for (let i = first; i < hex.length; i++) {
             let carry = hexDigitOrZero(hex[i]);
             for (let j = this.buf.length() - 1; j >= at; j--) {
@@ -368,7 +443,7 @@ export nocopy struct JsonWriter {
                 carry = carry / 10;
             }
         }
-        this.buf.append(b"\"");
+        this.buf.push(b"\"");
     }
 
     // A float literal's digits as a JSON number, the way
@@ -389,10 +464,10 @@ export nocopy struct JsonWriter {
 
         let first = 0;
         while first < intPart.length - 1 && intPart[first] == b"0" { first++; }
-        this.buf.append(intPart.slice(first));
+        this.buf.push(intPart.slice(first));
         if end > 0 {
-            this.buf.append(b".");
-            this.buf.append(frac.slice(0, end));
+            this.buf.push(b".");
+            this.buf.push(frac.slice(0, end));
         }
     }
 }

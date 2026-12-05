@@ -3,6 +3,7 @@ import text_document
 import textedit_behavior
 import vim_behavior
 import ui_components
+import language_server_protocol
 
 // One open file: its document, editing engine, syntax colouring, scroll
 // position, caret, undo history and language-server state.
@@ -393,12 +394,12 @@ let documentPositionAt = (pointer: Vec2): Vec2i => {
     let column = 0;
     let cell = 0;
     while column < lineText.length {
-        let width = unicode.clusterColumnWidth(lineText, column);
+        let width = lineText.characterAt(column).countColumns();
         if cell + width > displayColumn {
             break;
         }
         cell = cell + width;
-        column = unicode.nextClusterOffset(lineText, column);
+        column = lineText.nextCharacterOffset(column);
     }
     let maxColumn = texteditBehavior.maxColumn(lineIndex);
     if column > maxColumn { column = maxColumn; }
@@ -417,7 +418,7 @@ let pointerInsideLine = (pointer: Vec2, lineIndex: int): bool => {
     if localX < 0.0 {
         return false;
     }
-    return ((localX / charSize.x) as int) < unicode.displayWidth(doc.lineText(lineIndex));
+    return ((localX / charSize.x) as int) < doc.lineText(lineIndex).countColumns();
 };
 
 let isWordPositionAt = (pos: Vec2i): bool => {
@@ -844,11 +845,11 @@ let applyServerEdits = (edits: []TextEditUtf16) => {
         let startLine = vim_behavior.clampInt(edit.startLine, 0, lastLine);
         let endLine = vim_behavior.clampInt(edit.endLine, startLine, lastLine);
         let start: Vec2i = {
-            x: unicode.offsetFromUtf16Units(doc.lineText(startLine), edit.startUtf16),
+            x: language_server_protocol.offsetFromUtf16Units(doc.lineText(startLine), edit.startUtf16),
             y: startLine,
         };
         let end: Vec2i = {
-            x: unicode.offsetFromUtf16Units(doc.lineText(endLine), edit.endUtf16),
+            x: language_server_protocol.offsetFromUtf16Units(doc.lineText(endLine), edit.endUtf16),
             y: endLine,
         };
         texteditBehavior.replaceRangeWith(textedit_behavior.Range { start: start, end: end },
@@ -912,7 +913,7 @@ let acceptCompletion = (position: int) => {
     let start = completion.anchor;
     // A member of a possibly-undefined object replaces the dot with "?.".
     if entry.replaceStartUtf16 >= 0 {
-        let spanStart = unicode.offsetFromUtf16Units(doc.lineText(caret.y), entry.replaceStartUtf16);
+        let spanStart = language_server_protocol.offsetFromUtf16Units(doc.lineText(caret.y), entry.replaceStartUtf16);
         if spanStart < start {
             start = spanStart;
         }
@@ -1699,7 +1700,7 @@ let applyPendingReveal = computed(() => {
     let byteStart = rx.get(nav.byteStart);
     let byteColumn = byteStart >= 0
         ? vim_behavior.clampInt(byteStart, 0, doc.lineLength(line))
-        : unicode.offsetFromUtf16Units(doc.lineText(line), rx.get(nav.utf16Offset));
+        : language_server_protocol.offsetFromUtf16Units(doc.lineText(line), rx.get(nav.utf16Offset));
     let target: Vec2i = { x: byteColumn, y: line };
     let byteEnd = vim_behavior.clampInt(rx.get(nav.byteEnd), 0, doc.lineLength(line));
     if rx.get(vimOn) {

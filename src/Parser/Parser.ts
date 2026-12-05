@@ -3762,11 +3762,78 @@ class ASTBuilder extends HazeParserListener {
 
     // --- unescape ---
 
+    // A literal's value is UTF-8 text. `\x` and octal escapes are raw bytes:
+    // those above 0x7F wait in `pending` until they make one whole UTF-8
+    // character. `\u` / `\U` name a code point, which goes through the same
+    // path as its UTF-8 bytes. The native parser (json.hz, JsonWriter) applies
+    // the same rules.
+    const notValidText = (problem: string) =>
+      new CompilerError(
+        `This string literal is not valid text: ${problem}`,
+        sourceloc,
+        HazeErrorCode.StringLiteralNotValidText
+      );
     let out = "";
+    const pending: number[] = [];
+    let pendingNeed = 0;
+    const requireWholeCharacter = () => {
+      if (pending.length > 0) {
+        throw notValidText("its escaped bytes end inside a UTF-8 character");
+      }
+    };
+    const escapedByte = (v: number) => {
+      if (v > 255) {
+        throw notValidText("an octal escape is larger than one byte (\\377)");
+      }
+      if (v < 0x80) {
+        requireWholeCharacter();
+        out += String.fromCharCode(v);
+        return;
+      }
+      if (pending.length === 0) {
+        if (v >= 0xc2 && v <= 0xdf) {
+          pendingNeed = 2;
+        } else if (v >= 0xe0 && v <= 0xef) {
+          pendingNeed = 3;
+        } else if (v >= 0xf0 && v <= 0xf4) {
+          pendingNeed = 4;
+        } else {
+          throw notValidText("its escaped bytes are not UTF-8");
+        }
+      } else if (v > 0xbf) {
+        throw notValidText("its escaped bytes are not UTF-8");
+      }
+      pending.push(v);
+      if (pending.length < pendingNeed) {
+        return;
+      }
+      try {
+        // Overlong forms and surrogates are not UTF-8 either. ignoreBOM keeps
+        // an escaped U+FEFF, which the decoder would otherwise drop.
+        out += new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+          new Uint8Array(pending)
+        );
+      } catch {
+        throw notValidText("its escaped bytes are not UTF-8");
+      }
+      pending.length = 0;
+    };
+    const escapedCodepoint = (cp: number) => {
+      if ((cp >= 0xd8_00 && cp <= 0xdf_ff) || cp > 0x10_ff_ff) {
+        throw notValidText(
+          "a \\u escape names a surrogate or no code point at all"
+        );
+      }
+      for (const b of new TextEncoder().encode(String.fromCodePoint(cp))) {
+        escapedByte(b);
+      }
+    };
+
     for (let i = 0; i < raw.length; i++) {
       const c = raw[i];
 
       if (c !== "\\") {
+        requireWholeCharacter();
         out += c;
         continue;
       }
@@ -3782,25 +3849,25 @@ class ASTBuilder extends HazeParserListener {
 
       switch (n) {
         case "b":
-          out += "\b";
+          escapedByte(8);
           break;
         case "t":
-          out += "\t";
+          escapedByte(9);
           break;
         case "n":
-          out += "\n";
+          escapedByte(10);
           break;
         case "f":
-          out += "\f";
+          escapedByte(12);
           break;
         case "r":
-          out += "\r";
+          escapedByte(13);
           break;
         case "\\":
-          out += "\\";
+          escapedByte(92);
           break;
         case '"':
-          out += '"';
+          escapedByte(34);
           break;
 
         case "x": {
@@ -3812,7 +3879,7 @@ class ASTBuilder extends HazeParserListener {
               HazeErrorCode.InvalidXEscape
             );
           }
-          out += String.fromCharCode(Number.parseInt(hex, 16));
+          escapedByte(Number.parseInt(hex, 16));
           i += 2;
           break;
         }
@@ -3826,7 +3893,7 @@ class ASTBuilder extends HazeParserListener {
               HazeErrorCode.InvalidUEscape
             );
           }
-          out += String.fromCharCode(Number.parseInt(hex, 16));
+          escapedCodepoint(Number.parseInt(hex, 16));
           i += 4;
           break;
         }
@@ -3840,7 +3907,7 @@ class ASTBuilder extends HazeParserListener {
               HazeErrorCode.InvalidUEscape2
             );
           }
-          out += String.fromCodePoint(Number.parseInt(hex, 16));
+          escapedCodepoint(Number.parseInt(hex, 16));
           i += 8;
           break;
         }
@@ -3858,7 +3925,7 @@ class ASTBuilder extends HazeParserListener {
                 break;
               }
             }
-            out += String.fromCharCode(Number.parseInt(oct, 8));
+            escapedByte(Number.parseInt(oct, 8));
           } else {
             throw new CompilerError(
               `Unknown escape: \\${n}`,
@@ -3869,6 +3936,7 @@ class ASTBuilder extends HazeParserListener {
         }
       }
     }
+    requireWholeCharacter();
 
     return out;
   }
@@ -4036,8 +4104,12 @@ class ASTBuilder extends HazeParserListener {
   }
 
   exitFStringCommon(ctx: SingleFStringContext | TripleFStringContext) {
+    // The stack changes only once the f-string is built. An exit that throws
+    // (a literal that is not valid text) is run once more by ANTLR while the
+    // error unwinds (exitRule in the enclosing rule's `finally`, before the
+    // context was popped); it must find the stack as it was and throw again.
     const start = this.getMark(ctx);
-    const produced = this.stack.splice(start);
+    const produced = this.stack.slice(start);
 
     let allocator: ASTExpr | null = null;
     const exprs = produced;
@@ -4052,6 +4124,7 @@ class ASTBuilder extends HazeParserListener {
       allocator
     );
 
+    this.stack.length = start;
     this.stack.push(result);
   }
 

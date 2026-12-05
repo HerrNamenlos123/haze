@@ -21,8 +21,15 @@ import {
   ModuleType,
 } from "../shared/Config";
 import { EPrimitive, type NameSet, primitiveToString } from "../shared/common";
-import { assert, GeneralError, InternalError, type SourceLocNotNull } from "../shared/Errors";
-import { normalizeLineEndings } from "../shared/Text";
+import { HazeErrorCode } from "../shared/ErrorCodes";
+import {
+  assert,
+  CompilerError,
+  GeneralError,
+  InternalError,
+  type SourceLocNotNull,
+} from "../shared/Errors";
+import { decodeTextFile, normalizeLineEndings } from "../shared/Text";
 import { requestSync } from "../Parser/SyncBridge";
 import { OutputWriter } from "./OutputWriter";
 
@@ -55,58 +62,46 @@ function rawPointerMemberIndex(
   return index;
 }
 
-function escapeStringForC(str: string): [string, number] {
-  let escaped = "";
-  let byteLength = 0;
-
-  for (const char of str) {
-    const code = char.codePointAt(0);
-    if (code === undefined) {
-      continue;
-    }
-
-    switch (char) {
-      case '"':
-        escaped += '\\"';
-        byteLength += 1;
-        break;
-      case "\\":
-        escaped += "\\\\";
-        byteLength += 1;
-        break;
-      case "\n":
-        escaped += "\\n";
-        byteLength += 1;
-        break;
-      case "\r":
-        escaped += "\\r";
-        byteLength += 1;
-        break;
-      case "\t":
-        escaped += "\\t";
-        byteLength += 1;
-        break;
-      case "\0":
-        escaped += "\\0";
-        byteLength += 1;
-        break;
-      default:
-        if (code >= 0x20 && code <= 0x7e) {
-          // Printable ASCII
-          escaped += char;
-          byteLength += 1;
-        } else if (code <= 0xff_ff) {
-          escaped += `\\u${code.toString(16).padStart(4, "0")}`;
-          byteLength += Buffer.from(char).length;
-        } else {
-          // code > 0xffff, surrogate pair
-          escaped += `\\U${code.toString(16).padStart(8, "0")}`;
-          byteLength += Buffer.from(char).length;
-        }
-    }
+/**
+ * How each byte is spelled inside a C string literal. Printable ASCII stands
+ * for itself except `"`, `\` and `?` (`??=` and friends are trigraphs under
+ * -std=c11); \n \t \r are spelled by name; every other byte is a 3-digit
+ * octal escape. Never \x: it is greedy and would swallow a following hex
+ * digit. Never \u: C forbids it below U+00A0 and maps it through the
+ * execution character set, where a Haze string is its UTF-8 bytes.
+ */
+const C_BYTE_SPELLING: readonly string[] = (() => {
+  const named = new Map([
+    ['"', '\\"'],
+    ["\\", "\\\\"],
+    ["?", "\\?"],
+    ["\n", "\\n"],
+    ["\t", "\\t"],
+    ["\r", "\\r"],
+  ]);
+  const spelling: string[] = [];
+  for (let b = 0; b < 256; b++) {
+    const c = String.fromCharCode(b);
+    spelling.push(
+      named.get(c) ??
+        (b >= 0x20 && b <= 0x7e ? c : `\\${b.toString(8).padStart(3, "0")}`)
+    );
   }
+  return spelling;
+})();
 
-  return [escaped, byteLength];
+/** A string as the inside of a C string literal, and its length in bytes. */
+function escapeStringForC(str: string): [string, number] {
+  assert(
+    !/\p{Cs}/u.test(str),
+    "a string for C holds a lone surrogate, which is no text"
+  );
+  const bytes = Buffer.from(str, "utf8");
+  let escaped = "";
+  for (const b of bytes) {
+    escaped += C_BYTE_SPELLING[b];
+  }
+  return [escaped, bytes.length];
 }
 
 class CodeGenerator {
@@ -282,14 +277,28 @@ class CodeGenerator {
     }
   }
 
-  private normalizeCRLF(buffer: Buffer, isBinary: boolean): Buffer {
+  private normalizeCRLF(
+    buffer: Buffer,
+    isBinary: boolean,
+    filename: string
+  ): Buffer {
     if (isBinary) {
       // For binary files, don't modify anything
       return buffer;
     }
 
     // A text file is text: its line endings are normalized like source code.
-    return Buffer.from(normalizeLineEndings(buffer.toString("utf8")), "utf8");
+    // Elaboration checked it is UTF-8; this read is a second one, and a file
+    // changed in between is refused the same way, never decoded lossily.
+    const decoded = decodeTextFile(buffer);
+    if ("notTextAt" in decoded) {
+      throw new CompilerError(
+        "This file is not valid UTF-8 text",
+        { filename: filename, start: decoded.notTextAt },
+        HazeErrorCode.FileNotValidText
+      );
+    }
+    return Buffer.from(normalizeLineEndings(decoded.text), "utf8");
   }
 
   private buildEmbeddedFileFunctionMap() {
@@ -473,11 +482,8 @@ class CodeGenerator {
    *
    * A string literal, not a `{ 0x.., ... }` list: every list element is an
    * initializer expression clang has to parse, which was 11% of haze-notes'
-   * clang time. Inside the literal, printable ASCII stands for itself except
-   * `"`, `\` and `?` (`??=` and friends are trigraphs under -std=c11); \n \t \r
-   * are spelled by name; every other byte is a 3-digit octal escape. Never \x:
-   * it is greedy and would swallow a following hex digit. Literals are split
-   * after each \n byte and before a line would pass 120 columns; adjacent
+   * clang time. Each byte is spelled as C_BYTE_SPELLING says. Literals are
+   * split after each \n byte and before a line would pass 120 columns; adjacent
    * literals are joined after escapes are read, so a split is always safe.
    * The array gets one trailing NUL that nothing reads (the size is separate).
    *
@@ -495,19 +501,8 @@ class CodeGenerator {
         spelling: new Uint8Array(256 * 4),
         length: new Uint8Array(256),
       };
-      const named = new Map([
-        ['"', '\\"'],
-        ["\\", "\\\\"],
-        ["?", "\\?"],
-        ["\n", "\\n"],
-        ["\t", "\\t"],
-        ["\r", "\\r"],
-      ]);
       for (let b = 0; b < 256; b++) {
-        const c = String.fromCharCode(b);
-        const s =
-          named.get(c) ??
-          (b >= 0x20 && b <= 0x7e ? c : `\\${b.toString(8).padStart(3, "0")}`);
+        const s = C_BYTE_SPELLING[b];
         for (let k = 0; k < s.length; k++) {
           escapes.spelling[b * 4 + k] = s.charCodeAt(k);
         }
@@ -585,7 +580,11 @@ class CodeGenerator {
 
     // Read the file content and normalize line endings for text files
     const rawContent = readFileSync(embeddedFile.absolutePath);
-    const fileContent = this.normalizeCRLF(rawContent, embeddedFile.isBinary);
+    const fileContent = this.normalizeCRLF(
+      rawContent,
+      embeddedFile.isBinary,
+      embeddedFile.absolutePath
+    );
 
     let head =
       "// ------------------------------------------------------------------\n";
@@ -3346,7 +3345,7 @@ class CodeGenerator {
 
         tempWriter.write(index.temp);
         outWriter.write(
-          `HZSTD_STRING_GET_BYTE(${e.out.get()}, ${index.out.get()})`
+          `hzstd_text_byte(${e.out.get()}, ${index.out.get()})`
         );
         return { out: outWriter, temp: tempWriter };
       }

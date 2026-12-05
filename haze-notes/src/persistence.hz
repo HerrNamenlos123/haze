@@ -132,8 +132,7 @@ ref struct DocumentLoad {
             this.fail(f"cannot open {this.path}");
             return true;
         }
-        let headText: str = head;
-        if !isHznote(Bytes(headText)) {
+        if !isHznote(head as Bytes) {
             this.notANote = true;
             this.fail(f"{this.path} is not a note");
             return true;

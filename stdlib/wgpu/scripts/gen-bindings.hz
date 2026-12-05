@@ -937,16 +937,16 @@ fn generateBindings(args: GenArgs): Result<none, fs.Error> {
 
 fn generate(): int {
     attempt {
-        let binaryDir = env.get("HAZE_MODULE_BINARY_DIR");
+        let binaryDir = attempt { env.get("HAZE_MODULE_BINARY_DIR")?! } else { sys.panic("HAZE_MODULE_BINARY_DIR is not UTF-8 text") };
         if !binaryDir { raise f"HAZE_MODULE_BINARY_DIR not defined"; }
 
-        let autogenDir = env.get("HAZE_MODULE_AUTOGEN_DIR");
+        let autogenDir = attempt { env.get("HAZE_MODULE_AUTOGEN_DIR")?! } else { sys.panic("HAZE_MODULE_AUTOGEN_DIR is not UTF-8 text") };
         if !autogenDir { raise f"HAZE_MODULE_AUTOGEN_DIR not defined"; }
 
-        let tempDir = env.get("HAZE_MODULE_TMP_DIR");
+        let tempDir = attempt { env.get("HAZE_MODULE_TMP_DIR")?! } else { sys.panic("HAZE_MODULE_TMP_DIR is not UTF-8 text") };
         if !tempDir { raise f"HAZE_MODULE_TMP_DIR not defined"; }
 
-        let workspaceDir = env.get("HAZE_WORKSPACE_DIR");
+        let workspaceDir = attempt { env.get("HAZE_WORKSPACE_DIR")?! } else { sys.panic("HAZE_WORKSPACE_DIR is not UTF-8 text") };
         if !workspaceDir { raise f"HAZE_WORKSPACE_DIR not defined"; }
 
         let filepath = f"{workspaceDir}/wgpu/bin/include/webgpu.h";

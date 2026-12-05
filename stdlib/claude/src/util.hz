@@ -60,6 +60,29 @@ fn toUsize(value: int): usize {
     return zero;
 }
 
+// A tool's message for a person to read: bytes that are not UTF-8 show as
+// U+FFFD.
+fn lossyText(bytes: Bytes): str {
+    let text = bytes.decodeText({ replaceInvalid: true });
+    if !text {
+        sys.panic("a decode that replaces invalid bytes never fails");
+    }
+    return text;
+}
+
+// The end of `text`, at most `limit` bytes of it, starting at a character
+// boundary.
+fn lastCharacters(text: str, limit: int): str {
+    let start = text.length - limit;
+    if start <= 0 {
+        return text;
+    }
+    while !text.isCharacterBoundary(start) {
+        start++;
+    }
+    return text.slice(start);
+}
+
 // ── JSON: reading ───────────────────────────────────────────────────────────
 
 // The field `key` of an object, or none if `node` is not an object, the key is
@@ -565,7 +588,7 @@ export fn makePrivate(path: str): bool {
 }
 
 // Canonical path with symlinks resolved, or the input unchanged when the path
-// does not exist yet.
+// does not exist yet. Panics when the real path is not UTF-8 text.
 export fn realpath(path: str): str {
     let result = ccffi.haze_claude_realpath(Alloc.heap(), path);
     if !result.ok {
@@ -581,9 +604,11 @@ export ref struct HeadTail {
 }
 
 // The first and last `limit` bytes of a file, without reading the middle.
-// Returns none if the file cannot be read. When the file is smaller than
-// 2*limit, `head` holds all of it and `tail` is empty -- so scanning both never
-// sees a byte twice.
+// Returns none if the file cannot be read or is not UTF-8 text. When the file
+// is at most `limit` bytes, `head` holds all of it and `tail` is empty; the
+// windows never overlap, so scanning both never sees a byte twice. Neither
+// window splits a character: the head can end a little earlier, and the tail
+// start a little later.
 export fn readHeadTail(path: str, limit: int): HeadTail | none {
     let result = ccffi.haze_claude_read_head_tail(Alloc.heap(), path, limit);
     if !result.ok {
@@ -626,7 +651,8 @@ export fn machineArch(): str {
     return ccffi.haze_claude_arch(Alloc.heap());
 }
 
-// Every `NAME=value` in this process's environment.
+// Every `NAME=value` in this process's environment. Panics when one is not
+// UTF-8 text: the child could not be given the same environment then.
 //
 // `process.spawn` does not merge: an `env` array replaces the child's
 // environment outright. A child that inherited nothing would have no PATH, no
@@ -690,11 +716,11 @@ export fn spawnEnvironment(overrides: []str, remove: []str): []str {
 }
 
 export fn homeDirectory(): str {
-    let home = env.get("HOME");
+    let home = attempt { env.get("HOME")?! } else { sys.panic("HOME is not UTF-8 text") };
     if home {
         return home;
     }
-    let userProfile = env.get("USERPROFILE");
+    let userProfile = attempt { env.get("USERPROFILE")?! } else { sys.panic("USERPROFILE is not UTF-8 text") };
     if userProfile {
         return userProfile;
     }
@@ -705,7 +731,7 @@ export fn homeDirectory(): str {
 // everything the CLI persists, and pointing it somewhere else is how this
 // module keeps several signed-in accounts side by side (see auth.hz).
 export fn defaultConfigDir(): str {
-    let configured = env.get("CLAUDE_CONFIG_DIR");
+    let configured = attempt { env.get("CLAUDE_CONFIG_DIR")?! } else { sys.panic("CLAUDE_CONFIG_DIR is not UTF-8 text") };
     if configured {
         if configured.length > 0 {
             return configured;
@@ -730,55 +756,36 @@ export fn joinPath(base: str, child: str): str {
 
 // The final segment of a path.
 export fn baseName(path: str): str {
-    let start = 0;
-    for (let i = 0; i < path.length; i++) {
-        let byte = path.slice(i, i + 1);
-        if byte == "/" || byte == "\\" {
-            start = i + 1;
-        }
-    }
-    return path.slice(start, path.length);
+    return path.slice(lastSeparator(path) + 1, path.length);
 }
 
 // Everything before the final segment, or "" when there is no separator.
 export fn dirName(path: str): str {
-    let cut = -1;
-    for (let i = 0; i < path.length; i++) {
-        let byte = path.slice(i, i + 1);
-        if byte == "/" || byte == "\\" {
-            cut = i;
-        }
-    }
+    let cut = lastSeparator(path);
     if cut <= 0 {
         return "";
     }
     return path.slice(0, cut);
 }
 
+// Where the last / or \ is, or -1.
+fn lastSeparator(path: str): int {
+    let cut = lastIndexOf(path, "/");
+    let back = lastIndexOf(path, "\\");
+    return back > cut ? back : cut;
+}
+
 // ── Small string helpers ────────────────────────────────────────────────────
 
-// Byte index of the first occurrence of `needle`, or -1. `str` has no
-// indexOf(), and several parsers here need positions rather than a bool.
+// Byte offset of the first occurrence of `needle`, or -1: str.findIndex with
+// the -1 the parsers here compare against.
 export fn indexOf(haystack: str, needle: str): int {
     return indexOfFrom(haystack, needle, 0);
 }
 
 export fn indexOfFrom(haystack: str, needle: str, start: int): int {
-    if needle.length == 0 {
-        return start;
-    }
-    if needle.length > haystack.length {
-        return -1;
-    }
-    let first = start;
-    if first < 0 {
-        first = 0;
-    }
-    let last = haystack.length - needle.length;
-    for (let i = first; i <= last; i++) {
-        if haystack.slice(i, i + needle.length) == needle {
-            return i;
-        }
+    if let found = haystack.findIndex(needle, start < 0 ? 0 : start) {
+        return found;
     }
     return -1;
 }
@@ -790,8 +797,8 @@ export fn equalsIgnoringAsciiCase(a: str, b: str): bool {
         return false;
     }
     for (let i = 0; i < a.length; i++) {
-        let x = a.slice(i, i + 1);
-        let y = b.slice(i, i + 1);
+        let x = a[i];
+        let y = b[i];
         if x != y && asciiLower(x) != asciiLower(y) {
             return false;
         }
@@ -799,24 +806,17 @@ export fn equalsIgnoringAsciiCase(a: str, b: str): bool {
     return true;
 }
 
-fn asciiLower(byte: str): str {
-    const upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    const lower = "abcdefghijklmnopqrstuvwxyz";
-    let at = indexOf(upper, byte);
-    if at < 0 {
-        return byte;
+fn asciiLower(byte: u8): u8 {
+    if byte >= 65 && byte <= 90 {
+        return byte + (32 as u8);
     }
-    return lower.slice(at, at + 1);
+    return byte;
 }
 
+// Byte offset of the last occurrence of `needle`, or -1 (str.findLastIndex).
 export fn lastIndexOf(haystack: str, needle: str): int {
-    if needle.length == 0 {
-        return haystack.length;
-    }
-    for (let i = haystack.length - needle.length; i >= 0; i--) {
-        if haystack.slice(i, i + needle.length) == needle {
-            return i;
-        }
+    if let found = haystack.findLastIndex(needle) {
+        return found;
     }
     return -1;
 }
@@ -826,19 +826,17 @@ export fn lastIndexOf(haystack: str, needle: str): int {
 export fn splitLines(text: str): []str {
     let lines: []str = [];
     let start = 0;
-    for (let i = 0; i < text.length; i++) {
-        if text.slice(i, i + 1) == "\n" {
-            let end = i;
-            if end > start && text.slice(end - 1, end) == "\r" {
-                end = end - 1;
-            }
-            lines.push(text.slice(start, end));
-            start = i + 1;
+    // CRLF is one character, so a line ends at a character that is either.
+    for (let i = 0; i < text.length; i = text.nextCharacterOffset(i)) {
+        let character = text.characterAt(i);
+        if character == "\n" || character == "\r\n" {
+            lines.push(text.slice(start, i));
+            start = i + character.length;
         }
     }
     if start < text.length {
         let end = text.length;
-        if end > start && text.slice(end - 1, end) == "\r" {
+        if text.endsWith("\r") && end - 1 >= start {
             end = end - 1;
         }
         lines.push(text.slice(start, end));

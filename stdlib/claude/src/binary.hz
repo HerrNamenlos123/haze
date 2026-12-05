@@ -69,7 +69,7 @@ export fn executableName(): str {
 
 // Searches PATH for an executable, the way a shell would.
 export fn whichExecutable(name: str): str | none {
-    let path = env.get("PATH");
+    let path = attempt { env.get("PATH")?! } else { sys.panic("PATH is not UTF-8 text") };
     if !path {
         return none;
     }
@@ -147,7 +147,11 @@ export fn binaryVersion(path: str): str | none {
     if result.exitCode != 0 {
         return none;
     }
-    let text = result.stdoutResult.trim();
+    let output = result.stdoutText();
+    if !output {
+        return none;
+    }
+    let text = (output as str).trim();
     if text.length == 0 {
         return none;
     }
@@ -289,8 +293,8 @@ export fn isVersionNumber(text: str): bool {
     let dots = 0;
     let digitsInGroup = 0;
     for (let i = 0; i < text.length; i++) {
-        let byte = text.slice(i, i + 1);
-        if byte == "." {
+        let byte = text[i];
+        if byte == 46 {
             if digitsInGroup == 0 {
                 return false;
             }
@@ -298,8 +302,7 @@ export fn isVersionNumber(text: str): bool {
             digitsInGroup = 0;
             continue;
         }
-        // `str` supports only == and != , so digit-ness is a lookup.
-        if indexOf("0123456789", byte) < 0 {
+        if byte < 48 || byte > 57 {
             return false;
         }
         digitsInGroup = digitsInGroup + 1;

@@ -16,20 +16,13 @@ namespace ffi {
         hzstd_fs_error_code_out_of_memory,
         hzstd_fs_error_code_not_empty, // a directory that still holds entries
         hzstd_fs_error_code_busy, // locked by another holder
+        hzstd_fs_error_code_invalid_encoding, // a name the system gave is not UTF-8 text
     };
 
     extern C noemit struct hzstd_fs_error_t {
         code: hzstd_fs_error_code_t;
         message: str;
     };
-
-    extern C noemit struct hzstd_read_file_text_result_t {
-        data: str;
-        error: hzstd_fs_error_t;
-    };
-
-    extern C fn hzstd_read_file_text(allocator: Allocator, path: str): hzstd_read_file_text_result_t :: final;
-    extern C fn hzstd_read_file_binary(allocator: Allocator, path: str, buffer: cptr, length: int): hzstd_fs_error_t :: final;
 
     extern C fn hzstd_write_file_text(allocator: Allocator, path: str, input: str): hzstd_fs_error_t :: final;
     extern C fn hzstd_create_file_text(allocator: Allocator, path: str, input: str): hzstd_fs_error_t :: final;
@@ -111,6 +104,7 @@ namespace ffi {
     extern C noemit struct hzstd_dir_entry_t {
         valid: bool;
         is_dir: bool;
+        name_is_text: bool;
         name: str;
     };
 
@@ -135,6 +129,10 @@ export namespace fs {
         NotEmpty,
         // Locked by another holder (tryLockFile, lockFile).
         Busy,
+        // Not text: a file that is not valid UTF-8 (readText,
+        // FileReader.text), or a path the system gave that is not
+        // (realPath).
+        InvalidEncoding,
     }
 
     fn mapErrorEnum(error: ffi.hzstd_fs_error_code_t): Error {
@@ -174,52 +172,79 @@ export namespace fs {
         else if error == ffi.hzstd_fs_error_code_busy {
             return Error.Busy;
         }
+        else if error == ffi.hzstd_fs_error_code_invalid_encoding {
+            return Error.InvalidEncoding;
+        }
 
         // If this ever triggers, C and Haze enums are out of sync.
         sys.panic("libc haze mappings out of sync");
     }
 
 
-    export fn readText(path: str) {
-        return readText(Alloc.heap(), path);
-    }
-
-    export fn readText(allocator: Allocator, path: str): Result<str, Error> {
-        let result = ffi.hzstd_read_file_text(allocator, path);
-        if result.error.code == ffi.hzstd_fs_error_code_none {
-            return Result<str, Error>.Ok(result.data);
+    /**
+     * The whole file as text: read to its end in binary mode, then decoded
+     * by Bytes.decodeText() with `options` (CRLF and a lone CR become LF,
+     * the byte order mark is dropped). A file that is not UTF-8 is
+     * `Error.InvalidEncoding`, unless `options.replaceInvalid`.
+     */
+    export fn readText(path: str, options: TextOptions = {}): Result<str, Error> {
+        let opened = openReadSized(path);
+        if opened is Error {
+            return Result<str, Error>.Err(opened);
         }
-        else {
-            return Result<str, Error>.Err(mapErrorEnum(result.error.code));
+        let file = opened;
+        let reading = FileReading(file.handle, file.size);
+        let readErr = reading.readAll();
+        if readErr != Error.None {
+            return Result<str, Error>.Err(readErr);
         }
+        return reading.text(options);
     }
 
-    export fn readBinary(path: str) {
-        return readBinary(Alloc.heap(), path);
+    /** readText(), with the text copied into memory from `allocator`. */
+    export fn readText(allocator: Allocator, path: str, options: TextOptions = {}): Result<str, Error> {
+        let read = readText(path, options);
+        if !read {
+            return read;
+        }
+        let text: str = read;
+        let copy = "";
+        __c__("""
+            if (text.length > 0) {
+                char* data = (char*)hzstd_allocate_unscanned(allocator, (size_t)text.length, "str");
+                memcpy(data, text.data, (size_t)text.length);
+                copy = HZSTD_STRING(data, text.length);
+            }
+        """);
+        return Result<str, Error>.Ok(copy);
     }
 
+    /** The whole file's bytes, read to its end. */
+    export fn readBinary(path: str): Result<Bytes, Error> {
+        let opened = openReadSized(path);
+        if opened is Error {
+            return Result<Bytes, Error>.Err(opened);
+        }
+        let file = opened;
+        let reading = FileReading(file.handle, file.size);
+        let readErr = reading.readAll();
+        if readErr != Error.None {
+            return Result<Bytes, Error>.Err(readErr);
+        }
+        return Result<Bytes, Error>.Ok(reading.bytes());
+    }
+
+    /** readBinary(), with the bytes copied into memory from `allocator`. */
     export fn readBinary(allocator: Allocator, path: str): Result<Bytes, Error> {
-        let stat = fs.statFile(path);
-        if !stat {
-            return Result<Bytes, Error>.Err(Error.NotFound);
+        let read = readBinary(path);
+        if !read {
+            return read;
         }
-
-        if stat.size == 0 {
-            return Bytes();
-        }
-        
-        // One allocation of exactly the file's size, read into directly; the
-        // commit below hands it out as Bytes without a copy.
-        let buffer = ByteBuffer(stat.size);
-        let ptr = buffer._appendUninitialized(stat.size);
-        let result = ffi.hzstd_read_file_binary(allocator, path, ptr, buffer.length());
-        if result.code == ffi.hzstd_fs_error_code_none {
-            buffer.commit();
-            return Result<Bytes, Error>.Ok(buffer.bytes());
-        }
-        else {
-            return Result<Bytes, Error>.Err(mapErrorEnum(result.code));
-        }
+        let bytes: Bytes = read;
+        let copy = ByteBuffer.fixed(bytes.length, allocator);
+        copy.push(bytes);
+        copy.commit();
+        return Result<Bytes, Error>.Ok(copy.bytes());
     }
 
     export fn writeBinary(path: str, data: Bytes) {
@@ -356,77 +381,111 @@ export namespace fs {
     //
     // readText() reads a whole file in one call, which for a large file is a
     // stall of however long that takes. A FileReader reads it a piece at a
-    // time -- readSome() as often as fits, until done() -- into one buffer
-    // the size of the file, and hands it over as text at the end: the same
-    // result as readText(), without the one long call.
+    // time -- readSome() as often as fits, until done() -- into one buffer,
+    // and hands it over as text or bytes at the end: the same result as
+    // readText() and readBinary(), without the one long call.
     //
-    // The file is read as large as it was when opened. close() when giving up
-    // early; text() closes it itself.
-    export opaque ref struct FileReader {
+    // It reads until a read finds nothing more, in binary mode: a file that
+    // grows or shrinks while it is read is read as it ends up, never cut at
+    // the length it had when opened, and never at a 0x1A byte (which ends a
+    // text-mode read on Windows). The length at opening only sizes the buffer,
+    // one byte larger, so that the read that finds the end needs no room of
+    // its own.
+    //
+    // close() when giving up early; text() and bytes() close it themselves.
+    // What reading one open file holds: its handle and the bytes read so far.
+    // A FileReader holds one; the whole-file reads (readText, readBinary,
+    // readHead) keep theirs on the stack, so that they allocate nothing but
+    // the bytes. Its methods are FileReader's, below. Exported only because a
+    // private struct cannot be the type of an exported struct's member
+    // (ledger); FileReader is the API.
+    export nocopy struct FileReading {
         handle: cptr;
-        buffer: cptr;
-        size: int;
-        position: int = 0;
+        _buffer: ByteBuffer;
+        _atEnd: bool = false;
         closed: bool = false;
 
-        fn constructor(handle: cptr, size: int): mut FileReader {
-            let buffer = none as cptr;
-            if size > 0 {
-                // Never holds pointers, so the collector need not scan it.
-                __c__("buffer = hzstd_heap_allocate_unscanned((size_t)size, \"FileReader buffer\");");
-            }
-            return FileReader { handle: handle, buffer: buffer, size: size };
+        fn constructor(handle: cptr, sizeHint: int): FileReading {
+            let room = sizeHint < 0 ? 1 : sizeHint + 1;
+            return FileReading { handle: handle, _buffer: ByteBuffer(room) };
         }
 
+        // Whether a read found the end of the file.
         fn done(): bool {
-            return this.position >= this.size;
+            return this._atEnd;
         }
 
-        // Reads up to `maxBytes` more.
-        mut fn readSome(maxBytes: int): Error {
+        // The bytes read so far.
+        fn length(): int {
+            return this._buffer.length();
+        }
+
+        // Reads up to `maxBytes` more (at least one byte is asked for).
+        fn readSome(maxBytes: int): Error {
             if this.closed {
                 return Error.IOError;
             }
-            let want = this.size - this.position;
-            if maxBytes < want {
-                want = maxBytes;
-            }
-            if want <= 0 {
+            if this._atEnd {
                 return Error.None;
             }
+            let length = this._buffer.length();
+            if this._buffer.capacity() == length {
+                // Full: grows geometrically, however much is asked for.
+                this._buffer.reserve(length + 1);
+            }
+            let room = this._buffer.capacity() - length;
+            let want = maxBytes < 1 ? 1 : maxBytes;
+            if want > room {
+                want = room;
+            }
+            let dest = this._buffer._appendUninitialized(want);
             let got = 0;
             let err = do unsafe {
-                let dest = none as cptr;
                 let gotPtr = none as cptr;
-                let buffer = this.buffer;
-                let position = this.position;
-                __c__("dest = (char *)buffer + position; gotPtr = &got;");
+                __c__("gotPtr = &got;");
                 ffi.hzstd_file_read_some(Alloc.heap(), this.handle, dest, want, gotPtr)
             };
+            this._buffer.truncate(length + got);
             if err.code != ffi.hzstd_fs_error_code_none {
                 return mapErrorEnum(err.code);
             }
             if got == 0 {
-                // The file shrank since it was opened: it ends here.
-                this.size = this.position;
+                this._atEnd = true;
             }
-            this.position = this.position + got;
             return Error.None;
         }
 
-        // Everything read, as text -- the file, once done(). Closes it.
-        mut fn text(): str {
-            this.close();
-            let result = "";
-            if this.position > 0 {
-                let buffer = this.buffer;
-                let length = this.position;
-                __c__("result = HZSTD_STRING((const char *)buffer, length);");
+        // Reads everything that is left; closes the file on an error.
+        fn readAll(): Error {
+            while !this._atEnd {
+                // As much as fits: readSome never reads past the room it has.
+                let err = this.readSome(1073741824);
+                if err != Error.None {
+                    this.close();
+                    return err;
+                }
             }
-            return result;
+            return Error.None;
         }
 
-        mut fn close(): Error {
+        // Everything read, as bytes -- the file, once done(). Closes it.
+        fn bytes(): Bytes {
+            this.close();
+            this._buffer.commit();
+            return this._buffer.bytes();
+        }
+
+        // Everything read, as text (Bytes.decodeText() with `options`) --
+        // the file, once done(). Closes it.
+        fn text(options: TextOptions = {}): Result<str, Error> {
+            let decoded = this.bytes().decodeText(options);
+            if !decoded {
+                return Result<str, Error>.Err(Error.InvalidEncoding);
+            }
+            return Result<str, Error>.Ok(decoded as str);
+        }
+
+        fn close(): Error {
             if this.closed {
                 return Error.None;
             }
@@ -439,7 +498,66 @@ export namespace fs {
         }
     }
 
+    export opaque ref struct FileReader {
+        _reading: FileReading;
+
+        fn constructor(handle: cptr, sizeHint: int): mut FileReader {
+            return FileReader { _reading: FileReading(handle, sizeHint) };
+        }
+
+        // Whether a read found the end of the file.
+        fn done(): bool {
+            return this._reading.done();
+        }
+
+        // The bytes read so far.
+        fn length(): int {
+            return this._reading.length();
+        }
+
+        // Reads up to `maxBytes` more (at least one byte is asked for).
+        mut fn readSome(maxBytes: int): Error {
+            return this._reading.readSome(maxBytes);
+        }
+
+        // Reads everything that is left; closes the file on an error.
+        mut fn readAll(): Error {
+            return this._reading.readAll();
+        }
+
+        // Everything read, as bytes -- the file, once done(). Closes it.
+        mut fn bytes(): Bytes {
+            return this._reading.bytes();
+        }
+
+        // Everything read, as text (Bytes.decodeText() with `options`) --
+        // the file, once done(). Closes it.
+        mut fn text(options: TextOptions = {}): Result<str, Error> {
+            return this._reading.text(options);
+        }
+
+        mut fn close(): Error {
+            return this._reading.close();
+        }
+    }
+
+    // A regular file, opened for a FileReader; anything else (a directory, a
+    // named pipe) is NotAFile.
     export fn openRead(path: str): mut FileReader | Error {
+        let opened = openReadSized(path);
+        if opened is Error {
+            return opened;
+        }
+        let file = opened;
+        return FileReader(file.handle, file.size);
+    }
+
+    struct OpenedFile {
+        handle: cptr;
+        size: int;
+    }
+
+    fn openReadSized(path: str): OpenedFile | Error {
         let handle = none as cptr;
         let size = 0;
         let err = do unsafe {
@@ -451,38 +569,29 @@ export namespace fs {
         if err.code != ffi.hzstd_fs_error_code_none {
             return mapErrorEnum(err.code);
         }
-        return FileReader(handle, size);
+        return OpenedFile { handle: handle, size: size };
     }
 
-    // The first `maxBytes` bytes of the file at `path` as text, or all of it
-    // when it is shorter, without reading (or making room for) the rest: what
-    // a check of a file's kind by its first bytes needs, however large the
-    // file is.
-    export fn readHead(path: str, maxBytes: int): Result<str, Error> {
-        let handle = none as cptr;
-        let size = 0;
-        let err = do unsafe {
-            let outHandle = none as cptr;
-            let outSize = none as cptr;
-            __c__("outHandle = &handle; outSize = &size;");
-            ffi.hzstd_file_open_read(Alloc.heap(), path, outHandle, outSize)
-        };
-        if err.code != ffi.hzstd_fs_error_code_none {
-            return Result<str, Error>.Err(mapErrorEnum(err.code));
+    // The first `maxBytes` bytes of the file at `path`, or all of it when it
+    // is shorter, without reading (or making room for) the rest: what a
+    // check of a file's kind by its first bytes needs, however large the
+    // file is. Bytes, not text: the cut can fall inside a character.
+    export fn readHead(path: str, maxBytes: int): Result<Bytes, Error> {
+        let opened = openReadSized(path);
+        if opened is Error {
+            return Result<Bytes, Error>.Err(opened);
         }
-        let length = size < maxBytes ? size : maxBytes;
-        if length < 0 {
-            length = 0;
-        }
-        let reader = FileReader(handle, length);
-        while !reader.done() {
-            let readErr = reader.readSome(length);
+        let file = opened;
+        let limit = maxBytes < 0 ? 0 : maxBytes;
+        let reading = FileReading(file.handle, file.size < limit ? file.size : limit);
+        while !reading.done() && reading.length() < limit {
+            let readErr = reading.readSome(limit - reading.length());
             if readErr != Error.None {
-                reader.close();
-                return Result<str, Error>.Err(readErr);
+                reading.close();
+                return Result<Bytes, Error>.Err(readErr);
             }
         }
-        return Result<str, Error>.Ok(reader.text());
+        return Result<Bytes, Error>.Ok(reading.bytes());
     }
 
     // ── Streaming writes ────────────────────────────────────────────────────
@@ -821,23 +930,33 @@ export namespace fs {
     //          nothing.
     //   name - the entry's own file name, without any directory part. It lives in
     //          the listing's arena (see listDir), not in a heap block of its own.
-    // `path()` is `dir + "/" + name`.
+    //          none when the name is not UTF-8 text (on Linux a name can be any
+    //          bytes, on Windows UTF-16 with an unpaired surrogate): the entry is
+    //          there, but a Haze path cannot name it.
+    // `path()` is `dir + "/" + name`, none when name is.
     export struct DirEntry {
         dir: str;
-        name: str;
+        name: str | none;
         isFile: bool;
         isDirectory: bool;
 
-        // The entry's full path, joined with "/" on every system. Allocates one
-        // string on the heap; call it only for the entries whose path is used.
-        fn path(): str {
-            return f"{this.dir}/{this.name}";
+        // The entry's full path, joined with "/" on every system; none when its
+        // name is not text. Allocates one string on the heap; call it only for
+        // the entries whose path is used.
+        fn path(): str | none {
+            if let name = this.name {
+                return f"{this.dir}/{name}";
+            }
+            return none;
         }
 
         // The same, allocated from `allocator`: a recursive scan can put every
         // path it needs into the arena it lists into.
-        fn path(allocator: Allocator): str {
-            return fmt.formatWithAllocator(allocator, this.dir, "/", this.name);
+        fn path(allocator: Allocator): str | none {
+            if let name = this.name {
+                return fmt.formatWithAllocator(allocator, this.dir, "/", name);
+            }
+            return none;
         }
     }
 
@@ -866,9 +985,13 @@ export namespace fs {
         }
         let entries: []DirEntry = [];
         while let e = ffi.hzstd_read_next_dir_entry(r.handle, allocator); e.valid {
+            let name: str | none = none;
+            if e.name_is_text {
+                name = e.name;
+            }
             entries.push(DirEntry {
                 dir: path,
-                name: e.name,
+                name: name,
                 isFile: !e.is_dir,
                 isDirectory: e.is_dir,
             });

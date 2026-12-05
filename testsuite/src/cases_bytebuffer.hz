@@ -197,8 +197,16 @@ abcdefabcdef
         s.run(
             "bytebuffer: a str handed to a child process is read by its length, not to a NUL",
             """
+// The text, or a panic when the bytes are not UTF-8.
+fn textOf(text: Result<str, TextError>): str {
+    if !text {
+        sys.panic("not UTF-8");
+    }
+    return text;
+}
+
 fn workDir(): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if !dir {
         sys.panic("HAZE_TEST_WORKDIR is not set. Run the suite via scripts/run-tests.sh.");
     }
@@ -215,7 +223,7 @@ fn realOf(path: str): str {
 }
 
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         let given = "";
         for (let i = 2; i < args.length; i++) {
@@ -240,7 +248,7 @@ fn main(): int {
     let dir = workDir();
     let cwd = f"{dir}XYZ".slice(0, dir.length);
     let r = process.runCaptured(exe, ["child", arg, "one two".slice(0, 3)], { cwd: cwd });
-    let lines = r.stdoutResult.split("\\n");
+    let lines = textOf(r.stdoutText()).split("\\n");
     fmt.println(f"{r.exitCode} {lines[0].trim()} {lines[1].trim() == realOf(dir)}");
     return 0;
 }
@@ -251,7 +259,7 @@ fn main(): int {
             "bytebuffer: copying a file through sliced paths reads them by length",
             """
 fn workDir(): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if !dir {
         sys.panic("HAZE_TEST_WORKDIR is not set. Run the suite via scripts/run-tests.sh.");
     }
@@ -281,9 +289,17 @@ fn main(): int {
         s.run(
             "bytebuffer: a program that cannot be started reports a failure instead of crashing",
             """
+// The text, or a panic when the bytes are not UTF-8.
+fn textOf(text: Result<str, TextError>): str {
+    if !text {
+        sys.panic("not UTF-8");
+    }
+    return text;
+}
+
 fn main(): int {
     let r = process.runCaptured("haze-testsuite-no-such-program", []);
-    fmt.println(f"{r.exitCode != 0} [{r.stdoutResult}]");
+    fmt.println(f"{r.exitCode != 0} [{textOf(r.stdoutText())}]");
     return 0;
 }
 """,

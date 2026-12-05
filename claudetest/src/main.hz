@@ -47,7 +47,7 @@ fn section(name: str) {
 }
 
 fn main(): int {
-    let mode = env.get("CLAUDE_TEST");
+    let mode = attempt { env.get("CLAUDE_TEST")?! } else { sys.panic("CLAUDE_TEST is not UTF-8 text") };
     let selected = "unit";
     if mode {
         selected = mode;
@@ -97,6 +97,60 @@ fn runUnitTests() {
     testProtocol();
     testTools();
     testDiff();
+    testHeadTail();
+    testNonAsciiText();
+}
+
+// The string helpers on text that is not ASCII, and on CRLF, which is one
+// character: none of them may slice inside one.
+fn testNonAsciiText() {
+    section("non-ASCII text in the string helpers");
+    let lines = claude.splitLines("\u00e9\r\n\u00fc\nz\r");
+    checkEqInt(lines.length, 3, "splitLines over CRLF and non-ASCII");
+    if lines.length == 3 {
+        checkEq(lines[0], "\u00e9", "first line");
+        checkEq(lines[1], "\u00fc", "second line");
+        checkEq(lines[2], "z", "a last line loses its CR");
+    }
+    checkEq(claude.curlConfigQuote("a\r\nb\"\u00e9\\"), "\"a\\r\\nb\\\"\u00e9\\\\\"", "curlConfigQuote escapes both bytes of a CRLF");
+    checkEq(claude.baseName("/x/\u00e9.txt"), "\u00e9.txt", "baseName");
+    checkEq(claude.dirName("/\u00e9/a.txt"), "/\u00e9", "dirName");
+    checkEqInt(claude.indexOf("\u00e9a", "a"), 2, "indexOf after a two-byte character");
+    checkEqInt(claude.indexOf("\u00e9a", "b"), -1, "indexOf finds nothing");
+    checkEqInt(claude.lastIndexOf("a\u00e9a", "a"), 3, "lastIndexOf");
+    check(claude.equalsIgnoringAsciiCase("Content-\u00e9", "content-\u00e9"), "ASCII case ignored next to UTF-8");
+    check(!claude.equalsIgnoringAsciiCase("\u00e9", "\u00c9"), "non-ASCII case is not ASCII case");
+    check(claude.isVersionNumber("1.22.3"), "a version number");
+    check(!claude.isVersionNumber("1.\u00e9.3"), "a version with a non-ASCII character");
+    checkEq(claude.projectKeyFor("/nonexistent-\u00e9"), "-nonexistent---", "projectKeyFor maps each byte that is not alphanumeric");
+}
+
+// The scan windows are text: neither splits a character, and a file that is
+// not UTF-8 text gives none.
+fn testHeadTail() {
+    section("head/tail windows");
+    let root = claude.joinPath(scratchRoot(), "headtail-" + claude.randomHex(4));
+    fs.createDirectory(root);
+    // "aa", e-acute split by the head's 3 bytes, ten digits, e-acute split by
+    // the tail's 3 bytes, "xy".
+    let path = claude.joinPath(root, "cut.jsonl");
+    fs.writeText(path, "aa\u00e90123456789\u00e9xy");
+    let windows = claude.readHeadTail(path, 3);
+    check(windows as bool, "a cut window is read");
+    if windows {
+        check(windows.head == "a" || windows.head == "aa", f"the head ends before the split character ({windows.head.length} bytes)");
+        checkEq(windows.tail, "xy", "the tail starts after the split character");
+        checkEqInt(windows.size, 18, "the size is the whole file");
+    }
+
+    let latin1 = ByteBuffer();
+    latin1.push(Bytes("caf"));
+    latin1.push(0xe9 as u8);
+    latin1.commit();
+    let notText = claude.joinPath(root, "latin1.jsonl");
+    fs.writeBinary(notText, latin1.bytes());
+    check(!claude.readHeadTail(notText, 3), "a file that is not text has no windows");
+    check(!claude.readHeadTail(notText, 64), "nor when one window holds it all");
 }
 
 fn testTools() {
@@ -732,7 +786,7 @@ ref struct FakeState {
 fn runFakeCli() {
     section("full protocol against a scripted CLI");
 
-    let script = env.get("CLAUDE_FAKE_CLI");
+    let script = attempt { env.get("CLAUDE_FAKE_CLI")?! } else { sys.panic("CLAUDE_FAKE_CLI is not UTF-8 text") };
     if !script {
         fmt.println("  SKIP  CLAUDE_FAKE_CLI is not set");
         return;
@@ -847,7 +901,7 @@ fn runFakeCli() {
 // ── Profiles and transcripts, in a scratch directory ────────────────────────
 
 fn scratchRoot(): str {
-    let base = env.get("CLAUDE_TEST_DIR");
+    let base = attempt { env.get("CLAUDE_TEST_DIR")?! } else { sys.panic("CLAUDE_TEST_DIR is not UTF-8 text") };
     if base {
         return base;
     }

@@ -1,0 +1,117 @@
+// Text that comes from outside the program. A str holds valid UTF-8 and
+// nothing else (hzstd_text.h); bytes from a file, a pipe, the clipboard or
+// a network message become text only through Bytes.decodeText(), which
+// every text read in the standard library uses with these options.
+
+/** How bytes from outside the program become text (Bytes.decodeText()). */
+export struct TextOptions {
+    // CRLF and a lone CR become LF, and a byte order mark (U+FEFF) at the
+    // start is dropped: text written on Windows reads like any other.
+    normalize: bool = true;
+    // Each sequence that is not UTF-8 becomes U+FFFD, the replacement
+    // character, instead of failing. Never the default: it loses data.
+    replaceInvalid: bool = false;
+}
+
+/** Why bytes are not text. */
+export enum TextError {
+    // Not valid UTF-8, the only encoding Haze reads.
+    InvalidUtf8,
+}
+
+/**
+ * Text that arrives in pieces: a pipe, a socket, a child's output. Bytes go
+ * in as they come, and text comes out whole characters at a time. A
+ * character cut between two pieces, or one the next piece could still
+ * continue (an accent, the LF of a CRLF, the second half of a flag), waits
+ * until the rest is there or the stream ends. So an ordinary line, ending
+ * in LF, goes out at once, and text that ends in another character waits
+ * for whatever follows it, or for the end.
+ *
+ * The decoding is Bytes.decodeText()'s with `options`; the byte order mark
+ * is dropped only at the start of the stream. Bytes that are not UTF-8
+ * (unless `options.replaceInvalid`): the text before them goes out first,
+ * then the decode that starts at them is `TextError.InvalidUtf8`, and they
+ * stay where they are: takePending() hands them out to be read on as bytes.
+ *
+ * @example
+ * let stream = TextStream {};
+ * let text = stream.decode(chunk);         // as the bytes come
+ * let rest = stream.decode(Bytes(), true); // at the end
+ */
+export ref struct TextStream {
+    options: TextOptions = {};
+    // Bytes that came in and did not go out as text yet.
+    _pending: Bytes | none = none;
+    // Some of the stream went out already (a BOM is only dropped before).
+    _started: bool = false;
+
+    /**
+     * Adds the stream's next bytes and returns the text that can go out now
+     * ("" when it all waits). `atEnd`: no more bytes will come, so
+     * everything goes out.
+     */
+    fn decode(bytes: Bytes, atEnd: bool = false): Result<str, TextError> {
+        let data = (this._pending ?? Bytes()).concat(bytes);
+        let normalize = this.options.normalize;
+        let replaceInvalid = this.options.replaceInvalid;
+        let atStart = !this._started;
+        let text = "";
+        let consumed = 0;
+        let invalidAt = -1;
+        // A single byte has no memory of its own to point at.
+        let single: u8 = 0;
+        let isSingle = false;
+        if let byte = data.singleByte {
+            single = byte;
+            isSingle = true;
+        }
+        __c__("""
+            const char *start = isSingle ? (const char*)&single : (const char*)data.basePtr + data.offset;
+            hzstd_text_stream_step_t step = hzstd_text_stream_decode(hzstd_make_heap_allocator(),
+                start, data.length, atStart, atEnd, normalize, replaceInvalid);
+            text = step.text;
+            consumed = step.consumed;
+            invalidAt = step.invalid_offset;
+        """);
+        if invalidAt == 0 {
+            this._pending = data;
+            return Result<str, TextError>.Err(TextError.InvalidUtf8);
+        }
+        if invalidAt > 0 {
+            // The text before the invalid bytes goes out first, whole (no
+            // invalid byte continues a character); the next decode starts
+            // at them and fails.
+            __c__("""
+                hzstd_text_stream_step_t before = hzstd_text_stream_decode(hzstd_make_heap_allocator(),
+                    start, invalidAt, atStart, true, normalize, replaceInvalid);
+                text = before.text;
+            """);
+            this._pending = data.slice(invalidAt);
+            this._started = true;
+            return Result<str, TextError>.Ok(text);
+        }
+        this._pending = data.slice(consumed);
+        if consumed > 0 {
+            this._started = true;
+        }
+        return Result<str, TextError>.Ok(text);
+    }
+
+    /** The bytes that did not go out as text yet, taken out of the stream. */
+    fn takePending(): Bytes {
+        if let pending = this._pending {
+            this._pending = none;
+            return pending;
+        }
+        return Bytes();
+    }
+
+    /** How many bytes did not go out as text yet. */
+    fn pendingLength(): int {
+        if let pending = this._pending {
+            return pending.length;
+        }
+        return 0;
+    }
+}

@@ -2426,7 +2426,7 @@ static void hzstd_profiling_dwarf_build_line_table(void)
         char path[4096];
         size_t length;
         b.paths[i] = dwarfline_file_path(&sections, &unit, i, path, sizeof(path), &length) == DWARFLINE_OK
-                         ? hzstd_str_from_cstr_dup(b.allocator, path)
+                         ? hzstd_str_from_shown_cstr(b.allocator, path)
                          : HZSTD_STRING(NULL, 0);
       }
       b.sequence_start = b.count;
@@ -2932,7 +2932,7 @@ static hzstd_profiling_frame_t hzstd_profiling_resolve_frame(void *address, bool
   if (fastRawName != NULL) {
     hzstd_demangle_result_t demangled = hzstd_demangle(allocator, fastRawName);
     name = demangled.success ? hzstd_demangle_display(allocator, &demangled)
-                             : hzstd_str_from_cstr_dup(allocator, (char *)fastRawName);
+                             : hzstd_str_from_shown_cstr(allocator, fastRawName);
   }
   else {
     char rawName[4096];
@@ -2940,7 +2940,7 @@ static hzstd_profiling_frame_t hzstd_profiling_resolve_frame(void *address, bool
     if (hzstd_profiling_safe_get_proc_name_by_ip((unw_word_t)lookupAddress, rawName, sizeof(rawName), &offset) == 0) {
       hzstd_demangle_result_t demangled = hzstd_demangle(allocator, rawName);
       name = demangled.success ? hzstd_demangle_display(allocator, &demangled)
-                               : hzstd_str_from_cstr_dup(allocator, rawName);
+                               : hzstd_str_from_shown_cstr(allocator, rawName);
     }
   }
 

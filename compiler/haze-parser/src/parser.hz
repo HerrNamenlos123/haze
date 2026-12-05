@@ -98,13 +98,11 @@ ref struct Parser {
         // The JSON is 3 to 12 times the size of the source, 8 on average over
         // the repository, so 10x leaves almost every file with one allocation
         // and the rest with one regrowth.
-        let out = String();
-        out.reserve(src.length * 10 + 4096);
         let p = Parser {
             src: src,
             filename: filename,
             toks: toks,
-            w: JsonWriter { buf: out },
+            w: JsonWriter { buf: ByteBuffer(src.length * 10 + 4096) },
         };
         p.stack.reserve(64);
         return p;
@@ -153,13 +151,21 @@ ref struct Parser {
         return t;
     }
 
+    // A string literal whose value is not UTF-8 (`problem` says why) does
+    // not compile.
+    mut fn literalChecked(t: Token, problem: str) {
+        if problem.length > 0 {
+            this.errorAt(t, f"This string literal is not valid text: {problem}");
+        }
+    }
+
     mut fn errorAt(t: Token, message: str) {
         if this.quiet { return; }
         this.errors.push(ParseError { message: message, line: t.line, col: t.col });
     }
 
     // Text of a token, zero-copy.
-    fn text(t: Token): str { return this.src.slice(t.start, t.end); }
+    fn text(t: Token): str { return cut(this.src, t.start, t.end); }
 
     // The token most recently consumed — the `end` anchor for a node span.
     fn lastToken(): Token {
@@ -1028,12 +1034,12 @@ ref struct Parser {
             if raw.length > 0 && raw[0] == b"b" {
                 this.w.keyString("prefix", "b");
                 this.w.key("value");
-                this.w.literalString(raw.slice(1), 1);
+                this.literalChecked(t, this.w.literalString(cut(raw, 1, raw.length), 1));
             }
             else {
                 this.w.keyNull("prefix");
                 this.w.key("value");
-                this.w.literalString(raw, 1);
+                this.literalChecked(t, this.w.literalString(raw, 1));
             }
         }
         else if k == TK.TripleStringLit {
@@ -1041,7 +1047,7 @@ ref struct Parser {
             this.w.intValue(1);
             this.w.keyNull("prefix");
             this.w.key("value");
-            this.w.literalString(raw, 3);
+            this.literalChecked(t, this.w.literalString(raw, 3));
         }
         else if k == TK.RegexLit {
             // r"pattern"flags
@@ -1049,12 +1055,12 @@ ref struct Parser {
             while closing > 1 && raw[closing] != b"\"" { closing--; }
             this.w.firstKey("type");
             this.w.intValue(22);
-            this.w.keyString("pattern", raw.slice(2, closing));
+            this.w.keyString("pattern", cut(raw, 2, closing));
             this.w.key("flags");
             this.w.array();
             for (let i = closing + 1; i < raw.length; i++) {
                 if i > closing + 1 { this.w.comma(); }
-                this.w.stringValue(raw.slice(i, i + 1));
+                this.w.stringValue(cut(raw, i, i + 1));
             }
             this.w.endArray();
             this.w.keyNull("id");
@@ -1085,7 +1091,8 @@ ref struct Parser {
                 this.w.firstKey("type");
                 this.w.stringValue("text");
                 this.w.key("value");
-                this.w.unescapedString(this.text(t), true);
+                // An error points at the f-string, as the reference's does.
+                this.literalChecked(start, this.w.unescapedString(this.text(t), true));
                 this.w.end();
                 continue;
             }
@@ -2385,7 +2392,7 @@ ref struct Parser {
         if isPath {
             this.w.keyString("mode", "path");
             this.w.key("name");
-            this.w.literalString(this.text(nameTok), 1);
+            this.literalChecked(nameTok, this.w.literalString(this.text(nameTok), 1));
             return;
         }
         this.w.keyString("mode", "module");
@@ -2658,9 +2665,9 @@ ref struct Parser {
         this.w.keyBool("export", isExport);
         this.w.keyString("moduleName", this.text(nameTok));
         this.w.key("moduleId");
-        this.w.literalString(this.text(idTok), 1);
+        this.literalChecked(idTok, this.w.literalString(this.text(idTok), 1));
         this.w.key("moduleVersion");
-        this.w.literalString(this.text(versionTok), 1);
+        this.literalChecked(versionTok, this.w.literalString(this.text(versionTok), 1));
         this.w.key("declarations");
         this.w.array();
 
@@ -2711,7 +2718,11 @@ ref struct Parser {
     mut fn beginSourceBlock(): SourceOverrideState :: final {
         let dirTok = this.expect(TK.SourceDirective);
         let pathTok = this.expect(TK.StringLit);
-        let spec = stringLiteralValue(this.text(pathTok), 1);
+        let value = stringLiteralValue(this.text(pathTok), 1);
+        let spec = value ?? "";
+        if value is none {
+            this.errorAt(pathTok, "This string literal is not valid text: its escapes are not UTF-8");
+        }
         this.expect(TK.LCurly);
         let saved = this.saveOverride();
         this.applySourceSpec(spec, dirTok.line);
@@ -2759,8 +2770,8 @@ ref struct Parser {
         }
         if lastColon >= 0 {
             // "file:line" -> offset (line-map) mode.
-            this.overrideFile = spec.slice(0, lastColon);
-            this.overrideStartLine = parseIntPrefix(spec.slice(lastColon + 1));
+            this.overrideFile = cut(spec, 0, lastColon);
+            this.overrideStartLine = parseIntPrefix(cut(spec, lastColon + 1, spec.length));
             this.overrideAnchorLine = anchorLine;
             this.overrideOffsetMode = true;
             this.sourcelocOverride = true;
@@ -2769,10 +2780,10 @@ ref struct Parser {
     }
 
     mut fn finishSourceSpec(spec: str, prevColon: int, lastColon: int) {
-        this.overrideFile = spec.slice(0, prevColon);
-        this.overrideStartLine = parseIntPrefix(spec.slice(prevColon + 1, lastColon));
+        this.overrideFile = cut(spec, 0, prevColon);
+        this.overrideStartLine = parseIntPrefix(cut(spec, prevColon + 1, lastColon));
 
-        let tail = spec.slice(lastColon + 1);
+        let tail = cut(spec, lastColon + 1, spec.length);
         this.overrideStartCol = specColumn(tail);
         this.overrideHasEnd = false;
         this.overrideEndLine = this.overrideStartLine;
@@ -2781,12 +2792,12 @@ ref struct Parser {
         // Optional `-endcol` or `-endline.endcol`.
         let dash = indexOf(tail, "-");
         if dash >= 0 {
-            let rest = tail.slice(dash + 1);
+            let rest = cut(tail, dash + 1, tail.length);
             this.overrideHasEnd = true;
             let dot = indexOf(rest, ".");
             if dot >= 0 {
                 this.overrideEndLine = parseIntPrefix(rest);
-                this.overrideEndCol = specColumn(rest.slice(dot + 1));
+                this.overrideEndCol = specColumn(cut(rest, dot + 1, rest.length));
             }
             else {
                 this.overrideEndCol = specColumn(rest);
@@ -2991,8 +3002,8 @@ ref struct Parser {
 
     // Raw source text spanning two tokens, used for `originalSourcecode`.
     fn sourceSpan(a: Token, b: Token): str {
-        if b.end <= a.start { return this.src.slice(a.start, a.end); }
-        return this.src.slice(a.start, b.end);
+        if b.end <= a.start { return cut(this.src, a.start, a.end); }
+        return cut(this.src, a.start, b.end);
     }
 
     // structDefinition

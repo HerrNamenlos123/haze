@@ -198,6 +198,15 @@ export namespace Alloc {
 // Built from a `str` or `Bytes`, a buffer borrows it (copy-on-write): nothing
 // is allocated until the first write, and a buffer committed without writes
 // is the source itself.
+//
+// Text: string() and cloneString() hand out a `str`, which must be valid
+// UTF-8 (hzstd_text.h), so they check the bytes and panic when they are not
+// text. Only when they have to: a buffer remembers whether anything but text
+// went in (`_mayNotBeText`). Pushing strs, ASCII bytes and formatted values
+// keeps it text; raw bytes, binary numbers, Bytes, and every edit that can
+// cut a character apart (insert, remove, setAt, truncate, rotate, resize)
+// make the next string() check. A text that comes from outside the program
+// is decoded instead: Bytes.decodeText().
 export nocopy opaque struct ByteBuffer {
     _data: cptr = none;        // the storage; see _owned / _fixed for whose
     _length: int = 0;
@@ -206,6 +215,8 @@ export nocopy opaque struct ByteBuffer {
     _fixed: bool = false;      // allocated once, never moved
     _measuring: bool = false;  // no storage at all, only _length
     _committed: bool = false;
+    // Bytes that may not be UTF-8 went in since the last check (see above).
+    _mayNotBeText: bool = false;
 
     // Methods are `final` with explicit types throughout: assert() and every
     // panic format through this type (fmt.format), so nothing here may depend
@@ -247,14 +258,14 @@ export nocopy opaque struct ByteBuffer {
             let byte: u8 = single;
             let data = none as cptr;
             __c__("data = hzstd_heap_allocate_unscanned(1, \"ByteBuffer\"); ((hzstd_u8_t*)data)[0] = byte;");
-            return ByteBuffer { _data: data, _length: 1, _capacity: 1, _owned: true };
+            return ByteBuffer { _data: data, _length: 1, _capacity: 1, _owned: true, _mayNotBeText: true };
         }
         let data = none as cptr;
         let length = source.length;
         if length > 0 {
             __c__("data = (hzstd_u8_t*)source.basePtr + source.offset;");
         }
-        return ByteBuffer { _data: data, _length: length, _capacity: length };
+        return ByteBuffer { _data: data, _length: length, _capacity: length, _mayNotBeText: length > 0 };
     }
 
     // `capacity` bytes from `allocator`, allocated now and never moved: the
@@ -323,6 +334,7 @@ export nocopy opaque struct ByteBuffer {
         if this._length == 0 {
             return result;
         }
+        this._requireText("ByteBuffer.cloneString");
         if this._committed || this._isBorrowing() {
             __c__("result = HZSTD_STRING((const char*)this->_data, this->_length);");
             return result;
@@ -382,17 +394,30 @@ export nocopy opaque struct ByteBuffer {
         return result;
     }
 
-    // The committed contents as a `str`, without a copy.
-    // TODO: UTF-8 validation once Haze has real unicode support.
+    // The committed contents as a `str`, without a copy. Panics when they
+    // are not valid UTF-8 (see "Text" above).
     fn string(): str :: final {
         if !this._committed {
             sys.panic("ByteBuffer: string() needs a committed buffer; call commit() first, or use cloneString() for a copy");
         }
         let result = "";
         if this._length > 0 {
+            this._requireText("ByteBuffer.string");
             __c__("result = HZSTD_STRING((const char*)this->_data, this->_length);");
         }
         return result;
+    }
+
+    // Panics unless the contents are UTF-8; checks only when something that
+    // may not be text went in since the last check. Remembering the result
+    // is a cache, not a change, so a reading method may do it.
+    fn _requireText(operation: ccstr): void :: final {
+        if this._mayNotBeText {
+            __c__("""
+                hzstd_text_require_valid_utf8((const char*)this->_data, this->_length, operation);
+                this->_mayNotBeText = false;
+            """);
+        }
     }
 
     // --- Writing (build phase) -----------------------------------------------
@@ -429,6 +454,9 @@ export nocopy opaque struct ByteBuffer {
     mut fn push(value: Bytes): void :: final {
         this._assertBuilding();
         let n = value.length;
+        if n > 0 {
+            this._mayNotBeText = true;
+        }
         if this._measuring {
             this._length += n;
             return;
@@ -446,6 +474,9 @@ export nocopy opaque struct ByteBuffer {
         if (this._owned || this._fixed) && !this._committed && this._length < this._capacity {
             __c__("((hzstd_u8_t*)this->_data)[this->_length] = value;");
             this._length += 1;
+            if value >= 128 {
+                this._mayNotBeText = true;
+            }
             return;
         }
         this._pushSlow(value);
@@ -453,6 +484,9 @@ export nocopy opaque struct ByteBuffer {
 
     mut fn _pushSlow(value: u8): void :: final {
         this._assertBuilding();
+        if value >= 128 {
+            this._mayNotBeText = true;
+        }
         if this._measuring {
             this._length += 1;
             return;
@@ -518,6 +552,7 @@ export nocopy opaque struct ByteBuffer {
     // filling in a size or a checksum once what it describes is written.
     mut fn setU32At(index: int, value: u32): void :: final {
         this._assertBuilding();
+        this._mayNotBeText = true;
         if index < 0 || index > this._length - 4 {
             sys.panic("ByteBuffer: index out of bounds");
         }
@@ -593,6 +628,10 @@ export nocopy opaque struct ByteBuffer {
         let stackref window = ByteBuffer { _data: room, _capacity: n, _fixed: true };
         fmt.format_to_proxy(window, value, {});
         this._length += window.length();
+        // A formatter of the program's own may write raw bytes.
+        if window._mayNotBeText {
+            this._mayNotBeText = true;
+        }
     }
 
     // `value` in decimal, "-42", exactly as printf's %d writes it, in one
@@ -621,6 +660,7 @@ export nocopy opaque struct ByteBuffer {
 
     mut fn insert(index: int, value: Bytes): void :: final {
         this._assertBuilding();
+        this._mayNotBeText = true;
         if index < 0 || index > this._length {
             sys.panic("ByteBuffer: insert position out of bounds");
         }
@@ -641,6 +681,7 @@ export nocopy opaque struct ByteBuffer {
 
     mut fn remove(index: int, count: int): void :: final {
         this._assertBuilding();
+        this._mayNotBeText = true;
         if index < 0 || count < 0 || index + count > this._length {
             sys.panic("ByteBuffer: remove range out of bounds");
         }
@@ -667,6 +708,7 @@ export nocopy opaque struct ByteBuffer {
     // place.
     mut fn rotate(start: int, middle: int, end: int): void :: final {
         this._assertBuilding();
+        this._mayNotBeText = true;
         if start < 0 || middle < start || end < middle || end > this._length {
             sys.panic("ByteBuffer: rotate range out of bounds");
         }
@@ -716,6 +758,7 @@ export nocopy opaque struct ByteBuffer {
 
     mut fn setAt(index: int, value: u8): void :: final {
         this._assertBuilding();
+        this._mayNotBeText = true;
         if index < 0 || index >= this._length {
             sys.panic("ByteBuffer: index out of bounds");
         }
@@ -729,6 +772,7 @@ export nocopy opaque struct ByteBuffer {
     // Grows with zero bytes, or drops the end.
     mut fn resize(length: int): void :: final {
         this._assertBuilding();
+        this._mayNotBeText = true;
         if length < 0 {
             sys.panic("ByteBuffer: negative length");
         }
@@ -749,6 +793,7 @@ export nocopy opaque struct ByteBuffer {
     // Drops everything from `length` on. Never allocates.
     mut fn truncate(length: int): void :: final {
         this._assertBuilding();
+        this._mayNotBeText = true;
         if length < 0 || length > this._length {
             sys.panic("ByteBuffer: truncate length out of bounds");
         }
@@ -759,6 +804,7 @@ export nocopy opaque struct ByteBuffer {
     mut fn clear(): void :: final {
         this._assertBuilding();
         this._length = 0;
+        this._mayNotBeText = false;
         if this._isBorrowing() {
             this._data = none;
             this._capacity = 0;
@@ -794,6 +840,7 @@ export nocopy opaque struct ByteBuffer {
             sys.panic("ByteBuffer: negative count");
         }
         this._makeWritable(this._length + count, false);
+        this._mayNotBeText = true;
         let start = none as cptr;
         __c__("start = (hzstd_u8_t*)this->_data + this->_length;");
         this._length += count;
@@ -1020,22 +1067,78 @@ export opaque struct Bytes {
         }
     }
 
+    // The bytes as a `str`, without a copy (a single byte is copied). Panics
+    // when they are not valid UTF-8: bytes that are text by construction.
+    // Text that comes from outside the program goes through decodeText().
     fn string(): str {
-        if !this.singleByte {
-            // TODO: Perform utf-8 validation once we have actual unicode support
-            let result = "";
-            if (this.length > 0) {
-                __c__("result = HZSTD_STRING((const char*)(this->basePtr + this->offset), this->length);");
+        let result = "";
+        if let single = this.singleByte {
+            let byte: u8 = single;
+            __c__("""
+                hzstd_text_require_valid_utf8((const char*)&byte, 1, "Bytes.string");
+                result = hzstd_str_dup(HZSTD_STRING((const char*)&byte, 1));
+            """);
+            return result;
+        }
+        if this.length > 0 {
+            __c__("""
+                const char* data = (const char*)this->basePtr + this->offset;
+                hzstd_text_require_valid_utf8(data, this->length, "Bytes.string");
+                result = HZSTD_STRING(data, this->length);
+            """);
+        }
+        return result;
+    }
+
+    /**
+     * The bytes as text, for text that comes from outside the program (a
+     * file, a pipe, the clipboard, a network message): every text read in
+     * the standard library goes through here.
+     *
+     * With `normalize` (the default), CRLF and a lone CR become LF and a
+     * byte order mark at the start is dropped, so text from Windows reads
+     * like any other. Bytes that are not valid UTF-8 are
+     * `TextError.InvalidUtf8`, or with `replaceInvalid` each invalid
+     * sequence becomes U+FFFD, the replacement character.
+     *
+     * Without a change the result is a view of these bytes, else a new str.
+     *
+     * @example
+     * let text = bytes.decodeText();
+     * if !text { return; }
+     * fmt.println(text as str);
+     */
+    fn decodeText(options: TextOptions = {}): Result<str, TextError> {
+        return this._decodeText(options, options.normalize);
+    }
+
+    // decodeText(), with the byte order mark dropped only when `dropBom`
+    // (the start of a stream read in pieces) instead of with `normalize`.
+    fn _decodeText(options: TextOptions, dropBom: bool): Result<str, TextError> {
+        let normalize = options.normalize;
+        let replaceInvalid = options.replaceInvalid;
+        let text = "";
+        let invalidAt = -1;
+        let single: u8 = 0;
+        let isSingle = false;
+        if let byte = this.singleByte {
+            single = byte;
+            isSingle = true;
+        }
+        __c__("""
+            const char* data = isSingle ? (const char*)&single : (const char*)this->basePtr + this->offset;
+            hzstd_text_decode_result_t decoded = hzstd_text_decode(hzstd_make_heap_allocator(), data, this->length, normalize, dropBom, replaceInvalid);
+            text = decoded.text;
+            invalidAt = decoded.invalid_offset;
+            // A view of the single byte would point at this stack frame.
+            if (isSingle && text.length > 0 && text.data == data) {
+                text = hzstd_str_dup(text);
             }
-            return result;
+        """);
+        if invalidAt >= 0 {
+            return Result<str, TextError>.Err(TextError.InvalidUtf8);
         }
-        else {
-            // TODO: Perform utf-8 validation once we have actual unicode support
-            let result = "";
-            let byte = this.singleByte;
-            __c__("result = hzstd_str_dup(HZSTD_STRING((const char*)&byte, 1));");
-            return result;
-        }
+        return Result<str, TextError>.Ok(text);
     }
 
     // Whether two slices name the exact same memory -- same base object, same
@@ -1109,6 +1212,21 @@ export opaque struct Bytes {
 
     fn operator!=(other: Bytes) {
         return !(this == other);
+    }
+
+    /** These bytes, then `other`; copied only when both hold bytes. */
+    fn concat(other: Bytes): Bytes {
+        if other.length == 0 {
+            return this;
+        }
+        if this.length == 0 {
+            return other;
+        }
+        let joined = ByteBuffer(this.length + other.length);
+        joined.push(this);
+        joined.push(other);
+        joined.commit();
+        return joined.bytes();
     }
 }
 

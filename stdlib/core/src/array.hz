@@ -334,18 +334,18 @@ export namespace array {
      * order they came in.
      *
      * The order is the Unicode Collation Algorithm over CLDR's root
-     * collation (see `unicode.collate()`): the order ICU and JavaScript's
+     * collation (see `alphabet.compare()`): the order ICU and JavaScript's
      * `Intl.Collator` use for every language without rules of its own,
      * German and English among them. It is the same on every machine: it
      * never depends on the system's or the user's locale, and its table is
-     * built into Haze (`unicode.collationVersion()`). Languages with an
+     * built into Haze (`alphabet.version()`). Languages with an
      * alphabet order of their own (Swedish puts "ä" after "z") are not
      * supported yet.
      *
      * Only `str` and `String` arrays: any other element type is a compile
      * error, and nothing is ever turned into text implicitly. Sort other
      * types with {@link sort} and a comparator, for example by a text field
-     * with `unicode.compareAlphabetically()`, which is this same order.
+     * with `alphabet.compare()`, which is this same order.
      *
      * Stable, works on fixed arrays too, and costs what {@link sort} costs;
      * each comparison reads both texts in place and allocates nothing for
@@ -360,7 +360,7 @@ export namespace array {
      *
      * @example
      * // By a text field, with the same order:
-     * people.sort((a: Person, b: Person) => unicode.compareAlphabetically(a.name, b.name));
+     * people.sort((a: Person, b: Person) => alphabet.compare(a.name, b.name));
      */
     export fn sortByAlphabet<T>(items: []T, options: AlphabetSortOptions = {}) {
         let stackref box = Box<[]T>(items);
@@ -419,5 +419,218 @@ export namespace array {
     // Drop every element. Keeps the buffer, so refilling does not reallocate.
     export fn clear<T>(items: []T) {
         __c__("hzstd_dynamic_array_clear(items);");
+    }
+
+    // ── Searching ────────────────────────────────────────────────────────────
+    //
+    // The searches are str's (stdlib/core/src/hzstd/include/hzstd_text.h),
+    // on elements instead of bytes. Nothing found is `none`; only at()
+    // panics, like a subscript. A value is found by `==` exactly: the
+    // element type's own operator, member by member for a plain struct, a
+    // compile error for a type without one, and never a NaN.
+    //
+    // Positions lie on a band: a negative position counts from the end
+    // once, and the array then lies on an endless line of positions. A
+    // forward search from left of the array searches all of it, from right
+    // of it finds nothing; a backward search (its position is the last index
+    // it may find) mirrors that.
+    //
+    // Each search takes a value or a predicate. A closure with untyped
+    // parameters is a predicate: `xs.findIndex((x) => x > 3)`.
+
+    /**
+     * The index of the first element equal to `value` (`==`), at or after
+     * `position`; `none` when there is none.
+     *
+     * @example
+     * let xs: []int = [4, 8, 4];
+     * xs.findIndex(4);     // 0
+     * xs.findIndex(4, 1);  // 2
+     * xs.findIndex(4, -1); // 2
+     * xs.findIndex(5);     // none
+     */
+    export fn findIndex<T>(items: []T, value: NoInfer<T>, position?: int): int | none {
+        return searchband.forwardValue(items, value, position);
+    }
+
+    export fn findIndex<T, N>(items: [N]T, value: NoInfer<T>, position?: int): int | none {
+        return searchband.forwardValue(items, value, position);
+    }
+
+    /** The index of the first element the predicate accepts, at or after `position`. */
+    export fn findIndex<T>(items: []T, predicate: immediate (value: T) => bool, position?: int): int | none {
+        return searchband.forwardMatch(items, predicate, position);
+    }
+
+    export fn findIndex<T, N>(items: [N]T, predicate: immediate (value: T) => bool, position?: int): int | none {
+        return searchband.forwardMatch(items, predicate, position);
+    }
+
+    /**
+     * The index of the last element equal to `value` (`==`), at or before
+     * `position` (default: the last element); `none` when there is none.
+     *
+     * @example
+     * let xs: []int = [4, 8, 4];
+     * xs.findLastIndex(4);    // 2
+     * xs.findLastIndex(4, 1); // 0
+     */
+    export fn findLastIndex<T>(items: []T, value: NoInfer<T>, position?: int): int | none {
+        return searchband.backwardValue(items, value, position);
+    }
+
+    export fn findLastIndex<T, N>(items: [N]T, value: NoInfer<T>, position?: int): int | none {
+        return searchband.backwardValue(items, value, position);
+    }
+
+    /** The index of the last element the predicate accepts, at or before `position`. */
+    export fn findLastIndex<T>(items: []T, predicate: immediate (value: T) => bool, position?: int): int | none {
+        return searchband.backwardMatch(items, predicate, position);
+    }
+
+    export fn findLastIndex<T, N>(items: [N]T, predicate: immediate (value: T) => bool, position?: int): int | none {
+        return searchband.backwardMatch(items, predicate, position);
+    }
+
+    /** The first element the predicate accepts, at or after `position`; `none` when there is none. */
+    export fn find<T>(items: []T, predicate: immediate (value: T) => bool, position?: int): T | none {
+        if let i = searchband.forwardMatch(items, predicate, position) {
+            return items[i];
+        }
+        return none;
+    }
+
+    export fn find<T, N>(items: [N]T, predicate: immediate (value: T) => bool, position?: int): T | none {
+        if let i = searchband.forwardMatch(items, predicate, position) {
+            return items[i];
+        }
+        return none;
+    }
+
+    /** The last element the predicate accepts, at or before `position`; `none` when there is none. */
+    export fn findLast<T>(items: []T, predicate: immediate (value: T) => bool, position?: int): T | none {
+        if let i = searchband.backwardMatch(items, predicate, position) {
+            return items[i];
+        }
+        return none;
+    }
+
+    export fn findLast<T, N>(items: [N]T, predicate: immediate (value: T) => bool, position?: int): T | none {
+        if let i = searchband.backwardMatch(items, predicate, position) {
+            return items[i];
+        }
+        return none;
+    }
+
+    /** Whether an element at or after `position` equals `value` (`==`). */
+    export fn contains<T>(items: []T, value: NoInfer<T>, position?: int): bool {
+        return !(searchband.forwardValue(items, value, position) is none);
+    }
+
+    export fn contains<T, N>(items: [N]T, value: NoInfer<T>, position?: int): bool {
+        return !(searchband.forwardValue(items, value, position) is none);
+    }
+
+    /** Whether the predicate accepts an element at or after `position`. */
+    export fn contains<T>(items: []T, predicate: immediate (value: T) => bool, position?: int): bool {
+        return !(searchband.forwardMatch(items, predicate, position) is none);
+    }
+
+    export fn contains<T, N>(items: [N]T, predicate: immediate (value: T) => bool, position?: int): bool {
+        return !(searchband.forwardMatch(items, predicate, position) is none);
+    }
+
+    /**
+     * The element at `index`; a negative index counts from the end once.
+     * Panics outside the array, like a subscript.
+     *
+     * @example
+     * let xs: []int = [4, 8, 15];
+     * xs.at(-1); // 15
+     */
+    export fn at<T>(items: []T, index: int): T {
+        return items[searchband.elementIndex(items.length, index)];
+    }
+
+    export fn at<T, N>(items: [N]T, index: int): T {
+        return items[searchband.elementIndex(items.length, index)];
+    }
+}
+
+// The array searches (see "Searching" above): where they start on the band,
+// and their loops, shared by the dynamic and the fixed-array forms. Its own
+// namespace and exported only because a stdlib generic cannot call a helper
+// that is not exported (issue ledger); inside `array` it would become an
+// array method.
+export namespace searchband {
+    // The first index a forward search looks at; `length` when it finds
+    // nothing.
+    export fn forwardStart(length: int, position: int | none): int {
+        if let p = position {
+            let at = p < 0 ? p + length : p;
+            if at < 0 {
+                return 0;
+            }
+            return at > length ? length : at;
+        }
+        return 0;
+    }
+
+    // The first index a backward search looks at; -1 when it finds nothing.
+    export fn backwardStart(length: int, position: int | none): int {
+        if let p = position {
+            let at = p < 0 ? p + length : p;
+            return at >= length ? length - 1 : at;
+        }
+        return length - 1;
+    }
+
+    // The searches themselves, once for dynamic and fixed arrays (`A` is
+    // `[]T` or `[N]T`; the public forms fix which).
+
+    export fn forwardValue<A, T>(items: A, value: T, position: int | none): int | none {
+        for (let i = forwardStart(items.length, position); i < items.length; i++) {
+            if items[i] == value {
+                return i;
+            }
+        }
+        return none;
+    }
+
+    export fn forwardMatch<A, T>(items: A, predicate: immediate (value: T) => bool, position: int | none): int | none {
+        for (let i = forwardStart(items.length, position); i < items.length; i++) {
+            if predicate(items[i]) {
+                return i;
+            }
+        }
+        return none;
+    }
+
+    export fn backwardValue<A, T>(items: A, value: T, position: int | none): int | none {
+        for (let i = backwardStart(items.length, position); i >= 0; i--) {
+            if items[i] == value {
+                return i;
+            }
+        }
+        return none;
+    }
+
+    export fn backwardMatch<A, T>(items: A, predicate: immediate (value: T) => bool, position: int | none): int | none {
+        for (let i = backwardStart(items.length, position); i >= 0; i--) {
+            if predicate(items[i]) {
+                return i;
+            }
+        }
+        return none;
+    }
+
+    // at()'s index into an array of `length`: a negative one counts from
+    // the end once; outside the array panics, like a subscript.
+    export fn elementIndex(length: int, index: int): int {
+        let i = index < 0 ? index + length : index;
+        if i < 0 || i >= length {
+            sys.panic(f"array.at: index out of range [{index}] with length {length}");
+        }
+        return i;
     }
 }

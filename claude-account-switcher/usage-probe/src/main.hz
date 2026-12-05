@@ -30,10 +30,11 @@ fn readTokens(dir: str): Result<[]claude_usage.AccountToken, str> {
     let list: []fs.DirEntry = entries;
     let tokens: []claude_usage.AccountToken = [];
     for entry in list {
-        if !entry.isFile || !entry.name.endsWith(".token") {
+        let name = entry.name;
+        let path = entry.path();
+        if !name || !path || !entry.isFile || !name.endsWith(".token") {
             continue;
         }
-        let path = entry.path();
         let read = fs.readText(path);
         if !read {
             return Result<[]claude_usage.AccountToken, str>.Err(f"{path}: {read}");
@@ -43,7 +44,7 @@ fn readTokens(dir: str): Result<[]claude_usage.AccountToken, str> {
         if token.length == 0 {
             return Result<[]claude_usage.AccountToken, str>.Err(f"{path} is empty");
         }
-        let id = entry.name.slice(0, entry.name.length - ".token".length);
+        let id = name.slice(0, name.length - ".token".length);
         tokens.push(claude_usage.AccountToken { id: id, token: token });
     }
     return Result<[]claude_usage.AccountToken, str>.Ok(tokens);
@@ -82,12 +83,18 @@ fn anyNumbers(tracker: claude_usage.UsageTracker, tokens: []claude_usage.Account
 
 fn main(): int {
     let once = false;
-    for arg in sys.args() {
+    let args = sys.args();
+    if !args {
+        fmt.println("claude-usage-probe: the command line is not UTF-8 text");
+        return 2;
+    }
+    let commandLine: []str = args;
+    for arg in commandLine {
         if arg == "--once" {
             once = true;
         }
     }
-    let state = sys.stateDirectory(claude_usage.switcherAppId());
+    let state = attempt { sys.stateDirectory(claude_usage.switcherAppId())?! } else { sys.panic("The state folder (XDG_STATE_HOME, HOME or LOCALAPPDATA) is not named in UTF-8 text") };
     let usage = claude_usage.usageFilePath();
     if !state || !usage {
         fmt.println("claude-usage-probe: no state folder (HOME or XDG_STATE_HOME)");

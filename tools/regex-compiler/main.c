@@ -20,7 +20,10 @@
    tearing down a process that is serving the whole build. */
 static int parse_flags(const char* flags, uint32_t* out, char* bad)
 {
-  uint32_t opts = 0;
+  /* Every str is UTF-8 text: every regex is compiled in UTF mode, without \C,
+     so a match never splits a character (the runtime compile in
+     stdlib/core/src/hzstd/src/hzstd_regex.c does the same). */
+  uint32_t opts = PCRE2_UTF | PCRE2_NEVER_BACKSLASH_C;
   for (const char* f = flags; *f; ++f) {
     switch (*f) {
     case 'i':
@@ -32,8 +35,7 @@ static int parse_flags(const char* flags, uint32_t* out, char* bad)
     case 's':
       opts |= PCRE2_DOTALL;
       break;
-    case 'u':
-      opts |= PCRE2_UTF;
+    case 'u': /* every regex is UTF; still accepted */
       break;
     case 'g': /* handled by caller, not PCRE */
       break;

@@ -82,7 +82,7 @@ export fn httpGetWith(tool: HttpTool, url: str, timeoutSeconds: int): HttpRespon
     let result = process.runCaptured(exe, args, { inherit_stdio: false });
 
     if result.exitCode != 0 {
-        let detail = result.stderrResult.trim();
+        let detail = lossyText(result.stderrBinary()).trim();
         if detail.length == 0 {
             detail = "exit code " + f"{result.exitCode}";
         }
@@ -93,7 +93,15 @@ export fn httpGetWith(tool: HttpTool, url: str, timeoutSeconds: int): HttpRespon
         };
     }
 
-    return HttpResponse { ok: true, body: result.stdoutResult };
+    let body = result.stdoutText({ normalize: false });
+    if !body {
+        return HttpResponse {
+            ok: false,
+            error: "GET " + url + " failed: the response is not UTF-8",
+            exitCode: result.exitCode,
+        };
+    }
+    return HttpResponse { ok: true, body: body as str };
 }
 
 // One header of a request or a reply.
@@ -145,8 +153,9 @@ export ref struct HttpPost {
     proc: process.Process;
     // Not `stdout`: fields reach C under their own name, and the Windows C
     // runtime defines stdout as a macro.
-    output: str = "";
-    stderrTail: str = "";
+    // curl's stdout and the end of its stderr, as bytes until the end.
+    output: Bytes;
+    stderrTail: Bytes;
     finished: bool = false;
     cancelled: bool = false;
     result: HttpReply = HttpReply {};
@@ -158,12 +167,12 @@ export ref struct HttpPost {
             return "curl could not be started (is it installed?)";
         }
         let proc: process.Process = spawned;
-        if !proc.writeStdin(config) {
+        if !proc.writeStdinText(config) {
             proc.kill();
             return "curl did not take its configuration";
         }
         proc.closeStdin();
-        return HttpPost { proc: proc };
+        return HttpPost { proc: proc, output: Bytes(), stderrTail: Bytes() };
     }
 
     mut fn poll(): HttpPostState {
@@ -183,14 +192,20 @@ export ref struct HttpPost {
             this.result = HttpReply { error: "cancelled" };
         }
         else if code != 0 {
-            let detail = this.stderrTail.trim();
+            let detail = lossyText(this.stderrTail).trim();
             if detail.length == 0 {
                 detail = f"curl exit code {code}";
             }
             this.result = HttpReply { error: detail };
         }
         else {
-            this.result = parseCurlReply(this.output);
+            let output = this.output.decodeText({ normalize: false });
+            if output {
+                this.result = parseCurlReply(output);
+            }
+            else {
+                this.result = HttpReply { error: "the reply is not UTF-8" };
+            }
         }
         return HttpPostState.Done;
     }
@@ -212,23 +227,26 @@ export ref struct HttpPost {
 
     mut fn drain() {
         while true {
-            let chunk = this.proc.readStdout();
+            let chunk = this.proc.readStdoutBinary();
             if chunk.length == 0 {
                 break;
             }
-            this.output = this.output + chunk;
+            this.output = this.output.concat(chunk);
         }
         while true {
-            let chunk = this.proc.readStderr();
+            let chunk = this.proc.readStderrBinary();
             if chunk.length == 0 {
                 break;
             }
-            this.stderrTail = this.stderrTail + chunk;
-            if this.stderrTail.length > 2048 {
-                this.stderrTail = this.stderrTail.slice(this.stderrTail.length - 2048, this.stderrTail.length);
-            }
+            this.stderrTail = keepLast(this.stderrTail.concat(chunk), 2048);
         }
     }
+}
+
+// The last `count` bytes; a character cut at the start shows as U+FFFD
+// once lossyText() makes it text.
+fn keepLast(bytes: Bytes, count: int): Bytes {
+    return bytes.length > count ? bytes.slice(bytes.length - count) : bytes;
 }
 
 // A curl config (the format of `curl --config`) that POSTs `body` to `url`
@@ -255,19 +273,23 @@ export fn curlPostConfig(url: str, headers: []HttpHeader, body: str, timeoutSeco
 
 // `value` as a double-quoted curl config string. Inside quotes curl reads
 // the escapes \\ \" \t \n \r \v; every other byte stands for itself, so a
-// vertical tab may stay as it is.
+// vertical tab may stay as it is. Byte by byte: a CR LF is one character, and
+// each of its bytes is escaped.
 export fn curlConfigQuote(value: str): str {
-    let out = "\"";
+    let out = ByteBuffer();
+    out.push("\"");
     for (let i = 0; i < value.length; i++) {
-        let c = value.slice(i, i + 1);
-        if c == "\\" { out = out + "\\\\"; }
-        else if c == "\"" { out = out + "\\\""; }
-        else if c == "\n" { out = out + "\\n"; }
-        else if c == "\r" { out = out + "\\r"; }
-        else if c == "\t" { out = out + "\\t"; }
-        else { out = out + c; }
+        let c = value[i];
+        if c == 92 { out.push("\\\\"); }
+        else if c == 34 { out.push("\\\""); }
+        else if c == 10 { out.push("\\n"); }
+        else if c == 13 { out.push("\\r"); }
+        else if c == 9 { out.push("\\t"); }
+        else { out.push(c); }
     }
-    return out + "\"";
+    out.push("\"");
+    out.commit();
+    return out.string();
 }
 
 // curl's stdout for `dump-header = "-"`: one header block per answer (an
@@ -357,7 +379,8 @@ export ref struct Download {
     state: DownloadState = DownloadState.Running;
     error: str = "";
     bytesReceived: int = 0;
-    stderrTail: str = "";
+    // The end of curl's stderr, as bytes until it is shown.
+    stderrTail: Bytes;
     finished: bool = false;
 
     fn constructor(tool: HttpTool, url: str, destination: str, expectedBytes: int): Result<mut Download, str> {
@@ -390,6 +413,7 @@ export ref struct Download {
             proc: spawned,
             destination: destination,
             expectedBytes: expectedBytes,
+            stderrTail: Bytes(),
         };
     }
 
@@ -400,16 +424,13 @@ export ref struct Download {
 
         // Not named `stderr`: locals reach C under their own name, and the
         // Windows C runtime defines stderr as a macro.
-        let errorOutput = this.proc.readStderr();
+        let errorOutput = this.proc.readStderrBinary();
         if errorOutput.length > 0 {
-            this.stderrTail = this.stderrTail + errorOutput;
-            if this.stderrTail.length > 2048 {
-                this.stderrTail = this.stderrTail.slice(this.stderrTail.length - 2048, this.stderrTail.length);
-            }
+            this.stderrTail = keepLast(this.stderrTail.concat(errorOutput), 2048);
         }
         // Drained even though it is unused: a downloader that fills its stdout
         // pipe would block forever.
-        this.proc.readStdout();
+        this.proc.readStdoutBinary();
 
         let stat = fs.statFile(this.destination);
         if stat {
@@ -430,7 +451,7 @@ export ref struct Download {
 
         if code != 0 {
             this.state = DownloadState.Failed;
-            let detail = this.stderrTail.trim();
+            let detail = lossyText(this.stderrTail).trim();
             if detail.length == 0 {
                 detail = "exit code " + f"{code}";
             }
@@ -501,7 +522,7 @@ export fn openInBrowser(url: str): bool {
 
     // `$BROWSER` first: on a remote or headless host it is often the only
     // thing that knows how to reach the user's actual browser.
-    let browser = env.get("BROWSER");
+    let browser = attempt { env.get("BROWSER")?! } else { sys.panic("BROWSER is not UTF-8 text") };
     if browser {
         if browser.length > 0 {
             let result = process.run(browser, [url], { inherit_stdio: false });

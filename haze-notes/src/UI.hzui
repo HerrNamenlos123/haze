@@ -64,13 +64,13 @@ ref struct VaultSession {
 // Where the app keeps what it remembers between runs: the platform's cache
 // directory.
 fn globalCachePath(): str {
-    if let dir = env.get("XDG_CACHE_HOME") {
+    if let dir = attempt { env.get("XDG_CACHE_HOME")?! } else { sys.panic("XDG_CACHE_HOME is not UTF-8 text") } {
         if dir.length > 0 { return f"{dir}/haze-notes/app.hzcache"; }
     }
-    if let home = env.get("HOME") {
+    if let home = attempt { env.get("HOME")?! } else { sys.panic("HOME is not UTF-8 text") } {
         if home.length > 0 { return f"{home}/.cache/haze-notes/app.hzcache"; }
     }
-    if let local = env.get("LOCALAPPDATA") {
+    if let local = attempt { env.get("LOCALAPPDATA")?! } else { sys.panic("LOCALAPPDATA is not UTF-8 text") } {
         if local.length > 0 { return f"{local}/haze-notes/app.hzcache"; }
     }
     return "haze-notes-app.hzcache";

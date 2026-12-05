@@ -16,19 +16,30 @@ ref struct PendingEdit {
     insertedCount: int = 0;
 }
 
+// The start of the character containing `offset` (`offset` clamped into the
+// line): token boundaries come from highlighters that count bytes or
+// code points, so they are rounded down onto a character boundary.
+fn characterStartAtOrBefore(lineText: str, offset: int): int {
+    let at = clamp<int>(offset, 0, lineText.length);
+    while !lineText.isCharacterBoundary(at) {
+        at = at - 1;
+    }
+    return at;
+}
+
 fn splitLineTokens(lineText: str, tokens: []Token,
     overrides: []ColourOverride): []HighlightToken {
     let parts: []HighlightToken = [];
     let position = 0;
 
     for token in tokens {
-        let tokenStart = unicode.clusterStart(lineText, token.startIndex);
+        let tokenStart = characterStartAtOrBefore(lineText, token.startIndex);
         if position < tokenStart && tokenStart <= lineText.length {
             pushColouredRun(parts, lineText, position, tokenStart,
                 defaultTextColor(), overrides);
         }
         let rawEnd = token.endIndex < lineText.length ? token.endIndex : lineText.length;
-        let tokenEnd = unicode.clusterStart(lineText, rawEnd);
+        let tokenEnd = characterStartAtOrBefore(lineText, rawEnd);
         if tokenEnd > tokenStart {
             pushColouredRun(parts, lineText, tokenStart, tokenEnd,
                 editorTheme().firstScopeColor(token.scopes), overrides);
@@ -42,7 +53,7 @@ fn splitLineTokens(lineText: str, tokens: []Token,
     return parts;
 }
 
-// Every boundary snaps to a cluster start: slicing mid-codepoint would split a
+// Every boundary snaps to a character start: slicing mid-codepoint would split a
 // glyph across two runs.
 fn pushColouredRun(parts: []HighlightToken, lineText: str, start: int, end: int,
     baseColor: Color, overrides: []ColourOverride) {
@@ -51,9 +62,9 @@ fn pushColouredRun(parts: []HighlightToken, lineText: str, start: int, end: int,
         if token.endIndex <= position || token.startIndex >= end {
             continue;
         }
-        let tokenStart = unicode.clusterStart(lineText,
+        let tokenStart = characterStartAtOrBefore(lineText,
             token.startIndex > position ? token.startIndex : position);
-        let tokenEnd = unicode.clusterStart(lineText,
+        let tokenEnd = characterStartAtOrBefore(lineText,
             token.endIndex < end ? token.endIndex : end);
         if tokenStart > position {
             parts.push({ text: lineText.slice(position, tokenStart), color: baseColor });

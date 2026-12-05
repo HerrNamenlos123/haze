@@ -30,10 +30,10 @@ fn makeFifo(path: str) {
 
 // Where the fixtures are written.
 fn fixtureDir(): str {
-    if let tmp = env.get("TMPDIR") {
+    if let tmp = attempt { env.get("TMPDIR")?! } else { sys.panic("TMPDIR is not UTF-8 text") } {
         return f"{tmp}/haze-notes-document-load-tests";
     }
-    if let tmp = env.get("TEMP") {
+    if let tmp = attempt { env.get("TEMP")?! } else { sys.panic("TEMP is not UTF-8 text") } {
         return f"{tmp}/haze-notes-document-load-tests";
     }
     return "/tmp/haze-notes-document-load-tests";

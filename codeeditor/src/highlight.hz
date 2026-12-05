@@ -99,7 +99,8 @@ ref struct HighlightResponse {
 
 ref struct HighlightEngine {
     highlightProcess: process.Process;
-    inputBuffer: mut String;
+    // What came from the highlighter and is no whole message yet.
+    inputBuffer: Bytes;
     nextMessageId: int = 1;
     // Once true, `highlightProcess`'s OS handle has been released (via join())
     // and must never be touched again.
@@ -132,17 +133,15 @@ ref struct HighlightEngine {
             id: 0,
             method: "initialize",
         });
-        p.writeStdin("Content-Length: ");
-        p.writeStdin(f"{request.length}");
-        p.writeStdin("\r\n\r\n");
-        p.writeStdin(request);
+        p.writeStdinText("Content-Length: ");
+        p.writeStdinText(f"{request.length}");
+        p.writeStdinText("\r\n\r\n");
+        p.writeStdinText(request);
 
-        let inputBuffer = String();
-        inputBuffer.reserve(8192);
 
         return HighlightEngine {
             highlightProcess: p,
-            inputBuffer: inputBuffer,
+            inputBuffer: Bytes(),
         };
     }
 
@@ -161,7 +160,8 @@ ref struct HighlightEngine {
         if !this.highlightProcess.isAlive() {
             // Read stderr before join(), since join() releases the process
             // handle and it must not be touched afterwards.
-            let stderrOutput = this.highlightProcess.readStderr();
+            let stderrRead = this.highlightProcess.readStderrBinary().decodeText({ replaceInvalid: true });
+            let stderrOutput = stderrRead ? stderrRead as str : "";
             let result = this.highlightProcess.join();
             this.dead = true;
             fmt.println(f"Syntax Highlighter exited with code {result}");
@@ -191,10 +191,10 @@ ref struct HighlightEngine {
             version: version,
             scopeName: scopeName.length > 0 ? scopeName : none,
         });
-        this.highlightProcess.writeStdin("Content-Length: ");
-        this.highlightProcess.writeStdin(f"{request.length}");
-        this.highlightProcess.writeStdin("\r\n\r\n");
-        this.highlightProcess.writeStdin(request);
+        this.highlightProcess.writeStdinText("Content-Length: ");
+        this.highlightProcess.writeStdinText(f"{request.length}");
+        this.highlightProcess.writeStdinText("\r\n\r\n");
+        this.highlightProcess.writeStdinText(request);
     }
 
     // Incremental edit: `removedCount` lines at `startLine` were replaced
@@ -217,10 +217,10 @@ ref struct HighlightEngine {
             newLines: newLines,
             version: version,
         });
-        this.highlightProcess.writeStdin("Content-Length: ");
-        this.highlightProcess.writeStdin(f"{request.length}");
-        this.highlightProcess.writeStdin("\r\n\r\n");
-        this.highlightProcess.writeStdin(request);
+        this.highlightProcess.writeStdinText("Content-Length: ");
+        this.highlightProcess.writeStdinText(f"{request.length}");
+        this.highlightProcess.writeStdinText("\r\n\r\n");
+        this.highlightProcess.writeStdinText(request);
     }
 
     fn sendHighlightRequest(fileContent: str) {
@@ -234,10 +234,10 @@ ref struct HighlightEngine {
             fileContent: fileContent,
         });
         // fmt.println(request);
-        this.highlightProcess.writeStdin("Content-Length: ");
-        this.highlightProcess.writeStdin(f"{request.length}");
-        this.highlightProcess.writeStdin("\r\n\r\n");
-        this.highlightProcess.writeStdin(request);
+        this.highlightProcess.writeStdinText("Content-Length: ");
+        this.highlightProcess.writeStdinText(f"{request.length}");
+        this.highlightProcess.writeStdinText("\r\n\r\n");
+        this.highlightProcess.writeStdinText(request);
     }
 
     fn loop(): HighlightResult | none {
@@ -246,50 +246,18 @@ ref struct HighlightEngine {
             return none;
         }
 
-        let newStdout = this.highlightProcess.readStdout();
-        this.inputBuffer.append(newStdout);
-
-        let contentLengthText = "Content-Length: ";
-        // Only a buffer long enough to hold the whole prefix can prove the
-        // stream is out of sync. readStdout() hands back whatever bytes happen
-        // to sit in the pipe at that instant and this runs once a frame, so
-        // seeing a header that is still being written is routine -- more so on
-        // Windows, where PeekNamedPipe reports a partial write as readable.
-        // Testing `length() > 0` turned "the rest of the header has not
-        // arrived yet" into a panic.
-        if this.inputBuffer.length() >= contentLengthText.length && !this.inputBuffer.startsWith(contentLengthText) {
-            // The offending bytes are in the message: a desync is only ever
-            // debuggable if it says what arrived instead.
-            let head = this.inputBuffer.cloneSlice(0, contentLengthText.length);
-            sys.panic(f"LSP: Input Buffer must never start with something other than '{contentLengthText}', got '{head}'");
-        }
-
-        let separator = "\r\n\r\n";
-        let separatorIndex = find(this.inputBuffer, separator);
-        if !separatorIndex {
+        this.inputBuffer = this.inputBuffer.concat(this.highlightProcess.readStdoutBinary());
+        let framed = language_server_protocol.extractFramedMessage(this.inputBuffer);
+        if !framed {
             return none;
         }
-
-        let numberLength = separatorIndex;
-        let numberString = this.inputBuffer.cloneSlice(contentLengthText.length, separatorIndex);
-        let contentLength = strToInt(numberString);
-        if !contentLength {
-            fmt.println("LSP Response: Failed to parse content length");
+        this.inputBuffer = framed.remaining;
+        let response = framed.body.decodeText({ normalize: false });
+        if !response {
+            fmt.println("Syntax highlighter: a response is not UTF-8");
             return none;
         }
-        let headerLength = separatorIndex + separator.length;
-        let totalPacketLength = headerLength + contentLength;
-
-        if this.inputBuffer.length() < totalPacketLength {
-            return none;
-        }
-
-        // Extract response and shift remaining packet forward
-        let response = this.inputBuffer.cloneSlice(headerLength, headerLength + contentLength);
-        let remainingPacket = this.inputBuffer.cloneSlice(totalPacketLength);
-        this.inputBuffer = remainingPacket;
-
-        return this.processResponse(response);
+        return this.processResponse(response as str);
     }
 
     fn processResponse(response: str): HighlightResult | none {
@@ -345,54 +313,3 @@ ref struct HighlightEngine {
         return none;
     }
 };
-
-fn strToInt(string: str): int | none {
-    if (string.length == 0) {
-        return none;
-    }
-
-    let sign = 1;
-    let i = 0;
-
-    if (string[0] == b"-") {
-        sign = -1;
-        i = 1;
-    } else if (string[0] == b"+") {
-        i = 1;
-    }
-
-    let value = 0;
-    for (let x = 0; i < string.length; i++) {
-        const digit = string[i] as int - 48;
-
-        if (digit < 0 || digit > 9) {
-            return none;
-        }
-
-        value = value * 10 + digit;
-    }
-
-    return sign * value;
-}
-
-fn find(string: String, search: str): int | none {
-  if (search.length == 0) {
-    return 0;
-  }
-
-  let last = string.length() - search.length;
-
-  for (let i = 0; i <= last; i++) {
-    let j = 0;
-
-    while (j < search.length && string.getAt(i + j) == search[j]) {
-      j++;
-    }
-
-    if (j == search.length) {
-      return i;
-    }
-  }
-
-  return none;
-}

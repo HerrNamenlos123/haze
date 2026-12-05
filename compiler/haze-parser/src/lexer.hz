@@ -5,7 +5,7 @@
 //  * One linear pass over the source bytes. No regexes, no backtracking.
 //  * Tokens are fixed-size values holding byte offsets, appended into a single
 //    []Token that is reserved up-front from a size estimate. Token text is
-//    never copied: callers materialise it with a zero-copy `src.slice(a, b)`.
+//    never copied: callers materialise it with a zero-copy `cut(src, a, b)` (strings.hz).
 //  * Keyword lookup dispatches on length first, then on individual bytes, so a
 //    typical identifier costs one length compare and one or two byte compares.
 //    No hashing, no allocation, no map.

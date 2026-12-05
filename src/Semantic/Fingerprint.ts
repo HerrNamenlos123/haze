@@ -411,6 +411,11 @@ function computeTypeDefFingerprintUncached(
     }
 
     case Semantic.ENode.FixedArrayDatatype: {
+      if (def.lengthParameter !== null) {
+        throw new InternalError(
+          "T.fingerprint reached a fixed array whose length is still a generic parameter"
+        );
+      }
       let state = fnv1a64FoldString(fnv1a64Init(), "FixedArray");
       state = fnv1a64FoldBigint(
         state,

@@ -160,6 +160,55 @@ export fn granularityForClickCount(clickCount: int): SelectionGranularity {
     return SelectionGranularity.Character;
 }
 
+enum CharClass {
+    Whitespace,
+    Word,
+    Punctuation,
+}
+
+// The class of the character at `offset` for word motions: ASCII letters,
+// digits and `_` are Word, ASCII space, tab, LF and CR and the Unicode
+// space separators are Whitespace, other ASCII is Punctuation, and every
+// other character (letters, marks, ideographs, emoji) is Word, so a word
+// motion crosses "naïve" and "日本語" whole. Reads the first code point's
+// UTF-8 bytes. An offset outside the text is Punctuation.
+fn classifyAt(text: str, offset: int): CharClass {
+    let length = text.length;
+    if offset < 0 || offset >= length {
+        return CharClass.Punctuation;
+    }
+    let first = text[offset] as int;
+    if first == 32 || first == 9 || first == 10 || first == 13 {
+        return CharClass.Whitespace;
+    }
+    if first < 128 {
+        let isDigit = first >= 48 && first <= 57;
+        let isUpper = first >= 65 && first <= 90;
+        let isLower = first >= 97 && first <= 122;
+        if isDigit || isUpper || isLower || first == 95 {
+            return CharClass.Word;
+        }
+        return CharClass.Punctuation;
+    }
+    let second = offset + 1 < length ? text[offset + 1] as int : 0;
+    let third = offset + 2 < length ? text[offset + 2] as int : 0;
+    // U+00A0 (C2 A0).
+    if first == 0xC2 && second == 0xA0 {
+        return CharClass.Whitespace;
+    }
+    if first == 0xE2 && second == 0x80 {
+        // U+2000..U+200A (including U+2007) and U+202F.
+        if (third >= 0x80 && third <= 0x8A) || third == 0xAF {
+            return CharClass.Whitespace;
+        }
+    }
+    // U+3000 (E3 80 80).
+    if first == 0xE3 && second == 0x80 && third == 0x80 {
+        return CharClass.Whitespace;
+    }
+    return CharClass.Word;
+}
+
 // A half-open column range on a single line, as selected. Returned by
 // Context.selectionRangeForLine() so a host can render one highlight rect
 // per visual line without having to re-derive the per-line clamping of a
@@ -744,21 +793,21 @@ export ref struct Context {
         }
 
         let line = this._lineText(y);
-        // Snap into the line and onto a cluster boundary. Past the end
-        // means the LAST cluster, so the trailing chunk is what gets
+        // Snap into the line and onto a character boundary. Past the end
+        // means the LAST character, so the trailing chunk is what gets
         // selected rather than an empty range beyond everything.
         let x = clamp<int>(pos.x, 0, length);
         if x >= length {
-            x = unicode.previousClusterOffset(line, length);
+            x = line.previousCharacterOffset(length);
         } else {
-            x = unicode.clusterStart(line, x);
+            x = this._snapColumn(y, x);
         }
 
         let targetClass = this._charClassAt(line, x);
 
         let start = x;
         while start > 0 {
-            let previous = unicode.previousClusterOffset(line, start);
+            let previous = line.previousCharacterOffset(start);
             if this._charClassAt(line, previous) != targetClass {
                 break;
             }
@@ -770,7 +819,7 @@ export ref struct Context {
             if this._charClassAt(line, end) != targetClass {
                 break;
             }
-            end = unicode.nextClusterOffset(line, end);
+            end = line.nextCharacterOffset(end);
         }
 
         let result: Range = { start: { x: start, y: y }, end: { x: end, y: y }, kind: RangeKind.Characterwise };
@@ -909,7 +958,7 @@ export ref struct Context {
             deleteTo = { x: 0, y: pos.y + 1 };
         } else {
             deleteTo = {
-                x: unicode.nextClusterOffset(this._lineText(pos.y), pos.x),
+                x: this._lineText(pos.y).nextCharacterOffset(pos.x),
                 y: pos.y,
             };
         }
@@ -1073,8 +1122,11 @@ export ref struct Context {
             // grapheme cluster, so a visual selection covering an emoji has
             // to take all of its bytes or the yank/delete would cut it in
             // half and corrupt the buffer.
+            // An empty line (or a caret already at the end) has no next
+            // character: the end stays where it is.
+            let endLine = this._lineText(end.y);
             let inclusiveEnd: Vec2i = {
-                x: unicode.nextClusterOffset(this._lineText(end.y), end.x),
+                x: end.x >= endLine.length ? endLine.length : endLine.nextCharacterOffset(end.x),
                 y: end.y,
             };
             let r: Range = { start: start, end: inclusiveEnd, kind: RangeKind.Characterwise };
@@ -1489,13 +1541,13 @@ export ref struct Context {
         // legal caret position on any line.
         let line = this._lineText(lineIndex);
         let x = 0;
-        while x < len && unicode.classifyAt(line, x) == unicode.CharClass.Whitespace {
-            x = unicode.nextClusterOffset(line, x);
+        while x < len && classifyAt(line, x) == CharClass.Whitespace {
+            x = line.nextCharacterOffset(x);
         }
         if x >= len {
             // An all-whitespace line: land on the last CHARACTER, which is
             // not `len - 1` when that character is multi-byte.
-            return len > 0 ? unicode.previousClusterOffset(line, len) : 0;
+            return len > 0 ? line.previousCharacterOffset(len) : 0;
         }
         return x;
     }
@@ -1547,7 +1599,7 @@ export ref struct Context {
             if len <= 0 {
                 return 0;
             }
-            return unicode.previousClusterOffset(this._lineText(lineIndex), len);
+            return this._lineText(lineIndex).previousCharacterOffset(len);
         }
         return len;
     }
@@ -1580,11 +1632,19 @@ export ref struct Context {
     // Both clamp at the ends of the line and never wrap.
 
     fn nextColumn(lineIndex: int, column: int): int {
-        return unicode.nextClusterOffset(this._lineText(lineIndex), column);
+        let line = this._lineText(lineIndex);
+        if column >= line.length {
+            return line.length;
+        }
+        return line.nextCharacterOffset(clamp<int>(column, 0, line.length));
     }
 
     fn previousColumn(lineIndex: int, column: int): int {
-        return unicode.previousClusterOffset(this._lineText(lineIndex), column);
+        let line = this._lineText(lineIndex);
+        if column <= 0 {
+            return 0;
+        }
+        return line.previousCharacterOffset(clamp<int>(column, 0, line.length));
     }
 
     // Snap an arbitrary byte offset onto the character boundary at or before
@@ -1594,7 +1654,8 @@ export ref struct Context {
         return this._snapColumn(lineIndex, column);
     }
 
-    // Snap a byte offset onto the nearest cluster boundary at or before it.
+    // Snap a byte offset onto the nearest character boundary at or before it
+    // (clamped into the line first).
     //
     // This is what makes the engine's central invariant hold. Every column
     // that reaches the cursor passes through here, so an offset computed by
@@ -1602,10 +1663,12 @@ export ref struct Context {
     // at different offsets, a click converted from pixels, a cursor restored
     // from an undo snapshot -- can never land inside a character.
     fn _snapColumn(lineIndex: int, column: int): int {
-        if column <= 0 {
-            return 0;
+        let line = this._lineText(lineIndex);
+        let x = clamp<int>(column, 0, line.length);
+        while !line.isCharacterBoundary(x) {
+            x = x - 1;
         }
-        return unicode.clusterStart(this._lineText(lineIndex), column);
+        return x;
     }
 
     // === Character-space queries ==================================
@@ -1619,7 +1682,7 @@ export ref struct Context {
     // line -- what a status bar means by "column 12". Not a byte offset.
     fn characterColumn(): int {
         let pos = this._cursorPos();
-        return unicode.characterIndexAt(this._lineText(pos.y), pos.x);
+        return this._lineText(pos.y).slice(0, pos.x).countCharacters();
     }
 
     // How many monospace CELLS precede the cursor on its line. Differs from
@@ -1641,14 +1704,19 @@ export ref struct Context {
     // cells to the right of a single emoji.
     fn displayColumnAt(lineIndex: int, column: int): int {
         let line = this._lineText(lineIndex);
-        return unicode.displayWidth(line.slice(0, clamp<int>(column, 0, line.length)));
+        return line.slice(0, clamp<int>(column, 0, line.length)).countColumns();
     }
 
     // Width in monospace CELLS of the character at a byte offset: 2 for CJK
     // and emoji, 1 otherwise. A block caret in normal mode should be this
     // wide so it covers the character it is sitting on.
     fn displayWidthOfCharacterAt(lineIndex: int, column: int): int {
-        return unicode.clusterColumnWidth(this._lineText(lineIndex), column);
+        let line = this._lineText(lineIndex);
+        // Nothing sits at the end of the line: width 0.
+        if column >= line.length {
+            return 0;
+        }
+        return line.characterAt(column).countColumns();
     }
 
     // === Internals =================================================
@@ -1911,7 +1979,7 @@ export ref struct Context {
             // what is actually there. Clamped to `limit` so that in
             // on-a-character modes a cluster at the end of the line cannot
             // push the caret past the last legal position.
-            let next = unicode.nextClusterOffset(this._lineText(pos.y), pos.x);
+            let next = this._lineText(pos.y).nextCharacterOffset(pos.x);
             return { x: next < limit ? next : limit, y: pos.y };
         }
         // In on-a-character modes, `l` never wraps to the next line.
@@ -1928,7 +1996,7 @@ export ref struct Context {
             // One character to the left. Note this walks to the START of the
             // preceding cluster, so a single press clears a whole flag or
             // family emoji rather than stepping into the middle of it.
-            return { x: unicode.previousClusterOffset(this._lineText(pos.y), pos.x), y: pos.y };
+            return { x: this._lineText(pos.y).previousCharacterOffset(pos.x), y: pos.y };
         }
         // In on-a-character modes, `h` never wraps to the previous line.
         if !modeClampsToLastChar(rx.get(this.mode)) && pos.y > 0 {
@@ -1966,19 +2034,23 @@ export ref struct Context {
         let x = pos.x;
 
         // Skip whitespace directly to the left of the cursor
-        let scan = unicode.previousClusterOffset(line, x);
-        while x > 0 && unicode.classifyAt(line, scan) == unicode.CharClass.Whitespace {
+        while x > 0 {
+            let scan = line.previousCharacterOffset(x);
+            if classifyAt(line, scan) != CharClass.Whitespace {
+                break;
+            }
             x = scan;
-            scan = unicode.previousClusterOffset(line, x);
         }
 
         // Skip one run of same-class characters to land on the word's start
         if x > 0 {
-            let previous = unicode.previousClusterOffset(line, x);
-            let targetClass = unicode.classifyAt(line, previous);
-            while x > 0 && unicode.classifyAt(line, previous) == targetClass {
+            let targetClass = classifyAt(line, line.previousCharacterOffset(x));
+            while x > 0 {
+                let previous = line.previousCharacterOffset(x);
+                if classifyAt(line, previous) != targetClass {
+                    break;
+                }
                 x = previous;
-                previous = unicode.previousClusterOffset(line, x);
             }
         }
 
@@ -2004,15 +2076,15 @@ export ref struct Context {
         // whitespace (or the end of a word) it skips the gap and stops at
         // the end of the next run instead. So whitespace is only ever
         // consumed as a leading skip, never trailing.
-        while x < lineLength && unicode.classifyAt(line, x) == unicode.CharClass.Whitespace {
-            x = unicode.nextClusterOffset(line, x);
+        while x < lineLength && classifyAt(line, x) == CharClass.Whitespace {
+            x = line.nextCharacterOffset(x);
         }
 
         // Skip one run of the resulting class (word or punctuation).
         if x < lineLength {
-            let targetClass = unicode.classifyAt(line, x);
-            while x < lineLength && unicode.classifyAt(line, x) == targetClass {
-                x = unicode.nextClusterOffset(line, x);
+            let targetClass = classifyAt(line, x);
+            while x < lineLength && classifyAt(line, x) == targetClass {
+                x = line.nextCharacterOffset(x);
             }
         }
 
@@ -2041,11 +2113,11 @@ export ref struct Context {
     // motion crosses "naive" and "日本語" as single words rather than
     // splitting them at every non-ASCII byte.
     fn _charClassAt(line: str, index: int): int {
-        let classification = unicode.classifyAt(line, index);
-        if classification == unicode.CharClass.Whitespace {
+        let classification = classifyAt(line, index);
+        if classification == CharClass.Whitespace {
             return 0;
         }
-        if classification == unicode.CharClass.Word {
+        if classification == CharClass.Word {
             return 1;
         }
         return 2;

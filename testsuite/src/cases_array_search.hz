@@ -1,0 +1,194 @@
+// Array searches (stdlib/core/src/array.hz): findIndex, findLastIndex, find,
+// findLast and contains with a value or a predicate, and at(). Positions on
+// the band like str's, `none` for nothing found, `==` exactly for values.
+
+namespace cases_array_search {
+
+    export fn register(s: mut testsuite.Suite) {
+        s.run(
+            "array search: results, positions on the band, values by ==, predicates",
+            """
+ref struct Checks {
+    count: int = 0;
+    failures: int = 0;
+
+    fn int(label: str, actual: int, expected: int) {
+        this.count++;
+        if actual != expected {
+            this.failures++;
+            fmt.println(f"FAIL {label}: {actual} expected {expected}");
+        }
+    }
+
+    fn bool(label: str, actual: bool, expected: bool) {
+        this.count++;
+        if actual != expected {
+            this.failures++;
+            fmt.println(f"FAIL {label}: {actual} expected {expected}");
+        }
+    }
+
+    fn found(label: str, actual: int | none, expected: int) {
+        this.count++;
+        if let at = actual {
+            if at == expected {
+                return;
+            }
+            fmt.println(f"FAIL {label}: {at} expected {expected}");
+        } else {
+            fmt.println(f"FAIL {label}: none expected {expected}");
+        }
+        this.failures++;
+    }
+
+    fn notFound(label: str, actual: int | none) {
+        this.count++;
+        if let at = actual {
+            this.failures++;
+            fmt.println(f"FAIL {label}: {at} expected none");
+        }
+    }
+
+    fn panics(label: str, message: str, expected: str) {
+        this.count++;
+        if message != expected {
+            this.failures++;
+            fmt.println(f"FAIL {label}: [{message}]");
+        }
+    }
+}
+
+struct Key {
+    id: int = 0;
+    label: str = "";
+    fn operator==(other: Key): bool { return this.id == other.id; }
+    fn operator!=(other: Key): bool { return this.id != other.id; }
+}
+
+struct Point {
+    x: int = 0;
+    y: int = 0;
+}
+
+fn main(): int {
+    let c = Checks {};
+    let xs: []int = [4, 8, 4, 15];
+
+    // ── findIndex: forward, positions on the band ──
+    c.found("findIndex", xs.findIndex(4), 0);
+    c.found("findIndex position", xs.findIndex(4, 1), 2);
+    c.found("findIndex position at the match", xs.findIndex(4, 2), 2);
+    c.found("findIndex negative position", xs.findIndex(4, -2), 2);
+    c.notFound("findIndex negative position past the match", xs.findIndex(4, -1));
+    c.found("findIndex from left of the array searches all", xs.findIndex(4, -100), 0);
+    c.notFound("findIndex from the end", xs.findIndex(4, 4));
+    c.notFound("findIndex from right of the array", xs.findIndex(4, 100));
+    c.notFound("findIndex missing", xs.findIndex(5));
+
+    // ── findLastIndex: backward, the position is the last index it may find ──
+    c.found("findLastIndex", xs.findLastIndex(4), 2);
+    c.found("findLastIndex position", xs.findLastIndex(4, 1), 0);
+    c.found("findLastIndex position at the match", xs.findLastIndex(4, 2), 2);
+    c.found("findLastIndex negative position", xs.findLastIndex(4, -3), 0);
+    c.found("findLastIndex from right of the array searches all", xs.findLastIndex(4, 100), 2);
+    c.found("findLastIndex from the length", xs.findLastIndex(15, 4), 3);
+    c.found("findIndex from the last index", xs.findIndex(15, 3), 3);
+    c.notFound("findLastIndex from left of the array", xs.findLastIndex(4, -100));
+    c.notFound("findLastIndex before the match", xs.findLastIndex(15, 2));
+
+    // ── Predicates, untyped and typed ──
+    c.found("findIndex predicate", xs.findIndex((x) => x > 5), 1);
+    c.found("findIndex predicate position", xs.findIndex((x) => x > 5, 2), 3);
+    c.found("findIndex typed predicate", xs.findIndex((x: int) => x == 15), 3);
+    c.found("findLastIndex predicate", xs.findLastIndex((x) => x > 5), 3);
+    c.found("findLastIndex predicate position", xs.findLastIndex((x) => x > 5, 2), 1);
+    c.int("find", xs.find((x) => x > 5) ?? -1, 8);
+    c.int("find position", xs.find((x) => x > 5, 2) ?? -1, 15);
+    c.int("find nothing", xs.find((x) => x > 100) ?? -1, -1);
+    c.int("findLast", xs.findLast((x) => x > 5) ?? -1, 15);
+    c.int("findLast position", xs.findLast((x) => x > 5, 2) ?? -1, 8);
+    c.int("findLast nothing", xs.findLast((x) => x > 5, -100) ?? -1, -1);
+
+    // ── contains ──
+    c.bool("contains", xs.contains(8), true);
+    c.bool("contains position", xs.contains(8, 2), false);
+    c.bool("contains missing", xs.contains(9), false);
+    c.bool("contains predicate", xs.contains((x) => x == 15), true);
+    c.bool("contains predicate position", xs.contains((x) => x == 15, -1), true);
+    c.bool("contains predicate nothing", xs.contains((x) => x < 0), false);
+
+    // ── at ──
+    c.int("at", xs.at(1), 8);
+    c.int("at -1", xs.at(-1), 15);
+    c.int("at -4", xs.at(-4), 4);
+    c.panics("at past the end", attempt { xs.at(4); "no panic" } recover e { e.message }, "array.at: index out of range [4] with length 4");
+    c.panics("at before the start", attempt { xs.at(-5); "no panic" } recover e { e.message }, "array.at: index out of range [-5] with length 4");
+
+    // ── An empty array ──
+    let empty: []int = [];
+    c.notFound("empty findIndex", empty.findIndex(1));
+    c.notFound("empty findIndex negative", empty.findIndex(1, -1));
+    c.notFound("empty findLastIndex", empty.findLastIndex(1));
+    c.notFound("empty findLastIndex negative", empty.findLastIndex(1, -1));
+    c.bool("empty contains", empty.contains(1), false);
+    c.panics("empty at", attempt { empty.at(0); "no panic" } recover e { e.message }, "array.at: index out of range [0] with length 0");
+
+    // ── Values by == ──
+    let names: []str = ["a", "ö", "b"];
+    c.found("str by content", names.findIndex("ö"), 1);
+    let keys: []Key = [Key { id: 1, label: "one" }, Key { id: 2, label: "two" }];
+    c.found("a struct's own operator", keys.findIndex(Key { id: 2, label: "other" }), 1);
+    let points: []Point = [Point { x: 1, y: 2 }, Point { x: 2, y: 1 }];
+    c.found("a plain struct member by member", points.findIndex(Point { x: 2, y: 1 }), 1);
+    c.notFound("a plain struct, no match", points.findIndex(Point { x: 1, y: 1 }));
+    let maybe: [](int | none) = [1, none, 3];
+    c.found("a union variant", maybe.findIndex(none), 1);
+    c.found("a union value", maybe.findIndex(3), 2);
+    c.found("a union predicate", maybe.findIndex((x) => x is none), 1);
+    let zero: f64 = 0.0;
+    let nan = zero / zero;
+    let reals: []f64 = [1.5, nan, 2.5];
+    c.notFound("NaN is never found", reals.findIndex(nan));
+    c.found("a real", reals.findIndex(2.5), 2);
+
+    // ── Fixed arrays: the same searches ──
+    let fixed: [4]int = [4, 8, 4, 15];
+    c.found("fixed findIndex", fixed.findIndex(4, 1), 2);
+    c.found("fixed findIndex negative position", fixed.findIndex(4, -2), 2);
+    c.found("fixed findIndex predicate", fixed.findIndex((x) => x > 5), 1);
+    c.found("fixed findLastIndex", fixed.findLastIndex(4), 2);
+    c.found("fixed findLastIndex predicate position", fixed.findLastIndex((x) => x > 5, 2), 1);
+    c.int("fixed find", fixed.find((x) => x > 5, 2) ?? -1, 15);
+    c.int("fixed findLast", fixed.findLast((x) => x > 5) ?? -1, 15);
+    c.bool("fixed contains", fixed.contains(8), true);
+    c.bool("fixed contains position", fixed.contains(8, 2), false);
+    c.bool("fixed contains predicate", fixed.contains((x) => x == 15, -1), true);
+    c.int("fixed at -1", fixed.at(-1), 15);
+    c.panics("fixed at past the end", attempt { fixed.at(4); "no panic" } recover e { e.message }, "array.at: index out of range [4] with length 4");
+    let fixedKeys: [2]Key = [Key { id: 1, label: "one" }, Key { id: 2, label: "two" }];
+    c.found("fixed: a struct's own operator", fixedKeys.findIndex(Key { id: 2, label: "other" }), 1);
+    let none0: [0]int = [];
+    c.notFound("fixed empty findIndex", none0.findIndex(1));
+    c.notFound("fixed empty findLastIndex", none0.findLastIndex(1, -1));
+
+    fmt.println(f"{c.count} checks, {c.failures} failures");
+    return 0;
+}
+""",
+            """
+70 checks, 0 failures
+""");
+
+        s.compileFails(
+            "array search: a value search needs an element type with ==",
+            """
+fn main(): int {
+    let lists: [][]int = [[1]];
+    let inner: []int = [1];
+    fmt.println(f"{lists.contains(inner)}");
+    return 0;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.NoSafeComparisonAvailableBetweenTypesAnd2)]);
+    }
+}

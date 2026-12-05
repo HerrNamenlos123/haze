@@ -89,8 +89,8 @@ fn main(): int {
     show("valid", \"\"\"{"notes":["a"]}\"\"\");
     // What reading a zero-byte file hands over: no data at all.
     let base = "/tmp";
-    if let t = env.get("TMPDIR") { base = t; }
-    if let t = env.get("TEMP") { base = t; }
+    if let t = attempt { env.get("TMPDIR")?! } else { sys.panic("TMPDIR is not UTF-8 text") } { base = t; }
+    if let t = attempt { env.get("TEMP")?! } else { sys.panic("TEMP is not UTF-8 text") } { base = t; }
     let path = f"{base}/cases-json-parse-errors-empty.json";
     fs.writeText(path, "");
     if let text = fs.readText(path) {
@@ -107,6 +107,47 @@ truncated: json error: invalid JSON at byte 11
 slice: json error: invalid JSON at byte 11
 valid: parsed
 empty file: json error: empty input
+""");
+
+        // A str holds UTF-8 only, and a lone UTF-16 surrogate has no UTF-8
+        // form: a \u escape naming one, in a value or a key, fails the parse.
+        // A pair is one character. (cJSON already refused both halves alone;
+        // this pins it, since a string from JSON becomes a str unchecked.)
+        s.run(
+            "json parse errors: a lone surrogate in a \\u escape fails, a pair is one character",
+            """
+struct Notes {
+    notes: []str = [];
+}
+
+fn parses(label: str, text: str) {
+    let parsed = json.parseToJsonNode(text);
+    fmt.println(f"{label}: {parsed ? "parsed" : "error"}");
+}
+
+fn main(): int {
+    let pair = json.parse<Notes>(\"\"\"{"notes":["\\\\ud83d\\\\ude00"]}\"\"\");
+    if pair {
+        let notes: Notes = pair;
+        fmt.println(f"pair: {notes.notes[0].length} bytes, {notes.notes[0]}");
+    } else {
+        fmt.println(f"pair: {pair}");
+    }
+    parses("lone high", \"\"\"{"notes":["\\\\ud83d"]}\"\"\");
+    parses("lone low", \"\"\"{"notes":["\\\\ude00"]}\"\"\");
+    parses("high then a letter", \"\"\"{"notes":["\\\\ud83dx"]}\"\"\");
+    parses("low then high", \"\"\"{"notes":["\\\\ude00\\\\ud83d"]}\"\"\");
+    parses("lone high in a key", \"\"\"{"\\\\ud83d":1}\"\"\");
+    return 0;
+}
+""",
+            """
+pair: 4 bytes, 😀
+lone high: error
+lone low: error
+high then a letter: error
+low then high: error
+lone high in a key: error
 """);
     }
 }

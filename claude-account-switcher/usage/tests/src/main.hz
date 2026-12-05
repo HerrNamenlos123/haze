@@ -150,12 +150,12 @@ fn testSample(t: mut T) {
 // ── scratch folders ─────────────────────────────────────────────────────────
 
 fn scratchRoot(): str {
-    if let dir = env.get("CLAUDE_USAGE_TEST_DIR") {
+    if let dir = attempt { env.get("CLAUDE_USAGE_TEST_DIR")?! } else { sys.panic("CLAUDE_USAGE_TEST_DIR is not UTF-8 text") } {
         if dir.length > 0 {
             return dir;
         }
     }
-    if let tmp = env.get("TEMP") {
+    if let tmp = attempt { env.get("TEMP")?! } else { sys.panic("TEMP is not UTF-8 text") } {
         return f"{tmp}/claude-usage-tests";
     }
     return "/tmp/claude-usage-tests";
@@ -169,11 +169,15 @@ fn scratch(name: str): str {
     fs.createDirectory(dir);
     if let entries = fs.listDir(dir) {
         for e in entries {
+            let path = e.path();
+            if !path {
+                sys.panic(f"{dir} holds an entry whose name is not UTF-8 text");
+            }
             if e.isFile {
-                fs.removeFile(e.path());
+                fs.removeFile(path);
             }
             else {
-                fs.removeEmptyDirectory(e.path());
+                fs.removeEmptyDirectory(path);
             }
         }
     }
@@ -638,7 +642,7 @@ fn testTracker(t: mut T) {
 // printed. Proves the request shape (headers, system prompt, curl config on
 // stdin) is accepted, which no recorded reply can.
 fn testLive(t: mut T) {
-    let path = env.get("CLAUDE_USAGE_LIVE_TOKEN_FILE");
+    let path = attempt { env.get("CLAUDE_USAGE_LIVE_TOKEN_FILE")?! } else { sys.panic("CLAUDE_USAGE_LIVE_TOKEN_FILE is not UTF-8 text") };
     if !path {
         t.check("CLAUDE_USAGE_LIVE_TOKEN_FILE is set", false);
         return;
@@ -683,7 +687,7 @@ fn testLive(t: mut T) {
 // again: a script compares both with the original (only on request: it
 // works on a copy of a real ~/.claude.json).
 fn testRoundtrip(t: mut T) {
-    let path = env.get("CLAUDE_USAGE_ROUNDTRIP_COPY");
+    let path = attempt { env.get("CLAUDE_USAGE_ROUNDTRIP_COPY")?! } else { sys.panic("CLAUDE_USAGE_ROUNDTRIP_COPY is not UTF-8 text") };
     if !path {
         t.check("CLAUDE_USAGE_ROUNDTRIP_COPY is set", false);
         return;
@@ -708,14 +712,14 @@ fn testRoundtrip(t: mut T) {
 // program saves the same file under the same lock; prints the outcomes.
 // Only on request (`hammer`): the other side is a script.
 fn testHammer(t: mut T) {
-    let path = env.get("CLAUDE_USAGE_ROUNDTRIP_COPY");
+    let path = attempt { env.get("CLAUDE_USAGE_ROUNDTRIP_COPY")?! } else { sys.panic("CLAUDE_USAGE_ROUNDTRIP_COPY is not UTF-8 text") };
     if !path {
         t.check("CLAUDE_USAGE_ROUNDTRIP_COPY is set", false);
         return;
     }
     let p: str = path;
     let seconds = 10.0;
-    if let s = env.get("CLAUDE_USAGE_HAMMER_SECONDS") {
+    if let s = attempt { env.get("CLAUDE_USAGE_HAMMER_SECONDS")?! } else { sys.panic("CLAUDE_USAGE_HAMMER_SECONDS is not UTF-8 text") } {
         if let v = real(s) {
             seconds = v;
         }
@@ -749,7 +753,7 @@ fn testHammer(t: mut T) {
 
 fn main(): int {
     let only = "";
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 {
         only = args[1];
     }

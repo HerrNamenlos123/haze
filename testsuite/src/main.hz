@@ -7,15 +7,15 @@
 // scripts/run-tests.sh, which is the only supported way to invoke this.
 
 fn buildConfig(): testsuite.RunnerConfig {
-    let hazeBinary = env.get("HAZE_TEST_BINARY");
+    let hazeBinary = attempt { env.get("HAZE_TEST_BINARY")?! } else { sys.panic("HAZE_TEST_BINARY is not UTF-8 text") };
     if !hazeBinary {
         sys.panic("HAZE_TEST_BINARY is not set. Run the suite via scripts/run-tests.sh.");
     }
-    let stdlibDir = env.get("HAZE_STDLIB_DIR");
+    let stdlibDir = attempt { env.get("HAZE_STDLIB_DIR")?! } else { sys.panic("HAZE_STDLIB_DIR is not UTF-8 text") };
     if !stdlibDir {
         sys.panic("HAZE_STDLIB_DIR is not set. Run the suite via scripts/run-tests.sh.");
     }
-    let workDir = env.get("HAZE_TEST_WORKDIR");
+    let workDir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if !workDir {
         sys.panic("HAZE_TEST_WORKDIR is not set. Run the suite via scripts/run-tests.sh.");
     }
@@ -135,6 +135,19 @@ fn main(): int {
     cases_source_text.register(suite);
     cases_generic_struct_deduction.register(suite);
     cases_generic_overload_specificity.register(suite);
+    cases_text_boundaries.register(suite);
+    cases_text_methods.register(suite);
+    cases_symmetric_equality.register(suite);
+    cases_string_text.register(suite);
+    cases_array_search.register(suite);
+    cases_text_decoding.register(suite);
+    cases_fs_read_text.register(suite);
+    cases_fixed_array_deduction.register(suite);
+    cases_process_text.register(suite);
+    cases_c_string_literals.register(suite);
+    cases_text_files.register(suite);
+    cases_os_text.register(suite);
+    cases_regex_utf8.register(suite);
     cases_overload_signature_reentry.register(suite);
 
     return testsuite.runAll(config, suite);

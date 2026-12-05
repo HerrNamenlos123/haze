@@ -1,0 +1,144 @@
+// ============================================================================
+// REGRESSION TEST: `==` and `!=` find the operator on either side.
+//
+// The compiler only looked for an operator on the left operand's type, so
+// `s == text` with `s: String` worked and `text == s` did not compile. A
+// comparison is symmetric: it uses the left operand's operator when that
+// takes the right operand, else the right operand's with the sides swapped,
+// and refuses to guess when both types offer one. Only `==` and `!=` swap;
+// `<` and the arithmetic operators keep their order.
+// ============================================================================
+
+namespace cases_symmetric_equality {
+
+    export fn register(s: mut testsuite.Suite) {
+
+        s.run(
+            "symmetric equality: the right operand's operator is used with the sides swapped",
+            """
+struct Meters {
+    v: int = 0;
+    fn operator==(other: int): bool { return this.v == other; }
+    fn operator!=(other: int): bool { return this.v != other; }
+}
+
+fn main(): int {
+    let m = Meters { v: 5 };
+    fmt.println(f"{m == 5} {5 == m} {m == 6} {6 == m}");
+    fmt.println(f"{m != 5} {5 != m} {m != 6} {6 != m}");
+    return 0;
+}
+""",
+            """
+true true false false
+false false true true
+""");
+
+        s.run(
+            "symmetric equality: a struct operator taking another struct works from both sides",
+            """
+struct Id {
+    n: int = 0;
+}
+
+struct Named {
+    id: int = 0;
+    name: str = "";
+    fn operator==(other: Id): bool { return this.id == other.n; }
+    fn operator!=(other: Id): bool { return this.id != other.n; }
+}
+
+fn main(): int {
+    let a = Named { id: 3, name: "three" };
+    let three = Id { n: 3 };
+    let four = Id { n: 4 };
+    fmt.println(f"{a == three} {three == a} {a == four} {four == a}");
+    fmt.println(f"{three != a} {four != a}");
+    return 0;
+}
+""",
+            """
+true true false false
+false true
+""");
+
+        s.run(
+            "symmetric equality: one type's own operator is not a conflict",
+            """
+struct Key {
+    id: int = 0;
+    label: str = "";
+    fn operator==(other: Key): bool { return this.id == other.id; }
+    fn operator!=(other: Key): bool { return this.id != other.id; }
+}
+
+fn main(): int {
+    let a = Key { id: 1, label: "a" };
+    let b = Key { id: 1, label: "b" };
+    let c = Key { id: 2, label: "a" };
+    fmt.println(f"{a == b} {a == c} {a != c}");
+    return 0;
+}
+""",
+            """
+true false true
+""");
+
+        s.compileFails(
+            "symmetric equality: both operand types offering an operator is an error",
+            """
+struct Left {
+    v: int = 0;
+    fn operator==(other: Right): bool { return this.v == other.v; }
+    fn operator!=(other: Right): bool { return this.v != other.v; }
+}
+
+struct Right {
+    v: int = 0;
+    fn operator==(other: Left): bool { return this.v == other.v; }
+    fn operator!=(other: Left): bool { return this.v != other.v; }
+}
+
+fn main(): int {
+    let l = Left { v: 1 };
+    let r = Right { v: 1 };
+    fmt.println(f"{l == r}");
+    return 0;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.ComparisonOperatorOnBothOperands)]);
+
+        s.compileFails(
+            "symmetric equality: a swapped != needs the right type's operator!=",
+            """
+struct OnlyEq {
+    v: int = 0;
+    fn operator==(other: int): bool { return this.v == other; }
+}
+
+fn main(): int {
+    let o = OnlyEq { v: 1 };
+    fmt.println(f"{1 != o}");
+    return 0;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.NoSafeComparisonAvailableBetweenTypesAnd2)]);
+
+        s.compileFails(
+            "symmetric equality: ordering operators never swap",
+            """
+struct Rank {
+    v: int = 0;
+    fn operator<(other: int): bool { return this.v < other; }
+}
+
+fn main(): int {
+    let r = Rank { v: 1 };
+    fmt.println(f"{r < 2}");
+    fmt.println(f"{2 < r}");
+    return 0;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.NoSafeComparisonAvailableBetweenTypesAnd2)]);
+    }
+}

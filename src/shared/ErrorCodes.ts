@@ -22,6 +22,8 @@ export enum HazeErrorCode {
   InvalidUEscape4 = 1012, // Invalid \U escape:
   MissingSourceLocationFilename = 1013, // Missing source location filename
   InvalidSourceLocationFormatExpectedPathFileHz = 1014, // Invalid source location format: expected "/path/to/file.hz:line:col[-endcol]", got ""
+  StringLiteralNotValidText = 1015, // This string literal is not valid text: 
+  FileNotValidText = 1016, // This file is not valid UTF-8 text
   SymbolWasAlreadyDeclaredThisScopePreviousDefinition = 2001, // Symbol '' was already declared in this scope. Previous definition:
   SymbolHasAlreadyBeenDeclaredAsStructWhich = 2002, // Symbol '' has already been declared as a Struct, which cannot be extended by a namespace. …
   SymbolHasAlreadyBeenDeclaredAsNamespaceWhich = 2003, // Symbol '' has already been declared as a Namespace, which cannot be extended by a struct. …
@@ -50,6 +52,7 @@ export enum HazeErrorCode {
   NoSafeComparisonAvailableBetweenTypesAnd2 = 4005, // No safe comparison is available between types '' and ''
   NoSafeOperationKnownBetweenTypesAnd = 4006, // No safe operation is known between types '' and ''
   NoUnaryOperationKnownType = 4007, // No unary operation is known for type ''
+  ComparisonOperatorOnBothOperands = 4008, // Both '' and '' declare an operator for this comparison; it is ambiguous which one decides
   CtfeEvaluationFailed = 5001, // Compile-time evaluation (CTFE) of an expression failed
   CtfeNumericEvaluationFailed = 5002, // Compile-time evaluation of an expression as a numeric value failed
   ThisValueCannotBeEvaluatedAsInteger = 5003, // This value cannot be evaluated as an integer
@@ -300,6 +303,7 @@ export enum HazeErrorCode {
   PlaceholderCannotBeRead = 7237, // '_' is a placeholder that binds nothing; it cannot be read or assigned
   PlaceholderNamesNoDeclaration = 7238, // Only a variable can be declared as '_'; nothing else can be named '_'
   TupleValueDoesNotConvert = 7239, // An existing tuple never converts to another tuple type; construct a new one from its elements
+  EmbeddedTextNotValidText = 7240, // Embedded text file is not valid UTF-8 text:
   ThisDistroPackageManagerNotSupportedYetPlease = 8001, // This Distro/Package Manager is not supported yet, please report
   DeadCodeDetectedAndStripped = 9001, // Dead code detected and stripped
   EmbeddedFileSizeMBExceeds50MB = 9002, // Embedded file size ( MB) exceeds 50 MB:

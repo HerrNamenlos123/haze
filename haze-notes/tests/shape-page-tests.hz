@@ -134,10 +134,10 @@ ref struct Random {
 
 // Where the files for the load cases are written.
 fn fixtureDir(): str {
-    if let tmp = env.get("TMPDIR") {
+    if let tmp = attempt { env.get("TMPDIR")?! } else { sys.panic("TMPDIR is not UTF-8 text") } {
         return f"{tmp}/haze-notes-shape-page-tests";
     }
-    if let tmp = env.get("TEMP") {
+    if let tmp = attempt { env.get("TEMP")?! } else { sys.panic("TEMP is not UTF-8 text") } {
         return f"{tmp}/haze-notes-shape-page-tests";
     }
     return "/tmp/haze-notes-shape-page-tests";

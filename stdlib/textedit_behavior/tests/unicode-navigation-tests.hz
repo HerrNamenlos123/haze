@@ -158,7 +158,6 @@ fn main(): int {
     insCtx.moveCursorEnd();
     insCtx.insertText(String("!"));
     doc.checkText("insert after emoji intact", doc.text(), "🇦🇹!");
-    assert(unicode.isValidUtf8(doc.text()), "document must stay valid UTF-8");
 
     // --- Sticky column landing INSIDE a character snaps out of it ---
     doc.setText("aaaa\n🇦🇹b");
@@ -168,7 +167,7 @@ fn main(): int {
     stickyCtx.moveCursorDown();
     // Byte 4 is the middle of the 8-byte flag, so it must snap back to 0.
     doc.check("down snapped out of the flag", stickyCtx.cursor().x, 0);
-    assert(unicode.isClusterBoundary(doc.lineText(1), stickyCtx.cursor().x),
+    assert(doc.lineText(1).isCharacterBoundary(stickyCtx.cursor().x),
         "cursor must always sit on a cluster boundary");
 
     // --- Sticky column that lands exactly on a boundary is preserved ---
@@ -192,7 +191,7 @@ fn main(): int {
     normalCtx.setMode(textedit_behavior.Mode.Normal);
     normalCtx.moveCursorEnd();
     doc.check("normal mode clamps to last character", normalCtx.cursor().x, 1);
-    assert(unicode.isClusterBoundary(doc.lineText(0), normalCtx.cursor().x),
+    assert(doc.lineText(0).isCharacterBoundary(normalCtx.cursor().x),
         "clamped cursor must be on a boundary");
 
     // --- Display columns are CELLS, not bytes ---
@@ -212,13 +211,13 @@ fn main(): int {
     let invCtx = makeContext(doc);
     for (let i = 0; i < 40; i++) {
         invCtx.moveCursorRight();
-        assert(unicode.isClusterBoundary(doc.lineText(0), invCtx.cursor().x),
+        assert(doc.lineText(0).isCharacterBoundary(invCtx.cursor().x),
             "cursor left a cluster boundary moving right");
     }
     doc.check("right walk reached end of line", invCtx.cursor().x, doc.lineText(0).length);
     for (let i = 0; i < 40; i++) {
         invCtx.moveCursorLeft();
-        assert(unicode.isClusterBoundary(doc.lineText(0), invCtx.cursor().x),
+        assert(doc.lineText(0).isCharacterBoundary(invCtx.cursor().x),
             "cursor left a cluster boundary moving left");
     }
     doc.check("left walk returned to start", invCtx.cursor().x, 0);
@@ -230,8 +229,6 @@ fn main(): int {
     while doc.lines[0].length() > 0 && deletes < 40 {
         delAllCtx.moveTo({ x: 0, y: 0 }, true, false);
         delAllCtx.deleteForward();
-        assert(unicode.isValidUtf8(doc.text()),
-            "document became invalid UTF-8 during deletion");
         deletes = deletes + 1;
     }
     doc.check("line emptied", doc.lines[0].length(), 0);

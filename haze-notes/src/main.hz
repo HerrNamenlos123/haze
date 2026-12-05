@@ -102,7 +102,12 @@ fn toUIKeyEdges(a: app.App, out: mut []ui_components.KeyEdge): []ui_components.K
 fn main(): int {
     // The commands that run without a window (cli.hz): nothing of the app
     // is started for them.
-    let args = sys.args();
+    let commandLine = sys.args();
+    if !commandLine {
+        fmt.println("haze-notes: the command line is not UTF-8 text");
+        return 1;
+    }
+    let args: []str = commandLine;
     if args.length >= 2 && args[1] == "new" {
         return newCommand(args);
     }

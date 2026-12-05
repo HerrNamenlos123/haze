@@ -470,10 +470,10 @@ export ref struct Transport {
         // Two writes rather than `line + "\n"`: the frame can be large (an
         // image attachment, a long file), and concatenating would copy the
         // whole thing a second time just to append one byte.
-        if !this.proc.writeStdin(line) {
+        if !this.proc.writeStdinText(line) {
             return false;
         }
-        return this.proc.writeStdin("\n");
+        return this.proc.writeStdinText("\n");
     }
 
     // The double-nested success envelope: {control_response:{subtype,request_id,response}}.
@@ -1013,12 +1013,23 @@ export ref struct Session {
             }
         }
 
-        let stderrChunk = this.transport.proc.readStderr();
+        // stderr is for a person to read: bytes that are not UTF-8 show as
+        // U+FFFD.
+        let stderrRead = this.transport.proc.readStderrText();
+        let stderrChunk = stderrRead ? stderrRead as str : lossyText(this.transport.proc.readStderrBinary());
         if stderrChunk.length > 0 {
             this.appendStderr(stderrChunk);
         }
 
-        let stdoutChunk = this.transport.proc.readStdout();
+        // stdout is the stream-json protocol, UTF-8 by its definition.
+        let stdoutRead = this.transport.proc.readStdoutText();
+        if !stdoutRead {
+            this.state = SessionState.Failed;
+            this.fail("the CLI wrote bytes that are not UTF-8");
+            this.terminate(true);
+            return;
+        }
+        let stdoutChunk = stdoutRead as str;
         if stdoutChunk.length > 0 {
             // The common case is that the last read ended on a frame boundary,
             // and the chunk can be adopted whole instead of concatenated --
@@ -1659,7 +1670,7 @@ export ref struct Session {
         // A chunk that already fills the window replaces the tail outright,
         // and an empty tail adopts the chunk: neither needs a concatenation.
         if chunk.length >= limit {
-            this.stderrTail = chunk.slice(chunk.length - limit, chunk.length);
+            this.stderrTail = lastCharacters(chunk, limit);
             return;
         }
         if this.stderrTail.length == 0 {
@@ -1668,7 +1679,7 @@ export ref struct Session {
         }
         let combined = this.stderrTail + chunk;
         if combined.length > limit {
-            combined = combined.slice(combined.length - limit, combined.length);
+            combined = lastCharacters(combined, limit);
         }
         this.stderrTail = combined;
     }

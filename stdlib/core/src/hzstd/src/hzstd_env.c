@@ -1,5 +1,6 @@
 
 #include "../include/hzstd_env.h"
+#include "../include/hzstd_text.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -10,10 +11,11 @@
 #include "../include/hzstd_win_utf16.h"
 #endif
 
-// The value as a str in `allocator`, `length` bytes of `value`.
+// The value as a str in `allocator`, `length` bytes of `value`, which is
+// UTF-8.
 static hzstd_env_get_result_t hzstd_env_found(hzstd_allocator_t allocator, const char* value, size_t length)
 {
-  hzstd_env_get_result_t result = { .found = false, .value = HZSTD_STRING(NULL, 0) };
+  hzstd_env_get_result_t result = { .found = false, .notText = false, .value = HZSTD_STRING(NULL, 0) };
   char* copy = hzstd_allocate_unscanned(allocator, length, NULL);
   if (!copy) {
     // Out of memory → treat as not found
@@ -29,6 +31,7 @@ hzstd_env_get_result_t hzstd_env_get(hzstd_allocator_t allocator, hzstd_str_t na
 {
   hzstd_env_get_result_t result;
   result.found = false;
+  result.notText = false;
   result.value = HZSTD_STRING(NULL, 0);
 
   if (name.data == NULL || name.length == 0) {
@@ -62,9 +65,12 @@ hzstd_env_get_result_t hzstd_env_get(hzstd_allocator_t allocator, hzstd_str_t na
     return result;
   }
   size_t valueLength = 0;
-  char* value = hzstd_win_utf8(wideValue, &valueLength);
+  bool notText = false;
+  char* value = hzstd_win_utf8_text(wideValue, &valueLength, &notText);
   free(wideValue);
   if (!value) {
+    result.found = notText;
+    result.notText = notText;
     return result;
   }
   result = hzstd_env_found(allocator, value, valueLength);
@@ -75,6 +81,12 @@ hzstd_env_get_result_t hzstd_env_get(hzstd_allocator_t allocator, hzstd_str_t na
   if (!val) {
     return result;
   }
-  return hzstd_env_found(allocator, val, strlen(val));
+  size_t length = strlen(val);
+  if (!hzstd_text_is_valid_utf8(val, (hzstd_int_t)length)) {
+    result.found = true;
+    result.notText = true;
+    return result;
+  }
+  return hzstd_env_found(allocator, val, length);
 #endif
 }

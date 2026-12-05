@@ -160,6 +160,7 @@ fn runEditorSelfTest(mode: str): int {
     run.checkBool("dangling operator is an error", parseWhen("a &&").error.length > 0, true);
     run.checkBool("trailing junk is an error", parseWhen("a b").error.length > 0, true);
     run.checkBool("unterminated string is an error", parseWhen("a == 'x").error.length > 0, true);
+    run.checkBool("a non-ASCII character outside quotes is an error", parseWhen("a && \u00e9").error.length > 0, true);
 
     // The shipped keymap itself must be clean.
     let defaults = Keybindings();

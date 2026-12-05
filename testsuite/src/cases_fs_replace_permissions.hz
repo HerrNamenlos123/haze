@@ -33,6 +33,14 @@ private folder over a file: NotAFile NotAFile
         s.run(
             "fs: replace keeps permissions, private files and folders",
             """
+// The text, or a panic when the bytes are not UTF-8.
+fn textOf(text: Result<str, TextError>): str {
+    if !text {
+        sys.panic("not UTF-8");
+    }
+    return text;
+}
+
 fn describe(result: Result<none, fs.Error>): str {
     if result {
         return "ok";
@@ -42,7 +50,7 @@ fn describe(result: Result<none, fs.Error>): str {
 }
 
 fn workPath(name: str): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if dir is str {
         return f"{dir}/{name}";
     }
@@ -55,7 +63,7 @@ fn mode(path: str): str {
     if r.exitCode != 0 {
         return "gone";
     }
-    return r.stdoutResult.trim();
+    return textOf(r.stdoutText()).trim();
 }
 
 fn setMode(path: str, bits: str) {

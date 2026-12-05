@@ -251,12 +251,12 @@ export fn saveProfiles(store: ProfileStore): Result<none, AuthError> {
 export fn profileIdFor(store: ProfileStore, label: str): str {
     let base = "";
     for (let i = 0; i < label.length; i++) {
-        let byte = label.slice(i, i + 1);
-        if indexOf("abcdefghijklmnopqrstuvwxyz0123456789", byte) >= 0 {
-            base = base + byte;
+        let byte = label[i];
+        if (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) {
+            base = base + str.fromByte(byte);
         }
-        else if indexOf("ABCDEFGHIJKLMNOPQRSTUVWXYZ", byte) >= 0 {
-            base = base + lowercaseByte(byte);
+        else if byte >= 65 && byte <= 90 {
+            base = base + str.fromByte(byte + (32 as u8));
         }
         else if base.length > 0 && !base.endsWith("-") {
             base = base + "-";
@@ -285,15 +285,6 @@ export fn profileIdFor(store: ProfileStore, label: str): str {
     return base + "-" + randomHex(4);
 }
 
-fn lowercaseByte(byte: str): str {
-    const upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    const lower = "abcdefghijklmnopqrstuvwxyz";
-    let at = indexOf(upper, byte);
-    if at < 0 {
-        return byte;
-    }
-    return lower.slice(at, at + 1);
-}
 
 // Adds a profile with its own empty config directory. The account is not
 // signed in yet -- run a `LoginFlow` against a session using this profile.
@@ -488,8 +479,13 @@ export fn listBackups(store: ProfileStore, profileId: str): []str {
         return paths;
     }
     for entry in listed {
-        if entry.isFile && entry.name.startsWith(profileId + "-") && entry.name.endsWith(".json") {
-            paths.push(entry.path());
+        let name = entry.name;
+        let path = entry.path();
+        if !name || !path {
+            continue;
+        }
+        if entry.isFile && name.startsWith(profileId + "-") && name.endsWith(".json") {
+            paths.push(path);
         }
     }
     // Names embed a millisecond timestamp of equal width for any plausible
@@ -679,14 +675,15 @@ export fn queryAuthStatus(binaryPath: str, configDir: str, extraEnv: []str): Aut
 
     let status = AuthStatus {};
     if result.exitCode != 0 {
-        status.error = result.stderrResult.trim();
+        status.error = lossyText(result.stderrBinary()).trim();
         if status.error.length == 0 {
             status.error = "`claude auth status` exited with " + f"{result.exitCode}";
         }
         return status;
     }
 
-    let node = parseJson(result.stdoutResult);
+    let output = result.stdoutText();
+    let node = output ? parseJson(output as str) : none;
     if !node {
         status.error = "`claude auth status` did not return JSON";
         return status;
@@ -722,7 +719,7 @@ export fn logout(binaryPath: str, profile: Profile): Result<none, AuthError> {
         if profile.configDir.length > 0 {
             removeFile(credentialsPath(profile.configDir));
         }
-        return AuthError { message: result.stderrResult.trim() };
+        return AuthError { message: lossyText(result.stderrBinary()).trim() };
     }
     return none;
 }

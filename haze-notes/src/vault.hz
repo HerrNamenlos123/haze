@@ -5,7 +5,7 @@
 // folder with. Folders come first. Then come names starting with a date
 // (DD.MM.YYYY or DD-MM-YYYY), oldest first. Everything else follows by
 // `a.localeCompare(b, "de", { numeric: true })`: ICU's collation, which
-// unicode.collate reproduces.
+// alphabet.compare reproduces (without its byte tie-break, see below).
 //
 // Wherever compareEntries returned 0, the web app's stable sort kept the
 // order the folder was listed in, and its Electron build listed with node's
@@ -104,7 +104,7 @@ struct VaultOrderKey {
     name: str;
     hasDate: bool;
     day: int;
-    collation: str;
+    collation: Bytes;
 }
 
 fn vaultOrderKey(isDirectory: bool, name: str): VaultOrderKey {
@@ -119,7 +119,7 @@ fn vaultOrderKey(isDirectory: bool, name: str): VaultOrderKey {
         name: name,
         hasDate: hasDate,
         day: day,
-        collation: unicode.collationKey(name, { numeric: true }),
+        collation: alphabet.sortKey(name, { numeric: true }),
     };
 }
 
@@ -140,7 +140,7 @@ fn compareVaultOrder(a: VaultOrderKey, b: VaultOrderKey): int {
     if b.hasDate {
         return 1;
     }
-    let order = unicode.compareCollationKeys(a.collation, b.collation);
+    let order = alphabet.compareSortKeys(a.collation, b.collation);
     if order != 0 {
         return order;
     }
@@ -418,22 +418,27 @@ ref struct VaultWalk {
         }
         if let dirs = fs.listDir(this.arena, folder.absPath) {
             for dir in dirs {
-                if dir.isFile && dir.name == KEEP_FILE {
+                // A name that is not text names nothing the app could open.
+                let name = dir.name;
+                if !name {
+                    continue;
+                }
+                if dir.isFile && name == KEEP_FILE {
                     folder.kept = true;
                     folder.shown = true;
                 }
                 else if dir.isFile {
-                    let note = isNoteFile(dir.name);
+                    let note = isNoteFile(name);
                     if note {
                         folder.noted = true;
                         folder.shown = true;
                     }
                     if note || this.everything {
-                        folder.items.push(WalkItem { key: vaultOrderKey(false, dir.name), name: dir.name, ghost: !note });
+                        folder.items.push(WalkItem { key: vaultOrderKey(false, name), name: name, ghost: !note });
                     }
                 }
-                else if dir.isDirectory && !isHiddenFolder(dir.name) {
-                    folder.subfolders.push(dir.name);
+                else if dir.isDirectory && !isHiddenFolder(name) {
+                    folder.subfolders.push(name);
                 }
             }
         }
@@ -561,7 +566,8 @@ fn isShownFolder(path: str): bool {
 fn hasKeepFile(folder: str): bool {
     if let entries = fs.listDir(folder) {
         for entry in entries {
-            if entry.isFile && entry.name == KEEP_FILE {
+            let name = entry.name;
+            if name is str && entry.isFile && name == KEEP_FILE {
                 return true;
             }
         }

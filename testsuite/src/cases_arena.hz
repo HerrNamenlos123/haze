@@ -547,7 +547,7 @@ fn chunks(arena: Allocator): str {
 }
 
 fn workPath(name: str): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if dir is str {
         return f"{dir}/{name}";
     }
@@ -564,7 +564,7 @@ fn main(): int {
     if let text = fs.readText(f"{dir}/file.txt") {
         fmt.println(f"fs.readText: {hz_t_str_kind(text)}");
     }
-    if let home = env.get("HOME") {
+    if let home = attempt { env.get("HOME")?! } else { sys.panic("HOME is not UTF-8 text") } {
         fmt.println(f"env.get: {hz_t_str_kind(home)}");
     }
     let arena = Alloc.arena();
@@ -573,7 +573,13 @@ fn main(): int {
     fmt.println(f"scanned arena memory: {hz_t_kind(hz_t_alloc(arena, false, 16))}");
     if let entries = fs.listDir(dir) {
         for e in entries {
-            fmt.println(f"listDir name: {hz_t_str_kind(e.name)}, path(): {hz_t_str_kind(e.path())}, path(arena): {hz_t_str_kind(e.path(arena))}");
+            let name = e.name;
+            let path = e.path();
+            let pathInArena = e.path(arena);
+            if !name || !path || !pathInArena {
+                sys.panic("a listed name is not UTF-8 text");
+            }
+            fmt.println(f"listDir name: {hz_t_str_kind(name)}, path(): {hz_t_str_kind(path)}, path(arena): {hz_t_str_kind(pathInArena)}");
         }
     }
     let stackref b = ByteBuffer(8);

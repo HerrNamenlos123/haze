@@ -54,21 +54,54 @@ static inline int hzstd_win_utf8_into(const wchar_t* wide, char* buffer, size_t 
   return bytes > 0 ? bytes - 1 : -1;
 }
 
-// A NUL-terminated UTF-16 string as UTF-8, its byte length in *length. NULL
-// when memory runs out. Unpaired surrogates become U+FFFD.
-static inline char* hzstd_win_utf8(const wchar_t* wide, size_t* length)
+// As hzstd_win_utf8_into, but -1 with *notText set when `wide` holds an
+// unpaired surrogate: for names a program works with, as hzstd_win_utf8_text.
+static inline int hzstd_win_utf8_text_into(const wchar_t* wide, char* buffer, size_t room, bool* notText)
 {
-  int bytes = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
+  *notText = false;
+  int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, buffer, room > INT_MAX ? INT_MAX : (int)room, NULL, NULL);
   if (bytes <= 0) {
+    *notText = GetLastError() == ERROR_NO_UNICODE_TRANSLATION;
+    return -1;
+  }
+  return bytes - 1;
+}
+
+// A NUL-terminated UTF-16 string as UTF-8, its byte length in *length; NULL
+// when memory runs out, or, with WC_ERR_INVALID_CHARS in `flags`, when it
+// holds an unpaired surrogate (*notText set then).
+static inline char* hzstd_win_utf8_converted(const wchar_t* wide, size_t* length, DWORD flags, bool* notText)
+{
+  *notText = false;
+  int bytes = WideCharToMultiByte(CP_UTF8, flags, wide, -1, NULL, 0, NULL, NULL);
+  if (bytes <= 0) {
+    *notText = GetLastError() == ERROR_NO_UNICODE_TRANSLATION;
     return NULL;
   }
   char* text = (char*)malloc((size_t)bytes);
   if (!text) {
     return NULL;
   }
-  WideCharToMultiByte(CP_UTF8, 0, wide, -1, text, bytes, NULL, NULL);
+  WideCharToMultiByte(CP_UTF8, flags, wide, -1, text, bytes, NULL, NULL);
   *length = (size_t)bytes - 1;
   return text;
+}
+
+// As hzstd_win_utf8_converted, unpaired surrogates becoming U+FFFD: for text
+// that is only shown, such as debug symbol names.
+static inline char* hzstd_win_utf8(const wchar_t* wide, size_t* length)
+{
+  bool notText = false;
+  return hzstd_win_utf8_converted(wide, length, 0, &notText);
+}
+
+// As hzstd_win_utf8_converted, an unpaired surrogate failing with *notText
+// set: for names and values a program works with (arguments, environment
+// values, file names), which are not text then, as on Linux bytes that are
+// not UTF-8.
+static inline char* hzstd_win_utf8_text(const wchar_t* wide, size_t* length, bool* notText)
+{
+  return hzstd_win_utf8_converted(wide, length, WC_ERR_INVALID_CHARS, notText);
 }
 
 #endif

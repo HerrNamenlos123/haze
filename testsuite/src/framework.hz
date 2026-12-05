@@ -61,9 +61,11 @@ namespace testsuite {
     // module). Needed because `import` binds PER FILE, so a rule about what one
     // file's import does or does not do to a sibling file cannot be expressed
     // in a single-file module.
+    // `content` is written byte for byte: a source is text, a file a case
+    // embeds may hold any bytes.
     export ref struct TestFile {
         name: str;      // file name inside src/, e.g. "other.hz"
-        source: str;
+        content: Bytes;
     }
 
     export ref struct TestModule {
@@ -122,6 +124,24 @@ namespace testsuite {
     // anything else: it expects a *different* exit code than other checks,
     // or it must fail to compile (compileFails) while everything around it
     // must succeed — those cannot coexist in one program or one build.
+
+    // A case's output as text. Bytes that are not UTF-8 show as U+FFFD, so
+    // they fail every comparison with an expected text instead of hiding.
+    struct Captured {
+        stdout: str;
+        stderr: str;
+
+        static fn of(r: process.RunCapturedResult): Captured {
+            let lossy = TextOptions { replaceInvalid: true };
+            let stdout = r.stdoutText(lossy);
+            let stderr = r.stderrText(lossy);
+            if !stdout || !stderr {
+                sys.panic("a decode that replaces invalid bytes never fails");
+            }
+            return Captured { stdout: stdout, stderr: stderr };
+        }
+    }
+
     // Line ends are not part of what a case asserts: Windows writes stdout
     // with CRLF (a child's output printed again even with CR CR LF), and a
     // checkout holds the expected text with either.
@@ -381,6 +401,13 @@ namespace testsuite {
         }
     }
 
+    fn writeBinaryOrDie(path: str, data: Bytes) {
+        let result = fs.writeBinary(path, data);
+        if !result {
+            sys.panic(f"testsuite: failed to write {path}");
+        }
+    }
+
     fn createDirOrDie(path: str) {
         let result = fs.createDirectory(path);
         if !result {
@@ -432,7 +459,7 @@ namespace testsuite {
             createDirOrDie(f"{root}/{m.name}/src");
             writeFileOrDie(f"{root}/{m.name}/src/lib.hz", m.source);
             for extra in m.extraFiles {
-                writeFileOrDie(f"{root}/{m.name}/src/{extra.name}", extra.source);
+                writeBinaryOrDie(f"{root}/{m.name}/src/{extra.name}", extra.content);
             }
             let ownDeps = "";
             for d in m.dependencies {
@@ -453,7 +480,7 @@ namespace testsuite {
 
         writeFileOrDie(f"{root}/src/main.hz", tc.source);
         for extra in tc.extraFiles {
-            writeFileOrDie(f"{root}/src/{extra.name}", extra.source);
+            writeBinaryOrDie(f"{root}/src/{extra.name}", extra.content);
         }
         writeFileOrDie(f"{root}/haze.toml",
             f"name = \"case_{index}\"\n" +
@@ -469,10 +496,16 @@ namespace testsuite {
         return root;
     }
 
+    // A case with modules or extra files needs a project directory (a loose file
+    // has nowhere to put the extra files); every other case is a loose file.
+    fn isProjectCase(tc: TestCase): bool {
+        return tc.modules.length > 0 || tc.extraFiles.length > 0;
+    }
+
     // How the compiler is pointed at this case: a loose file for a single-file
-    // case, `--dir <project>` for a multi-module one.
+    // case, `--dir <project>` for a project case.
     fn caseTarget(config: RunnerConfig, index: int, tc: TestCase): []str {
-        if tc.modules.length > 0 {
+        if isProjectCase(tc) {
             return ["--dir", writeCaseProject(config, index, tc)];
         }
         return [writeCaseSource(config, index, tc.source)];
@@ -481,7 +514,7 @@ namespace testsuite {
     // `exec` compiles and runs a loose file; a project directory is built and
     // run with `run`. Same observable behaviour, different entry point.
     fn runVerb(tc: TestCase): str {
-        if tc.modules.length > 0 {
+        if isProjectCase(tc) {
             return "run";
         }
         return "exec";
@@ -502,18 +535,19 @@ namespace testsuite {
 
         if tc.expect == ExpectKind.CompileOnly {
             let r = process.runCaptured(config.hazeBinary, caseArgs("build", target));
+            let captured = Captured.of(r);
             if r.exitCode != 0 {
                 return CaseResult {
                     name: tc.name,
                     passed: false,
-                    detail: f"expected this to compile, but it failed:\n{r.stderrResult}",
+                    detail: f"expected this to compile, but it failed:\n{captured.stderr}",
                 };
             }
 
             // Errors go to stderr, warnings go to stdout — a successful
             // build's diagnostics (if any) are always warnings, but check
             // both streams so this doesn't depend on that staying true.
-            let problems = evaluateChecks(r.stdoutResult + r.stderrResult, tc.diagnosticChecks);
+            let problems = evaluateChecks(captured.stdout + captured.stderr, tc.diagnosticChecks);
             if problems.length > 0 {
                 return CaseResult { name: tc.name, passed: false, detail: problems };
             }
@@ -521,15 +555,16 @@ namespace testsuite {
         }
         else if tc.expect == ExpectKind.CompileAndRun {
             let r = process.runCaptured(config.hazeBinary, caseArgs(runVerb(tc), target));
+            let captured = Captured.of(r);
             if r.exitCode != tc.expectedExitCode {
                 return CaseResult {
                     name: tc.name,
                     passed: false,
-                    detail: f"expected exit code {tc.expectedExitCode}, got {r.exitCode}\nstdout:\n{r.stdoutResult}\nstderr:\n{r.stderrResult}",
+                    detail: f"expected exit code {tc.expectedExitCode}, got {r.exitCode}\nstdout:\n{captured.stdout}\nstderr:\n{captured.stderr}",
                 };
             }
             if tc.checkStdout {
-                let actual = withoutCarriageReturns(r.stdoutResult).trim();
+                let actual = withoutCarriageReturns(captured.stdout).trim();
                 let expected = withoutCarriageReturns(tc.expectedStdout).trim();
                 if actual != expected {
                     return CaseResult {
@@ -544,6 +579,7 @@ namespace testsuite {
         else {
             // ExpectKind.CompileFailure
             let r = process.runCaptured(config.hazeBinary, caseArgs("build", target));
+            let captured = Captured.of(r);
             if r.exitCode == 0 {
                 return CaseResult {
                     name: tc.name,
@@ -552,7 +588,7 @@ namespace testsuite {
                 };
             }
 
-            let problems = evaluateChecks(r.stdoutResult + r.stderrResult, tc.diagnosticChecks);
+            let problems = evaluateChecks(captured.stdout + captured.stderr, tc.diagnosticChecks);
             if problems.length > 0 {
                 return CaseResult { name: tc.name, passed: false, detail: problems };
             }

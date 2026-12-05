@@ -17,10 +17,8 @@
 __c__("#include <stdio.h>");
 __c__("#include <string.h>");
 
-// argv and the length-counted stdout writes come straight from C; stdin is
-// read through sys.stdin().
-extern C fn hz_arg_count(): int :: final;
-extern C fn hz_arg_at(index: int): ccstr :: final;
+// The length-counted stdout writes come straight from C; the command line
+// is sys.args() and stdin is read through sys.stdin().
 extern C fn hz_write_all(data: str): void :: final;
 // The `OK <byteLength>` line that precedes a response.
 extern C fn hz_write_ok(length: int): void :: final;
@@ -41,29 +39,6 @@ static void _hz_set_binary_stdout(void) {
 }
 #endif
 
-// The generated entry point does not stash argc/argv anywhere, so grab them
-// from a constructor that runs before main.
-//
-// Only glibc passes (argc, argv, envp) to .init_array constructors. On Windows
-// a constructor is called with no arguments at all, so reading them there gave
-// argc == 0 and every invocation failed with the usage message. Windows instead
-// exposes the real values as the CRT globals __argc/__argv.
-#ifdef _WIN32
-extern int __argc;
-extern char** __argv;
-#define _hz_argc __argc
-#define _hz_argv ((const char**)__argv)
-#else
-static int _hz_argc = 0;
-static const char** _hz_argv = 0;
-
-__attribute__((constructor))
-static void _hz_capture_args(int argc, const char** argv) {
-    _hz_argc = argc;
-    _hz_argv = argv;
-}
-#endif
-
 // Write a length-counted slice: the JSON contains newlines and its length is
 // authoritative, so puts()/printf() are not usable.
 hzstd_void_t hz_write_all(hzstd_str_t data) {
@@ -81,15 +56,17 @@ hzstd_void_t hz_write_err(hzstd_str_t data) {
 
 hzstd_void_t hz_flush(void) { fflush(stdout); }
 
-hzstd_int_t hz_arg_count(void) { return (hzstd_int_t)_hz_argc; }
-hzstd_ccstr_t hz_arg_at(hzstd_int_t index) {
-    if (index < 0 || index >= (hzstd_int_t)_hz_argc) return \"\";
-    return _hz_argv[index];
-}
 ");
 
+// Sources are read as they are (`normalize: false`): the compiler counts
+// positions in the file's own bytes.
 fn parseFile(path: str): str | none {
-    if let content = fs.readText(path) {
+    let read = fs.readText(path, { normalize: false });
+    if read is fs.Error && read == fs.Error.InvalidEncoding {
+        hz_write_err(f"{path}:1:1: the file is not valid UTF-8");
+        return none;
+    }
+    if let content = read {
         let p = parseToJson(content, path);
         if p.errors.length > 0 {
             let first = p.errors[0];
@@ -110,13 +87,19 @@ fn trimLine(s: str): str {
         if c == b"\n" || c == b"\r" || c == b" " || c == b"\t" { end--; }
         else { break; }
     }
-    return s.slice(0, end);
+    return cut(s, 0, end);
 }
 
 fn runServer(): int {
     let input = sys.stdin();
     while true {
-        let raw = input.readLine();
+        // The compiler writes commands in UTF-8; anything else is a broken
+        // pipe, not a source.
+        let command = input.readLineText({ normalize: false });
+        if !command {
+            sys.panic("haze-parser: a command on stdin is not UTF-8");
+        }
+        let raw = command as (str | none);
         if raw is none { break; }
         let line = trimLine(raw);
         if line.length == 0 { break; }
@@ -126,13 +109,18 @@ fn runServer(): int {
         // are the source. Used for buffers the compiler already holds in memory
         // and for synthetic sources that have no file on disk.
         if line.startsWith("TEXT ", 0) {
-            let rest = line.slice(5);
+            let rest = cut(line, 5, line.length);
             let sp = 0;
             while sp < rest.length && rest[sp] != b" " { sp++; }
-            let byteLen = parseInt(rest.slice(0, sp));
-            let name = rest.slice(sp + 1);
-            let content = input.read(byteLen);
-            let p = parseToJson(content, name);
+            let byteLen = parseInt(cut(rest, 0, sp));
+            let name = cut(rest, sp + 1, rest.length);
+            let source = input.readBinary(byteLen).decodeText({ normalize: false });
+            if !source {
+                fmt.println(f"ERR {name}:1:1: the source is not valid UTF-8");
+                hz_flush();
+                continue;
+            }
+            let p = parseToJson(source, name);
             if p.errors.length > 0 {
                 let first = p.errors[0];
                 let msg = first.message;
@@ -161,12 +149,18 @@ fn runServer(): int {
 }
 
 fn main() {
-    if hz_arg_count() < 2 {
+    let commandLine = sys.args();
+    if !commandLine {
+        hz_write_err("the command line is not UTF-8 text");
+        return 1;
+    }
+    let args: []str = commandLine;
+    if args.length < 2 {
         hz_write_err("usage: haze-parser <file.hz> | --server");
         return 1;
     }
 
-    let arg = hzstd_str_from_ccstr_ref(hz_arg_at(1));
+    let arg = args[1];
 
     if arg == "--server" {
         return runServer();
@@ -175,8 +169,12 @@ fn main() {
     // `--bench <file> [iterations]`: time parsing only, excluding process
     // startup and file IO, so the number is comparable to an in-process parser.
     if arg == "--bench" {
-        let path = hzstd_str_from_ccstr_ref(hz_arg_at(2));
-        if let content = fs.readText(path) {
+        if args.length < 3 {
+            hz_write_err("usage: haze-parser --bench <file> [iterations]");
+            return 1;
+        }
+        let path = args[2];
+        if let content = fs.readText(path, { normalize: false }) {
             let iters = 5;
             // Warm up so the first allocation burst is not measured.
             let warm = parseToJson(content, path);

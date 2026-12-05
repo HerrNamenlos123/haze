@@ -500,7 +500,8 @@ fn tokenizeWhen(src: str): []WhenToken {
             continue;
         }
 
-        tokens.push(WhenToken { kind: WhenTokenKind.Invalid, text: src.slice(i, i + 1) });
+        // One character: the byte can start a longer one.
+        tokens.push(WhenToken { kind: WhenTokenKind.Invalid, text: src.characterAt(i) });
         return tokens;
     }
 

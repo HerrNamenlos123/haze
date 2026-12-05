@@ -74,7 +74,7 @@ export ref struct LSPInitializeParams<TInitializationOptions> {
     // columns are already byte offsets, so a server that agrees needs no
     // conversion at all -- the offsets go on the wire exactly as stored.
     // `utf-16` is listed second because it is mandatory to support and is
-    // what we must fall back to (see unicode.utf16UnitsBefore).
+    // what we must fall back to (see utf16UnitsBefore).
     ref struct Capabilities {
         ref struct General {
             positionEncodings: []str = ["utf-8", "utf-16"];
@@ -97,7 +97,73 @@ export ref struct LSPInitializeParams<TInitializationOptions> {
 // They are free functions rather than methods on Context because Context is
 // generic: a generic's body is re-elaborated inside each consuming module,
 // where this module's own imports are not in scope. Non-generic functions
-// are compiled once, here, so the `unicode` calls resolve normally.
+// are compiled once, here.
+
+// The number of UTF-16 code units that precede the BYTE OFFSET `offset` in
+// `text` (`offset` is clamped into [0, text.length]): the code points that
+// start before it, one unit each, two for a code point above U+FFFF (a
+// surrogate pair). Counts by lead byte, so `offset` inside a character
+// counts that character whole. This is only for talking to a language
+// server that refuses the `utf-8` position encoding.
+export fn utf16UnitsBefore(text: str, offset: int): int {
+    let at = clamp<int>(offset, 0, text.length);
+    let cursor = 0;
+    let units = 0;
+    while cursor < at {
+        let lead = text[cursor] as int;
+        if lead < 0x80 {
+            cursor = cursor + 1;
+            units = units + 1;
+        } else if lead < 0xE0 {
+            cursor = cursor + 2;
+            units = units + 1;
+        } else if lead < 0xF0 {
+            cursor = cursor + 3;
+            units = units + 1;
+        } else {
+            cursor = cursor + 4;
+            units = units + 2;
+        }
+    }
+    return units;
+}
+
+// The BYTE OFFSET in `text` after `units` UTF-16 code units: walks code
+// points from the start and stops before the one that would exceed `units`
+// (a count inside a surrogate pair rounds down to before the pair), or at
+// the end of the text. The result is then rounded down onto a character
+// boundary: `units` comes from an external server, so a position inside a
+// character (between two code points of one grapheme cluster) is snapped
+// here instead of panicking in a later slice.
+export fn offsetFromUtf16Units(text: str, units: int): int {
+    let cursor = 0;
+    let counted = 0;
+    while cursor < text.length {
+        let lead = text[cursor] as int;
+        let size = 1;
+        let width = 1;
+        if lead >= 0xF0 {
+            size = 4;
+            width = 2;
+        } else if lead >= 0xE0 {
+            size = 3;
+        } else if lead >= 0xC0 {
+            size = 2;
+        }
+        if counted + width > units {
+            break;
+        }
+        counted = counted + width;
+        cursor = cursor + size;
+    }
+    if cursor > text.length {
+        cursor = text.length;
+    }
+    while !text.isCharacterBoundary(cursor) {
+        cursor = cursor - 1;
+    }
+    return cursor;
+}
 
 // Convert a BYTE OFFSET in `lineText` into an LSP `Position.character`.
 // `serverUsesByteOffsets` comes from Context.usesByteOffsets().
@@ -105,7 +171,7 @@ export fn convertByteOffsetToCharacter(lineText: str, byteOffset: int, serverUse
     if serverUsesByteOffsets {
         return byteOffset;
     }
-    return unicode.utf16UnitsBefore(lineText, byteOffset);
+    return utf16UnitsBefore(lineText, byteOffset);
 }
 
 // Convert an LSP `Position.character` back into a BYTE OFFSET in `lineText`.
@@ -114,9 +180,13 @@ export fn convertCharacterToByteOffset(lineText: str, character: int, serverUses
         // Even a byte offset from the server is untrusted: snap it to a
         // character boundary so a server that miscounts cannot make us slice
         // through the middle of a character.
-        return unicode.clusterStart(lineText, character);
+        let at = clamp<int>(character, 0, lineText.length);
+        while !lineText.isCharacterBoundary(at) {
+            at = at - 1;
+        }
+        return at;
     }
-    return unicode.offsetFromUtf16Units(lineText, character);
+    return offsetFromUtf16Units(lineText, character);
 }
 
 export ref struct Context<TInitializationOptions> {
@@ -125,7 +195,8 @@ export ref struct Context<TInitializationOptions> {
     _running: bool;
 
     initResponse: rx.ShallowReactive<LSPInitResponse | none>;
-    _inputBuffer: str = "";
+    // What came from the server and is no whole message yet.
+    _inputBuffer: Bytes;
 
     _logAllRequests: bool = true;
 
@@ -156,6 +227,7 @@ export ref struct Context<TInitializationOptions> {
             _serverProcess: _serverProcess,
             _running: true,
             initResponse: rx.shallowReactive<LSPInitResponse | none>(none),
+            _inputBuffer: Bytes(),
         };
 
         lspContext.sendRequest<LSPInitializeParams<TInitializationOptions>, LSPInitResponse>("initialize", {
@@ -175,12 +247,16 @@ export ref struct Context<TInitializationOptions> {
     }
 
     fn loop() {
-        let stderr = this._serverProcess.readStderr();
-        if stderr.length > 0 {
-            fmt.println("LSP Error: ", stderr);
+        let stderr = this._serverProcess.readStderrText();
+        if !stderr {
+            fmt.println("LSP Error: the server wrote bytes to stderr that are not UTF-8");
+            this._serverProcess.readStderrBinary();
+        }
+        else if (stderr as str).length > 0 {
+            fmt.println("LSP Error: ", stderr as str);
         }
 
-        let stdout = this._serverProcess.readStdout();
+        let stdout = this._serverProcess.readStdoutBinary();
         if stdout.length > 0 {
             this._processStdout(stdout);
         }
@@ -224,7 +300,7 @@ export ref struct Context<TInitializationOptions> {
         if this._logAllRequests {
             fmt.println(f" -> {request}");
         }
-        this._serverProcess.writeStdin(f"Content-Length: {request.length}\r\n\r\n{request}");
+        this._serverProcess.writeStdinText(f"Content-Length: {request.length}\r\n\r\n{request}");
     }
 
     fn sendNotification<TParams>(method: str, params: TParams) {
@@ -338,18 +414,23 @@ export ref struct Context<TInitializationOptions> {
         });
     }
 
-    fn _processStdout(stdout: str) {
-        this._inputBuffer = this._inputBuffer + stdout;
+    fn _processStdout(stdout: Bytes) {
+        this._inputBuffer = this._inputBuffer.concat(stdout);
 
         // Drain every complete message already sitting in the buffer, not just one per call --
-        // a single readStdout() can return more than one framed message at once.
+        // a single read can return more than one framed message at once.
         while true {
             let framed = extractFramedMessage(this._inputBuffer);
             if !framed {
                 return;
             }
             this._inputBuffer = framed.remaining;
-            this._processResponse(framed.message);
+            let message = framed.body.decodeText({ normalize: false });
+            if !message {
+                fmt.println("LSP: a message from the server is not UTF-8");
+                continue;
+            }
+            this._processResponse(message as str);
         }
     }
 
@@ -629,13 +710,15 @@ export ref struct LSPChangeDocumentRequestParams {
 // `buffer`, if a full one is present. This is the wire framing LSP itself uses, but it's
 // also what e.g. TypeScript's tsserver emits on its own stdout, so it's exposed here for
 // reuse by code outside this module that talks to a second, LSP-adjacent process.
+// The framing counts bytes, so it works on bytes: a read can end anywhere, also
+// inside a character, and the body becomes text only once it is whole.
 export ref struct FramedMessage {
-    message: str;
-    remaining: str;
+    body: Bytes;
+    remaining: Bytes;
 }
 
-export fn extractFramedMessage(buffer: str): FramedMessage | none {
-    let contentLengthText = "Content-Length: ";
+export fn extractFramedMessage(buffer: Bytes): FramedMessage | none {
+    let contentLengthText = Bytes("Content-Length: ");
 
     // Line breaks sitting in front of a header are skipped, not treated as a
     // desync. tsserver announces `Content-Length: 1 + <json bytes>` and then
@@ -658,26 +741,33 @@ export fn extractFramedMessage(buffer: str): FramedMessage | none {
     // including in the middle of the next message's header. Only once there
     // are enough bytes to compare the whole prefix does a mismatch mean the
     // stream is genuinely out of sync.
-    if buf.length >= contentLengthText.length && !buf.startsWith(contentLengthText) {
+    if buf.length >= contentLengthText.length && buf.slice(0, contentLengthText.length) != contentLengthText {
         // The offending bytes are in the message: a desync is only ever
         // debuggable if it says what arrived instead.
-        let head = buf.slice(0, contentLengthText.length);
-        sys.panic(f"LSP: Input Buffer must never start with something other than '{contentLengthText}', got '{head}'");
+        let head = buf.slice(0, contentLengthText.length).decodeText({ normalize: false, replaceInvalid: true });
+        let shown = head ? head as str : "";
+        sys.panic(f"LSP: Input Buffer must never start with something other than 'Content-Length: ', got '{shown}'");
     }
 
-    let separator = "\r\n\r\n";
-    let separatorIndex = find(buf, separator);
-    if !separatorIndex {
+    // The header ends at the first CR LF CR LF.
+    let separatorIndex = -1;
+    for (let i = contentLengthText.length; i + 3 < buf.length; i++) {
+        if buf[i] == 13 && buf[i + 1] == 10 && buf[i + 2] == 13 && buf[i + 3] == 10 {
+            separatorIndex = i;
+            break;
+        }
+    }
+    if separatorIndex < 0 {
         return none;
     }
 
-    let numberString = buf.slice(contentLengthText.length, separatorIndex);
-    let contentLength = strToInt(numberString);
+    let numberText = buf.slice(contentLengthText.length, separatorIndex).decodeText({ normalize: false });
+    let contentLength = numberText ? strToInt(numberText as str) : none;
     if !contentLength {
         fmt.println("LSP Response: Failed to parse content length");
         return none;
     }
-    let headerLength = separatorIndex + separator.length;
+    let headerLength = separatorIndex + 4;
     let totalPacketLength = headerLength + contentLength;
 
     if buf.length < totalPacketLength {
@@ -685,7 +775,7 @@ export fn extractFramedMessage(buffer: str): FramedMessage | none {
     }
 
     return FramedMessage {
-        message: buf.slice(headerLength, headerLength + contentLength),
+        body: buf.slice(headerLength, totalPacketLength),
         remaining: buf.slice(totalPacketLength),
     };
 }
@@ -717,26 +807,4 @@ fn strToInt(string: str): int | none {
     }
 
     return sign * value;
-}
-
-fn find(string: str, search: str): int | none {
-  if (search.length == 0) {
-    return 0;
-  }
-
-  let last = string.length - search.length;
-
-  for (let i = 0; i <= last; i++) {
-    let j = 0;
-
-    while (j < search.length && string[i + j] == search[j]) {
-      j++;
-    }
-
-    if (j == search.length) {
-      return i;
-    }
-  }
-
-  return none;
 }

@@ -35,15 +35,15 @@ namespace cases_embed_literal {
         return table;
     }
 
-    // The bytes, as a str the framework writes to disk unchanged.
-    export fn bytesOf(values: []int): str {
+    // The bytes, as the framework writes them to disk.
+    export fn bytesOf(values: []int): Bytes {
         let table = byteTable();
         let buffer = ByteBuffer();
         for v in values {
             buffer.push(table[v]);
         }
         buffer.commit();
-        return buffer.cloneString();
+        return buffer.cloneBytes();
     }
 
     // Two lowercase hex digits per byte: the program's expected value.
@@ -207,16 +207,16 @@ export fn risky(): Bytes {
 }
 """,
                     extraFiles: [
-                        testsuite.TestFile { name: "risky.bin", source: risky },
+                        testsuite.TestFile { name: "risky.bin", content: risky },
                     ],
                 },
             ],
             program(hexOf(riskyBytes()), hexOf(crlfRaw()), hexOf(crlfText())),
             [
-                testsuite.TestFile { name: "risky.bin", source: risky },
-                testsuite.TestFile { name: "crlf.txt", source: bytesOf(crlfRaw()) },
-                testsuite.TestFile { name: "newline.bin", source: "a\n" },
-                testsuite.TestFile { name: "empty.bin", source: "" },
+                testsuite.TestFile { name: "risky.bin", content: risky },
+                testsuite.TestFile { name: "crlf.txt", content: bytesOf(crlfRaw()) },
+                testsuite.TestFile { name: "newline.bin", content: Bytes("a\n") },
+                testsuite.TestFile { name: "empty.bin", content: Bytes() },
             ],
             "ok\n",
         );

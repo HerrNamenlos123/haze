@@ -399,11 +399,15 @@ fn pumpSearch(now: real, byteBudget: int) {
     if !proc {
         return;
     }
-    let alive = proc.isAlive();
     // Only read more while little is waiting, so a fast rg is held back by
     // its pipe instead of filling memory faster than this can parse.
     if s.pending.length - s.pendingAt < 1048576 {
-        let chunk = proc.readStdout();
+        let read = proc.readStdoutText();
+        if !read {
+            // rg --json writes UTF-8 only: other bytes go out as base64.
+            sys.panic("search: rg --json wrote bytes that are not UTF-8");
+        }
+        let chunk = read as str;
         if chunk.length > 0 {
             s.pending = s.pending.slice(s.pendingAt, s.pending.length) + chunk;
             s.pendingAt = 0;
@@ -431,8 +435,9 @@ fn pumpSearch(now: real, byteBudget: int) {
     }
 
     let drained = s.pendingAt >= s.pending.length;
-    if s.capped || (!alive && drained) {
-        let errors = s.capped ? "" : proc.readStderr();
+    if s.capped || (proc.stdoutEnded() && drained) {
+        let errorsRead = proc.readStderrBinary().decodeText({ replaceInvalid: true });
+        let errors = s.capped || !errorsRead ? "" : errorsRead as str;
         stopSearch(s);
         publishSearch(s);
         let summary = searchSummary(s);

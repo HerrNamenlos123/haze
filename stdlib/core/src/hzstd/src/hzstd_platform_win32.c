@@ -84,12 +84,13 @@ static int64_t perf_frequency_qpc;
 // ── Command-line arguments ───────────────────────────────────────────────────
 //
 // The ANSI argv main receives is in the active code page and mangles anything
-// outside it, so the wide command line is split and converted instead.
-// WideCharToMultiByte maps unpaired surrogates to U+FFFD, so the result is
-// always valid UTF-8.
+// outside it, so the wide command line is split and converted instead. An
+// argument holding an unpaired surrogate is not text: it stays empty, and
+// hzstd_args_are_text says so.
 
 static hzstd_str_t *hzstd_args = NULL;
 static hzstd_int_t hzstd_args_count = -1;
+static bool hzstd_args_text = true;
 
 static void hzstd_load_args(void)
 {
@@ -101,14 +102,17 @@ static void hzstd_load_args(void)
   }
   hzstd_args = hzstd_heap_allocate(sizeof(hzstd_str_t) * (size_t)(count > 0 ? count : 1), "hzstd_str_t");
   for (int i = 0; i < count; i++) {
-    int bytes = WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, NULL, 0, NULL, NULL);
-    if (bytes <= 1) {
-      hzstd_args[i] = (hzstd_str_t) { .data = 0, .length = 0 };
+    hzstd_args[i] = (hzstd_str_t) { .data = 0, .length = 0 };
+    size_t length = 0;
+    bool notText = false;
+    char *utf8 = hzstd_win_utf8_text(wide[i], &length, &notText);
+    if (!utf8) {
+      assert(notText);
+      hzstd_args_text = false;
       continue;
     }
-    char *utf8 = hzstd_heap_allocate_unscanned((size_t)bytes, "char");
-    WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, utf8, bytes, NULL, NULL);
-    hzstd_args[i] = (hzstd_str_t) { .data = utf8, .length = bytes - 1 };
+    hzstd_args[i] = hzstd_str_dup((hzstd_str_t) { .data = utf8, .length = (hzstd_int_t)length });
+    free(utf8);
   }
   LocalFree(wide);
   hzstd_args_count = count;
@@ -125,6 +129,12 @@ hzstd_int_t hzstd_arg_count(void)
     hzstd_load_args();
   }
   return hzstd_args_count;
+}
+
+hzstd_bool_t hzstd_args_are_text(void)
+{
+  hzstd_arg_count();
+  return hzstd_args_text;
 }
 
 hzstd_str_t hzstd_arg_at(hzstd_int_t index)
@@ -650,11 +660,11 @@ bool hzstd_get_cwd(char* buf, size_t buf_size)
 
 #include "hzstd_win_cmdline.h"
 
-static inline char* read_all_handle(HANDLE h)
+static inline char* read_all_handle(HANDLE h, hzstd_int_t* length)
 {
-  // One GC block the collector does not scan (it is text), grown with
-  // GC_realloc, which frees the old block on the way. NUL-terminated, because
-  // the Haze side reads it as a C string.
+  // One GC block the collector does not scan (it holds no pointers), grown
+  // with GC_realloc, which frees the old block on the way. Any bytes: the
+  // length says where they end.
   DWORD chunk = 4096;
   size_t cap = chunk, len = 0;
   char* buf = hzstd_heap_allocate_unscanned(cap + 1, "process output");
@@ -672,7 +682,7 @@ static inline char* read_all_handle(HANDLE h)
     }
     len += read_bytes;
   }
-  buf[len] = '\0';
+  *length = (hzstd_int_t)len;
   return buf;
 }
 
@@ -684,12 +694,13 @@ static inline char* read_all_handle(HANDLE h)
 typedef struct {
   HANDLE handle;
   char* data;
+  hzstd_int_t length;
 } hzstd_pipe_reader_t;
 
 static DWORD WINAPI hzstd_pipe_reader_thread(LPVOID arg)
 {
   hzstd_pipe_reader_t* reader = arg;
-  reader->data = read_all_handle(reader->handle);
+  reader->data = read_all_handle(reader->handle, &reader->length);
   return 0;
 }
 
@@ -704,6 +715,7 @@ static inline char* process_error_message(DWORD err)
 static inline void process_set_error_message(hzstd_process_result_t* out, DWORD err)
 {
   out->stderr_data = process_error_message(err);
+  out->stderr_length = (hzstd_int_t)strlen(out->stderr_data);
 }
 
 // The UTF-16 command line and working directory CreateProcessW takes, both
@@ -766,10 +778,11 @@ int hzstd_spawn_process(hzstd_str_t exe,
                         hzstd_process_result_t* out)
 {
   out->exit_code = -1;
-  // Empty, not NULL: a spawn that fails leaves stdout untouched, and the
-  // Haze side reads both as C strings.
-  out->stdout_data = (char*)"";
-  out->stderr_data = (char*)"";
+  // Empty: a spawn that fails leaves stdout untouched.
+  out->stdout_data = NULL;
+  out->stdout_length = 0;
+  out->stderr_data = NULL;
+  out->stderr_length = 0;
 
   wchar_t* cmdline = NULL;
   wchar_t* workingDir = NULL;
@@ -850,10 +863,11 @@ int hzstd_spawn_process(hzstd_str_t exe,
   }
 
   if (!inherit_stdio) {
-    out->stdout_data = read_all_handle(stdout_read);
+    out->stdout_data = read_all_handle(stdout_read, &out->stdout_length);
     WaitForSingleObject(reader_thread, INFINITE);
     CloseHandle(reader_thread);
     out->stderr_data = stderr_reader.data;
+    out->stderr_length = stderr_reader.length;
     CloseHandle(stdout_read);
     CloseHandle(stderr_read);
   }
@@ -888,11 +902,21 @@ typedef struct hzstd_process_t {
  * a child's stdout/stderr is arbitrary bytes, so a NUL in the stream would
  * silently truncate everything after it under strlen-based length recovery.
  * Same contract the Linux implementation returns. */
-static inline hzstd_str_t process_read_available_gc(HANDLE h)
+static inline hzstd_process_output_t process_read_available_gc(HANDLE h)
 {
+  hzstd_process_output_t output = { NULL, 0, false };
   DWORD available = 0;
-  if (!h || !PeekNamedPipe(h, NULL, 0, NULL, &available, NULL) || available == 0) {
-    return HZSTD_STRING(NULL, 0);
+  if (!h) {
+    output.ended = true;
+    return output;
+  }
+  if (!PeekNamedPipe(h, NULL, 0, NULL, &available, NULL)) {
+    // ERROR_BROKEN_PIPE: the child closed its end and everything was read.
+    output.ended = true;
+    return output;
+  }
+  if (available == 0) {
+    return output;
   }
   hzstd_allocator_t allocator = hzstd_make_heap_allocator();
   char* buf = hzstd_allocate_unscanned(allocator, available, NULL);
@@ -900,10 +924,11 @@ static inline hzstd_str_t process_read_available_gc(HANDLE h)
   if (!ReadFile(h, buf, available, &read_bytes, NULL)) {
     read_bytes = 0;
   }
-  if (read_bytes == 0) {
-    return HZSTD_STRING(NULL, 0);
+  if (read_bytes > 0) {
+    output.data = buf;
+    output.length = (hzstd_int_t)read_bytes;
   }
-  return HZSTD_STRING(buf, read_bytes);
+  return output;
 }
 
 hzstd_process_spawn_result_t
@@ -1003,28 +1028,28 @@ hzstd_process_spawn(hzstd_str_t exe, hzstd_dynamic_array_t* argv, hzstd_dynamic_
   return result;
 }
 
-hzstd_str_t hzstd_process_read_stdout(void* proc)
+hzstd_process_output_t hzstd_process_read_stdout(void* proc)
 {
   return process_read_available_gc(proc ? ((hzstd_process_t*)proc)->stdout_read : NULL);
 }
 
-hzstd_str_t hzstd_process_read_stderr(void* proc)
+hzstd_process_output_t hzstd_process_read_stderr(void* proc)
 {
   return process_read_available_gc(proc ? ((hzstd_process_t*)proc)->stderr_read : NULL);
 }
 
-bool hzstd_process_write_stdin(void* proc_, hzstd_str_t data)
+bool hzstd_process_write_stdin(void* proc_, const void* data, hzstd_int_t length)
 {
   hzstd_process_t* proc = (hzstd_process_t*)proc_;
   if (!proc || !proc->stdin_write) {
     return false;
   }
   size_t written = 0;
-  while (written < data.length) {
-    size_t remaining = data.length - written;
+  while (written < (size_t)length) {
+    size_t remaining = (size_t)length - written;
     DWORD to_write = remaining > 0xFFFFFFFFu ? 0xFFFFFFFFu : (DWORD)remaining;
     DWORD chunk = 0;
-    if (!WriteFile(proc->stdin_write, data.data + written, to_write, &chunk, NULL)) {
+    if (!WriteFile(proc->stdin_write, (const char*)data + written, to_write, &chunk, NULL)) {
       return false;
     }
     written += chunk;

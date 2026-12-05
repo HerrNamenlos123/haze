@@ -1,0 +1,201 @@
+// String is text by str's rules: `==` by content with a str or another
+// String on either side, str's read methods with the same results, copies
+// where str hands out views, and edits that panic instead of splitting a
+// character or putting a lone byte above 0x7F into the text.
+//
+// Regressions it pins (ledger, 2026-12-04): `text == s` with `s: String` did
+// not compile, and String had no `==` at all; insert, remove, truncate,
+// rotate, setAt and `s[i] := v` cut characters apart and append(u8) took any
+// byte, so a String could hold invalid UTF-8.
+
+namespace cases_string_text {
+
+    export fn register(s: mut testsuite.Suite) {
+        s.run(
+            "text: String equality, read methods and character-safe edits",
+            """
+ref struct Checks {
+    count: int = 0;
+    failures: int = 0;
+
+    fn str(label: str, actual: str, expected: str) {
+        this.count++;
+        if actual != expected {
+            this.failures++;
+            fmt.println(f"FAIL {label}: [{actual}] expected [{expected}]");
+        }
+    }
+
+    fn int(label: str, actual: int, expected: int) {
+        this.count++;
+        if actual != expected {
+            this.failures++;
+            fmt.println(f"FAIL {label}: {actual} expected {expected}");
+        }
+    }
+
+    fn bool(label: str, actual: bool, expected: bool) {
+        this.count++;
+        if actual != expected {
+            this.failures++;
+            fmt.println(f"FAIL {label}: {actual} expected {expected}");
+        }
+    }
+
+    fn found(label: str, actual: int | none, expected: int) {
+        this.count++;
+        if let at = actual {
+            if at == expected {
+                return;
+            }
+            fmt.println(f"FAIL {label}: {at} expected {expected}");
+        } else {
+            fmt.println(f"FAIL {label}: none expected {expected}");
+        }
+        this.failures++;
+    }
+
+    fn notFound(label: str, actual: int | none) {
+        this.count++;
+        if let at = actual {
+            this.failures++;
+            fmt.println(f"FAIL {label}: {at} expected none");
+        }
+    }
+
+    fn panics(label: str, message: str, expectedStart: str) {
+        this.count++;
+        if !message.startsWith(expectedStart) {
+            this.failures++;
+            fmt.println(f"FAIL {label}: [{message}]");
+        }
+    }
+}
+
+fn main(): int {
+    let c = Checks {};
+    // h0 é1-2 l3 l4 o5 space6 w7 ö8-9 r10 l11 d12: 13 bytes, 11 characters.
+    let s = String("héllo wörld");
+    // "é" as e plus a combining accent (bytes 0-2), then x: 4 bytes.
+    let accent = String("éx");
+
+    // ── Equality ──
+    c.bool("String == str", s == "héllo wörld", true);
+    c.bool("str == String", "héllo wörld" == s, true);
+    c.bool("String != str", s != "héllo", true);
+    c.bool("str != String", "héllo" != s, true);
+    c.bool("str == String, different", "héllo" == s, false);
+    let built = String("héllo");
+    built.append(" wörld");
+    c.bool("String == String, borrowed and built", s == built, true);
+    c.bool("String == String, other way", built == s, true);
+    c.bool("String != String", s != String("x"), true);
+    built.commit();
+    c.bool("String == String, committed", s == built, true);
+    c.bool("empty Strings", String() == String(""), true);
+    c.bool("empty String == str", "" == String(), true);
+
+    // ── Searching (str's results) ──
+    c.found("findIndex", s.findIndex("l"), 3);
+    c.found("findIndex position", s.findIndex("l", 5), 11);
+    c.found("findLastIndex", s.findLastIndex("l"), 11);
+    c.found("findLastIndex position", s.findLastIndex("l", 10), 4);
+    c.notFound("findIndex missing", s.findIndex("x"));
+    c.bool("contains", s.contains("wö"), true);
+    c.bool("contains position", s.contains("hé", 1), false);
+    c.bool("startsWith", s.startsWith("hé"), true);
+    c.bool("startsWith position", s.startsWith("wö", 7), true);
+    c.bool("endsWith", s.endsWith("ld"), true);
+    c.bool("endsWith position", s.endsWith("hé", 3), true);
+    c.notFound("findIndex never matches half a character", accent.findIndex("e"));
+    c.bool("startsWith never matches half a character", accent.startsWith("e"), false);
+
+    // ── Bytes and characters ──
+    c.int("at", s.at(0) as int, 104);
+    c.int("at(-1)", s.at(-1) as int, 100);
+    c.panics("at out of range", attempt { s.at(13); "no panic" } recover e { e.message }, "String.at: index out of range [13] with length 13");
+    c.bool("isCharacterBoundary inside", s.isCharacterBoundary(2), false);
+    c.bool("isCharacterBoundary", s.isCharacterBoundary(3), true);
+    c.bool("isCharacterBoundary inside a combining sequence", accent.isCharacterBoundary(1), false);
+    c.int("nextCharacterOffset", s.nextCharacterOffset(1), 3);
+    c.int("previousCharacterOffset", s.previousCharacterOffset(3), 1);
+    c.panics("nextCharacterOffset inside", attempt { s.nextCharacterOffset(2); "no panic" } recover e { e.message }, "String.nextCharacterOffset: string offset 2 is inside a character");
+    c.panics("previousCharacterOffset at 0", attempt { s.previousCharacterOffset(0); "no panic" } recover e { e.message }, "String.previousCharacterOffset: offset 0 is out of range for a string of 13 bytes");
+    c.int("countCharacters", s.countCharacters(), 11);
+    c.int("countCharacters accent", accent.countCharacters(), 2);
+    c.int("countCharacterOffset", s.countCharacterOffset(2), 3);
+    c.int("countColumns", String("日本").countColumns(), 4);
+    c.str("cloneCharacterAt", accent.cloneCharacterAt(0), "é");
+    c.panics("cloneCharacterAt inside", attempt { accent.cloneCharacterAt(1); "no panic" } recover e { e.message }, "String.cloneCharacterAt: string offset 1 is inside a character");
+    c.str("cloneSlice", s.cloneSlice(7), "wörld");
+    c.str("cloneSlice negative", s.cloneSlice(-6, -2), "wör");
+    c.str("cloneSlice all", s.cloneSlice(), "héllo wörld");
+    c.panics("cloneSlice inside", attempt { s.cloneSlice(2); "no panic" } recover e { e.message }, "String.cloneSlice: string offset 2 is inside a character");
+
+    // Copies stay what they were after the String changes.
+    let edited = String("abc");
+    edited.append("d");
+    let part = edited.cloneSlice(0, 2);
+    let character = edited.cloneCharacterAt(1);
+    edited.setAt(0, 120);
+    edited.setAt(1, 121);
+    c.str("cloneSlice is a copy", part, "ab");
+    c.str("cloneCharacterAt is a copy", character, "b");
+    c.bool("edits landed", edited == "xycd", true);
+
+    // ── Editing never splits a character ──
+    // a0 é1-2 b3
+    let ins = String("aéb");
+    c.panics("insert inside", attempt { ins.insert(2, "x"); "no panic" } recover e { e.message }, "String.insert: string offset 2 is inside a character");
+    c.panics("insert out of range", attempt { ins.insert(5, "x"); "no panic" } recover e { e.message }, "String.insert: offset 5 is out of range for a string of 4 bytes");
+    c.panics("insert byte above ASCII", attempt { ins.insert(0, 195 as u8); "no panic" } recover e { e.message }, "String.insert: the byte 0xC3 is not ASCII");
+    ins.insert(3, "ö");
+    ins.insert(0, 62 as u8);
+    c.bool("insert at boundaries", ins == ">aéöb", true);
+    let combining = String("éx");
+    c.panics("insert inside a combining sequence", attempt { combining.insert(1, "y"); "no panic" } recover e { e.message }, "String.insert: string offset 1 is inside a character");
+
+    let rem = String("aéb");
+    c.panics("remove ending inside", attempt { rem.remove(0, 2); "no panic" } recover e { e.message }, "String.remove: string offset 2 is inside a character");
+    c.panics("remove starting inside", attempt { rem.remove(2, 1); "no panic" } recover e { e.message }, "String.remove: string offset 2 is inside a character");
+    c.panics("remove negative count", attempt { rem.remove(0, -1); "no panic" } recover e { e.message }, "String.remove: the count -1 is negative");
+    c.panics("remove past the end", attempt { rem.remove(3, 5); "no panic" } recover e { e.message }, "String.remove: offset 8 is out of range for a string of 4 bytes");
+    rem.remove(1, 2);
+    c.bool("remove a whole character", rem == "ab", true);
+
+    let tr = String("aé");
+    c.panics("truncate inside", attempt { tr.truncate(2); "no panic" } recover e { e.message }, "String.truncate: string offset 2 is inside a character");
+    c.panics("truncate past the end", attempt { tr.truncate(4); "no panic" } recover e { e.message }, "String.truncate: offset 4 is out of range for a string of 3 bytes");
+    tr.truncate(1);
+    c.bool("truncate at a boundary", tr == "a", true);
+
+    let ro = String("aéb");
+    c.panics("rotate inside", attempt { ro.rotate(0, 2, 4); "no panic" } recover e { e.message }, "String.rotate: string offset 2 is inside a character");
+    ro.rotate(0, 1, 4);
+    c.bool("rotate whole characters", ro == "éba", true);
+
+    let st = String("aéb");
+    c.panics("setAt over a two-byte character", attempt { st.setAt(1, 120); "no panic" } recover e { e.message }, "String.setAt: string offset 2 is inside a character");
+    c.panics("setAt inside a character", attempt { st.setAt(2, 120); "no panic" } recover e { e.message }, "String.setAt: string offset 2 is inside a character");
+    c.panics("setAt above ASCII", attempt { st.setAt(0, 195); "no panic" } recover e { e.message }, "String.setAt: the byte 0xC3 is not ASCII");
+    c.panics("setAt out of range", attempt { st.setAt(4, 65); "no panic" } recover e { e.message }, "String.setAt: offset 4 is out of range for a string of 4 bytes");
+    c.panics("setAt over a letter with an accent", attempt { combining.setAt(0, 97); "no panic" } recover e { e.message }, "String.setAt: string offset 1 is inside a character");
+    st.setAt(0, 120);
+    st[3] := 121;
+    c.bool("setAt and :=", st == "xéy", true);
+    c.panics(":= inside a character", attempt { st[2] := 65; "no panic" } recover e { e.message }, "String.setAt: string offset 2 is inside a character");
+    c.int("[] reads a byte inside a character", st[2].get() as int, 169);
+    c.int("getAt reads a byte inside a character", st.getAt(1) as int, 195);
+    c.panics("append above ASCII", attempt { st.append(200 as u8); "no panic" } recover e { e.message }, "String.append: the byte 0xC8 is not ASCII");
+    st.append(33 as u8);
+    c.bool("append ASCII", st == "xéy!", true);
+
+    fmt.println(f"{c.count} checks, {c.failures} failures");
+    return 0;
+}
+""",
+            """
+73 checks, 0 failures
+""");
+    }
+}

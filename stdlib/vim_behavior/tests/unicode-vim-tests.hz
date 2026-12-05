@@ -111,7 +111,6 @@ fn main(): int {
     xVim.handleKey("l");
     xVim.handleKey("x");
     doc.checkText("vim x deleted the whole flag", doc.text(), "ab");
-    assert(unicode.isValidUtf8(doc.text()), "x must not corrupt UTF-8");
 
     // --- `$` lands on the last CHARACTER, not the last byte ---
     doc.setText("ab🇦🇹");
@@ -120,7 +119,7 @@ fn main(): int {
     dollarVim.install();
     dollarVim.handleKey("$");
     doc.check("vim $ lands on last character", dollarCtx.cursor().x, 2);
-    assert(unicode.isClusterBoundary(doc.lineText(0), dollarCtx.cursor().x),
+    assert(doc.lineText(0).isCharacterBoundary(dollarCtx.cursor().x),
         "$ must land on a boundary");
 
     // --- `D` from the flag deletes to end of line cleanly ---
@@ -152,8 +151,7 @@ fn main(): int {
     iVim.handleKey("i");
     iVim.handleTextInput(String("🇦🇹"));
     doc.checkText("typed emoji inserted whole", doc.text(), "🇦🇹");
-    assert(unicode.isValidUtf8(doc.text()), "typed emoji must be valid UTF-8");
-    doc.check("typed emoji is one character", unicode.countCharacters(doc.text()), 1);
+    doc.check("typed emoji is one character", doc.text().countCharacters(), 1);
 
     // --- Typing an accented letter in insert mode ---
     doc.setText("");
@@ -199,12 +197,12 @@ fn main(): int {
     invVim.install();
     for (let i = 0; i < 30; i++) {
         invVim.handleKey("l");
-        assert(unicode.isClusterBoundary(doc.lineText(0), invCtx.cursor().x),
+        assert(doc.lineText(0).isCharacterBoundary(invCtx.cursor().x),
             "vim l left a cluster boundary");
     }
     for (let i = 0; i < 30; i++) {
         invVim.handleKey("h");
-        assert(unicode.isClusterBoundary(doc.lineText(0), invCtx.cursor().x),
+        assert(doc.lineText(0).isCharacterBoundary(invCtx.cursor().x),
             "vim h left a cluster boundary");
     }
     doc.check("vim motions returned to column 0", invCtx.cursor().x, 0);
@@ -217,7 +215,6 @@ fn main(): int {
     let deletes = 0;
     while doc.lines[0].length() > 0 && deletes < 40 {
         xxVim.handleKey("x");
-        assert(unicode.isValidUtf8(doc.text()), "x corrupted UTF-8");
         deletes = deletes + 1;
     }
     doc.check("vim x emptied the line", doc.lines[0].length(), 0);
@@ -232,7 +229,7 @@ fn main(): int {
     fVim.handleKey("f");
     fVim.handleTextInput(String("日"));
     doc.check("vim f found the CJK character", fCtx.cursor().x, 2);
-    assert(unicode.isClusterBoundary(doc.lineText(0), fCtx.cursor().x),
+    assert(doc.lineText(0).isCharacterBoundary(fCtx.cursor().x),
         "f must land on a boundary");
 
     // --- `f` past a multi-byte character finds an ASCII one ---
@@ -262,7 +259,6 @@ fn main(): int {
     dfVim.handleKey("f");
     dfVim.handleTextInput(String("日"));
     doc.checkText("vim df deleted through the CJK character", doc.text(), "cd");
-    assert(unicode.isValidUtf8(doc.text()), "df must not corrupt UTF-8");
 
     // --- `p` after yanking an emoji lands on its start ---
     doc.setText("🇦🇹x");
@@ -273,7 +269,21 @@ fn main(): int {
     pVim.handleKey("l");
     pVim.handleKey("p");
     doc.checkText("vim yl then p duplicated the flag", doc.text(), "🇦🇹🇦🇹x");
-    assert(unicode.isValidUtf8(doc.text()), "p must not corrupt UTF-8");
+
+    // --- helpers that scanned bytes, on text that is not ASCII ---
+    doc.check("indexOfCharFrom after a two-byte character", vim_behavior.indexOfCharFrom("\u00e9>", ">", 0), 2);
+    let parts = vim_behavior.splitCommentString("\u00ab %s \u00bb");
+    doc.checkText("comment string left of %s", parts.left, "\u00ab ");
+    doc.checkText("comment string right of %s", parts.right, " \u00bb");
+    doc.setText("\u00e9");
+    let cCtx = makeContext(doc);
+    let cVim = vim_behavior.Vim(cCtx);
+    cVim.install();
+    cVim.commentString = "# %s";
+    cVim.handleKey("g");
+    cVim.handleKey("c");
+    cVim.handleKey("c");
+    doc.checkText("gcc on a line that starts with a non-ASCII character", doc.text(), "# \u00e9");
 
     if doc.failures > 0 {
         fmt.println(f"\n{doc.failures} FAILURES out of {doc.checks} checks");

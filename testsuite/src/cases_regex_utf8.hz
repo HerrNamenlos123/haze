@@ -1,0 +1,87 @@
+// ============================================================================
+// REGRESSION TEST: a regex match never splits a UTF-8 character.
+//
+// Regexes were compiled in UTF mode only with the 'u' flag. Without it PCRE2
+// matches bytes: `.` took the first byte of "é", and an empty match could sit
+// between the two bytes of one character, so findAll and replace handed out
+// strs that are not UTF-8. Every regex is now compiled in UTF mode without
+// \C (one byte even in UTF mode), and the search after an empty match moves
+// on by a whole character.
+//
+// Also here: a pattern that fails to compile at runtime returned PCRE2's
+// message as a view of a stack buffer that was gone once the call returned.
+// ============================================================================
+
+namespace cases_regex_utf8 {
+
+    export fn register(s: mut testsuite.Suite) {
+
+        s.run(
+            "regex: matches never split a UTF-8 character, static and runtime",
+            """
+fn showFind(label: str, r: Regex, text: str) {
+    if let m = regex.find(r, text) {
+        fmt.println(f"{label}: {m.text} ({m.text.length} bytes) at {m.span.start}");
+    } else {
+        fmt.println(f"{label}: none");
+    }
+}
+
+fn starts(r: Regex, text: str): []int {
+    let found: []int = [];
+    for m in regex.findAll(r, text) {
+        found.push(m.span.start);
+    }
+    return found;
+}
+
+// Fills the stack where a returned view of a callee's buffer would point.
+fn scribble(depth: int): int :: final {
+    let a = depth * 7;
+    let b = a + 3;
+    if depth > 0 {
+        return scribble(depth - 1) + b;
+    }
+    return b;
+}
+
+fn main(): int {
+    showFind("static dot", r".", "é");
+    showFind("static not-a", r"[^a]", "aé");
+    let dot = regex.runtime(".");
+    if let r = dot {
+        showFind("runtime dot", r, "é");
+    }
+    fmt.println(f"empty matches start at {starts(r"", "éa")}");
+    fmt.println(f"dots: {regex.findAll(r".", "aéb").length}");
+    fmt.println(f"replace: {regex.replace(r"x*", "éa", "-")}");
+    fmt.println(f"replace dot: {regex.replace(r".", "éa", "<$0>")}");
+    // The 'u' flag is still accepted; it changes nothing now.
+    showFind("u flag", r"."u, "é");
+    // Backslash C matches one byte even in UTF mode, so it is refused.
+    let oneByte = regex.runtime("\\\\C");
+    fmt.println(f"backslash C: {oneByte ? "compiled" : "refused"}");
+
+    let broken = regex.runtime("(");
+    let depth = scribble(50);
+    if !broken {
+        let message: str = broken;
+        fmt.println(f"compile error: {message} {depth > 0}");
+    }
+    return 0;
+}
+""",
+            """
+static dot: é (2 bytes) at 0
+static not-a: é (2 bytes) at 1
+runtime dot: é (2 bytes) at 0
+empty matches start at [0, 2, 3]
+dots: 3
+replace: -é-a-
+replace dot: <$0><$0>
+u flag: é (2 bytes) at 0
+backslash C: refused
+compile error: missing closing parenthesis true
+""");
+    }
+}

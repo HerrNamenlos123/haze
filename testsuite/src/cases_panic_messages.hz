@@ -42,5 +42,31 @@ fn main(): int {
 array index out of range [5] with length 3
 string byte access index out of range [7] with length 3
 """);
+
+        // A formatted message longer than the 1 KiB buffer is cut short; a
+        // character the cut falls inside is left out, so that e.message is
+        // still UTF-8 text.
+        s.run(
+            "panic messages: a message cut short never ends inside a character",
+            """
+__c__("
+void hz_t_panic_long(void) {
+    char text[1100];
+    memset(text, 'a', 1022);
+    text[1022] = (char)0xc3;
+    text[1023] = (char)0xa9;
+    text[1024] = 0;
+    hzstd_panic_fmt(\\"%s\\", text);
+}
+");
+extern C fn hz_t_panic_long(): void :: final;
+
+fn main(): int {
+    let message = attempt { hz_t_panic_long(); "no panic" } recover e { e.message };
+    fmt.println(f"{message.length} {message.endsWith("a")}");
+    return 0;
+}
+""",
+            "1022 true\n");
     }
 }

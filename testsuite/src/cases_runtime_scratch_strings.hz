@@ -29,7 +29,7 @@ namespace cases_runtime_scratch_strings {
             "runtime strings: filesystem calls do not copy their path to the GC heap",
             """
 fn workDir(): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if !dir {
         sys.panic("HAZE_TEST_WORKDIR is not set. Run the suite via scripts/run-tests.sh.");
     }
@@ -84,7 +84,7 @@ fn main(): int {
             "runtime strings: paths longer than the stack buffer",
             """
 fn workDir(): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if !dir {
         sys.panic("HAZE_TEST_WORKDIR is not set. Run the suite via scripts/run-tests.sh.");
     }
@@ -124,8 +124,16 @@ fn main(): int {
         s.run(
             "runtime strings: child processes get their arguments, output and working directory",
             """
+// The text, or a panic when the bytes are not UTF-8.
+fn textOf(text: Result<str, TextError>): str {
+    if !text {
+        sys.panic("not UTF-8");
+    }
+    return text;
+}
+
 fn workDir(): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if !dir {
         sys.panic("HAZE_TEST_WORKDIR is not set. Run the suite via scripts/run-tests.sh.");
     }
@@ -142,7 +150,7 @@ fn realOf(path: str): str {
 }
 
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 2 && args[1] == "child" {
         if args[2] == "args" {
             let given = "";
@@ -167,19 +175,18 @@ fn main(): int {
     fs.createDirectory(base);
 
     let r1 = process.runCaptured(me, ["child", "args", "zero", "one two", "", "say \\"hi\\"", "a\\"b", "back\\\\slash\\\\", "end\\\\\\""], { cwd: base });
-    let lines = r1.stdoutResult.split("\\n");
+    let lines = textOf(r1.stdoutText()).split("\\n");
     fmt.println(f"{r1.exitCode} {lines[0].trim()} {lines[1].trim() == realOf(base)}");
 
     let r2 = process.runCaptured(me, ["child", "bulk"]);
-    fmt.println(f"{r2.exitCode} {r2.stdoutResult.trim().length}");
+    fmt.println(f"{r2.exitCode} {textOf(r2.stdoutText()).trim().length}");
 
     let spawned = process.spawn(me, ["child", "args", "background"], { cwd: base });
     if let p = spawned {
         let out = "";
-        while p.isAlive() {
-            out = out + p.readStdout();
+        while !p.stdoutEnded() {
+            out = out + textOf(p.readStdoutText());
         }
-        out = out + p.readStdout();
         let code = p.join();
         let parts = out.split("\\n");
         fmt.println(f"{code} {parts[0].trim()} {parts[1].trim() == realOf(base)}");
@@ -193,12 +200,12 @@ fn main(): int {
     let w = fs.writeText(f"{deep}/marker.txt", "x");
     let r3 = process.runCaptured(me, ["child", "args", "deep"], { cwd: deep });
     if r3.exitCode == 0 {
-        let deepLines = r3.stdoutResult.split("\\n");
+        let deepLines = textOf(r3.stdoutText()).split("\\n");
         let usedDeep = deepLines[1].trim() == realOf(deep);
         fmt.println(f"long working directory: {usedDeep ? "used" : "elsewhere"}");
     }
     else {
-        fmt.println(f"long working directory: refused: {r3.stderrResult.trim()}");
+        fmt.println(f"long working directory: refused: {textOf(r3.stderrText()).trim()}");
     }
     return 0;
 }
@@ -218,15 +225,23 @@ long working directory: {longCwd}
         s.run(
             "runtime strings: child processes get the environment they are given",
             """
+// The text, or a panic when the bytes are not UTF-8.
+fn textOf(text: Result<str, TextError>): str {
+    if !text {
+        sys.panic("not UTF-8");
+    }
+    return text;
+}
+
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         let a = "-";
-        if let value = env.get("HZ_A") {
+        if let value = attempt { env.get("HZ_A")?! } else { sys.panic("HZ_A is not UTF-8 text") } {
             a = value;
         }
         let b = "-";
-        if let value = env.get("HZ_B") {
+        if let value = attempt { env.get("HZ_B")?! } else { sys.panic("HZ_B is not UTF-8 text") } {
             b = value;
         }
         fmt.println(f"{a} {b}");
@@ -234,14 +249,13 @@ fn main(): int {
     }
     let me = args[0];
     let r = process.runCaptured(me, ["child"], { env: ["HZ_A=firstXYZ".slice(0, 10), "HZ_B=second"] });
-    fmt.println(f"{r.exitCode} {r.stdoutResult.trim()}");
+    fmt.println(f"{r.exitCode} {textOf(r.stdoutText()).trim()}");
     let spawned = process.spawn(me, ["child"], { env: ["HZ_A=background"] });
     if let p = spawned {
         let out = "";
-        while p.isAlive() {
-            out = out + p.readStdout();
+        while !p.stdoutEnded() {
+            out = out + textOf(p.readStdoutText());
         }
-        out = out + p.readStdout();
         fmt.println(f"{p.join()} {out.trim()}");
     }
     else {

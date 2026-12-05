@@ -1,0 +1,272 @@
+// Every str method's exact results, written by hand from the design (see
+// stdlib/core/src/hzstd/include/hzstd_text.h): byte offsets, JavaScript's
+// semantics for each method, positions that wrap once and then lie on a band,
+// searches that only match whole characters, panics for cutting inside a
+// character, and the count* walks.
+//
+// Regressions it pins (ledger, 2026-11-23 and 2026-12-04): `s[i]` read a
+// signed C char, so "ö"[0] > "f"[0] was false; `s[-1]` panicked with the
+// index printed unsigned (18446744073709551615); "🇹🇩" was found across the
+// two flags of "🇦🇹🇩🇪"; split("") cut characters into bytes.
+
+namespace cases_text_methods {
+
+    export fn register(s: mut testsuite.Suite) {
+        s.run(
+            "text: every str method's results, panics and edge cases",
+            """
+// Exact results of every str method; expectations written by hand from the
+// design (JavaScript's semantics on byte offsets, positions on a band, whole
+// characters only).
+
+ref struct Checks {
+    count: int = 0;
+    failures: int = 0;
+
+    fn str(label: str, actual: str, expected: str) {
+        this.count++;
+        if actual != expected {
+            this.failures++;
+            fmt.println(f"FAIL {label}: [{actual}] expected [{expected}]");
+        }
+    }
+
+    fn int(label: str, actual: int, expected: int) {
+        this.count++;
+        if actual != expected {
+            this.failures++;
+            fmt.println(f"FAIL {label}: {actual} expected {expected}");
+        }
+    }
+
+    fn bool(label: str, actual: bool, expected: bool) {
+        this.count++;
+        if actual != expected {
+            this.failures++;
+            fmt.println(f"FAIL {label}: {actual} expected {expected}");
+        }
+    }
+
+    fn found(label: str, actual: int | none, expected: int) {
+        this.count++;
+        if let at = actual {
+            if at == expected {
+                return;
+            }
+            fmt.println(f"FAIL {label}: {at} expected {expected}");
+        } else {
+            fmt.println(f"FAIL {label}: none expected {expected}");
+        }
+        this.failures++;
+    }
+
+    fn notFound(label: str, actual: int | none) {
+        this.count++;
+        if let at = actual {
+            this.failures++;
+            fmt.println(f"FAIL {label}: {at} expected none");
+        }
+    }
+
+    fn parts(label: str, actual: []str, expected: []str) {
+        this.count++;
+        let same = actual.length == expected.length;
+        for (let i = 0; same && i < actual.length; i++) {
+            same = actual[i] == expected[i];
+        }
+        if !same {
+            this.failures++;
+            let shown = "";
+            for (let i = 0; i < actual.length; i++) {
+                shown = shown + "[" + actual[i] + "]";
+            }
+            fmt.println(f"FAIL {label}: {actual.length} parts {shown}");
+        }
+    }
+
+    // The panic message of `run`, or "no panic".
+    fn panics(label: str, message: str, expectedStart: str) {
+        this.count++;
+        if !message.startsWith(expectedStart) {
+            this.failures++;
+            fmt.println(f"FAIL {label}: [{message}]");
+        }
+    }
+}
+
+fn main(): int {
+    let c = Checks {};
+    // "é" is two bytes (1..3); "é" is "e" plus a combining accent, one
+    // character of three bytes; the flags are 8 bytes each.
+    let word = "héllo";
+    let accent = "éx";
+    let flags = "🇦🇹🇩🇪";
+
+    // ── Bytes ──
+    c.int("length", word.length, 6);
+    c.int("s[1] is unsigned", word[1] as int, 195);
+    c.bool("byte compare is unsigned", "ö"[0] > "f"[0], true);
+    c.int("at(0)", word.at(0) as int, 104);
+    c.int("at(-1)", word.at(-1) as int, 111);
+    c.int("at(-6)", word.at(-6) as int, 104);
+    c.panics("at(-7)", attempt { word.at(-7); "no panic" } recover e { e.message }, "str.at: index out of range [-7] with length 6");
+    c.panics("at(6)", attempt { word.at(6); "no panic" } recover e { e.message }, "str.at: index out of range [6] with length 6");
+    c.panics("s[-1]", attempt { let b = word[-1]; "no panic" } recover e { e.message }, "string byte access index out of range [-1] with length 6");
+
+    // ── findIndex / findLastIndex ──
+    c.found("findIndex", word.findIndex("l"), 3);
+    c.found("findIndex from 4", word.findIndex("l", 4), 4);
+    c.notFound("findIndex from 5", word.findIndex("l", 5));
+    c.found("findIndex from -3 wraps", word.findIndex("l", -3), 3);
+    c.found("findIndex from -100: left of the string searches all", word.findIndex("h", -100), 0);
+    c.notFound("findIndex from 7: right of the string finds nothing", word.findIndex("o", 7));
+    c.found("findIndex at the end", word.findIndex("", 6), 6);
+    c.notFound("findIndex none", word.findIndex("z"));
+    c.found("findIndex empty", word.findIndex(""), 0);
+    c.found("findIndex empty inside é goes to the next boundary", word.findIndex("", 2), 3);
+    c.notFound("findIndex e never matches the start of e+accent", accent.findIndex("e"));
+    c.found("findIndex whole character", accent.findIndex("é"), 0);
+    c.found("findIndex x after e+accent", accent.findIndex("x"), 3);
+    c.notFound("findIndex accent alone", accent.findIndex("́"));
+    c.notFound("findIndex across two flags", flags.findIndex("🇹🇩"));
+    c.found("findIndex second flag", flags.findIndex("🇩🇪"), 8);
+    c.found("findLastIndex", word.findLastIndex("l"), 4);
+    c.found("findLastIndex until 3", word.findLastIndex("l", 3), 3);
+    c.notFound("findLastIndex until 2", word.findLastIndex("l", 2));
+    c.found("findLastIndex until -3 wraps to 3", word.findLastIndex("l", -3), 3);
+    c.notFound("findLastIndex left of the string finds nothing", word.findLastIndex("h", -7));
+    c.found("findLastIndex right of the string searches all", word.findLastIndex("o", 100), 5);
+    c.found("findLastIndex empty", word.findLastIndex(""), 6);
+    c.found("findLastIndex empty inside é goes back to its start", word.findLastIndex("", 2), 1);
+    c.notFound("findLastIndex e in e+accent", accent.findLastIndex("e"));
+
+    // ── contains / startsWith / endsWith ──
+    c.bool("contains", word.contains("llo"), true);
+    c.bool("contains from 4", word.contains("ll", 4), false);
+    c.bool("contains e in e+accent", accent.contains("e"), false);
+    c.bool("contains empty right of the string", word.contains("", 7), false);
+    c.bool("startsWith", word.startsWith("hé"), true);
+    c.bool("startsWith h", word.startsWith("h"), true);
+    c.bool("startsWith at 3", word.startsWith("llo", 3), true);
+    c.bool("startsWith at -3", word.startsWith("llo", -3), true);
+    c.bool("startsWith outside", word.startsWith("h", -7), false);
+    c.bool("startsWith empty outside", word.startsWith("", 9), true);
+    c.bool("startsWith inside é", word.startsWith("", 2), false);
+    c.bool("startsWith e of e+accent", accent.startsWith("e"), false);
+    c.bool("endsWith", word.endsWith("lo"), true);
+    c.bool("endsWith at 3", word.endsWith("é", 3), true);
+    c.bool("endsWith at -1", word.endsWith("l", -1), true);
+    c.bool("endsWith outside", word.endsWith("o", 7), false);
+    c.bool("endsWith empty outside", word.endsWith("", -9), true);
+    c.bool("endsWith accent", "xé".endsWith("́"), false);
+
+    // ── slice ──
+    c.str("slice", word.slice(1, 3), "é");
+    c.str("slice from", word.slice(3), "llo");
+    c.str("slice none", word.slice(), "héllo");
+    c.str("slice negative", word.slice(-3), "llo");
+    c.str("slice -2, -1", word.slice(-2, -1), "l");
+    c.str("slice clamps", word.slice(-100, 100), "héllo");
+    c.str("slice end before start", word.slice(4, 1), "");
+    c.panics("slice inside é", attempt { word.slice(0, 2); "no panic" } recover e { e.message },
+        "str.slice: string offset 2 is inside a character: bytes 1 to 3 are one character");
+    c.panics("slice inside e+accent", attempt { accent.slice(1); "no panic" } recover e { e.message },
+        "str.slice: string offset 1 is inside a character: bytes 0 to 3 are one character");
+    c.panics("slice between two flag halves", attempt { flags.slice(4); "no panic" } recover e { e.message },
+        "str.slice: string offset 4 is inside a character: bytes 0 to 8 are one character");
+
+    // ── split ──
+    c.parts("split", "a,b,,c".split(","), ["a", "b", "", "c"]);
+    c.parts("split limit 2", "a,b,,c".split(",", 2), ["a", "b"]);
+    c.parts("split limit 0", "a,b".split(",", 0), []);
+    c.parts("split no match", "abc".split(","), ["abc"]);
+    c.parts("split empty string", "".split(","), [""]);
+    c.parts("split empty separator", "".split(""), []);
+    c.parts("split trailing", "a,".split(","), ["a", ""]);
+    c.parts("split characters", "hé🇦🇹é".split(""), ["h", "é", "🇦🇹", "é"]);
+    c.parts("split characters limit", "abc".split("", 2), ["a", "b"]);
+    c.parts("split never inside a character", "ée".split("e"), ["é", ""]);
+    c.parts("split CRLF is one character", "a\\r\\nb".split("\\n"), ["a\\r\\nb"]);
+    c.parts("split CRLF on CRLF", "a\\r\\nb".split("\\r\\n"), ["a", "b"]);
+    c.panics("split negative limit", attempt { "a".split(",", -1); "no panic" } recover e { e.message }, "str.split: the limit -1 is negative");
+
+    // ── replace ──
+    c.str("replace", "aXbXc".replace("X", "--"), "a--b--c");
+    c.str("replaceFirst", "aXbXc".replaceFirst("X", "-"), "a-bXc");
+    c.str("replaceLast", "aXbXc".replaceLast("X", "-"), "aXb-c");
+    c.str("replace nothing", "abc".replace("X", "-"), "abc");
+    c.str("replace empty", "ab".replace("", "-"), "-a-b-");
+    c.str("replace empty in empty", "".replace("", "-"), "-");
+    c.str("replaceFirst empty", "ab".replaceFirst("", "-"), "-ab");
+    c.str("replaceLast empty", "ab".replaceLast("", "-"), "ab-");
+    c.str("replace empty between characters", "é🇦🇹".replace("", "|"), "|é|🇦🇹|");
+    c.str("replace non-overlapping", "aaa".replace("aa", "b"), "ba");
+    c.str("replace only whole characters", "ée".replace("e", "E"), "éE");
+    c.str("replace with empty", "a-b-c".replace("-", ""), "abc");
+    c.str("replace CRLF", "a\\r\\nb\\r\\n".replace("\\r\\n", "\\n"), "a\\nb\\n");
+
+    // ── repeat / pad ──
+    c.str("repeat", "ab".repeat(3), "ababab");
+    c.str("repeat 0", "ab".repeat(0), "");
+    c.str("repeat 1", "ab".repeat(1), "ab");
+    c.panics("repeat negative", attempt { "ab".repeat(-1); "no panic" } recover e { e.message }, "str.repeat: the count -1 is negative");
+    c.str("padStart", "5".padStart(3, "0"), "005");
+    c.str("padStart space", "5".padStart(3), "  5");
+    c.str("padEnd", "x".padEnd(4), "x   ");
+    c.str("padStart whole pads", "5".padStart(4, "ab"), "abab5");
+    c.str("padStart already long", "12345".padStart(3, "0"), "12345");
+    c.str("padStart empty pad", "5".padStart(3, ""), "5");
+    c.str("padStart counts bytes", "é".padStart(3, "_"), "_é");
+
+    // ── trim ──
+    c.str("trim", "  hi \\n".trim(), "hi");
+    c.str("trim unicode whitespace", " 　hi ".trim(), "hi");
+    c.str("trimStart", "  hi  ".trimStart(), "hi  ");
+    c.str("trimEnd", "  hi  ".trimEnd(), "  hi");
+    c.str("trim CRLF", "\\r\\nhi\\r\\n".trim(), "hi");
+    c.str("trim keeps a space carrying an accent", " ́hi".trim(), " ́hi");
+    c.str("trim all", " \\t ".trim(), "");
+    c.str("trim BOM is not whitespace", "﻿hi".trim(), "﻿hi");
+
+    // ── characters ──
+    c.str("characterAt", flags.characterAt(8), "🇩🇪");
+    c.str("characterAt e+accent", accent.characterAt(0), "é");
+    c.panics("characterAt inside", attempt { flags.characterAt(4); "no panic" } recover e { e.message }, "str.characterAt: string offset 4 is inside a character");
+    c.panics("characterAt at the end", attempt { flags.characterAt(16); "no panic" } recover e { e.message }, "str.characterAt: offset 16 is out of range for a string of 16 bytes");
+    c.int("nextCharacterOffset", accent.nextCharacterOffset(0), 3);
+    c.int("previousCharacterOffset", accent.previousCharacterOffset(3), 0);
+    c.int("previousCharacterOffset end", accent.previousCharacterOffset(4), 3);
+    c.panics("nextCharacterOffset at the end", attempt { accent.nextCharacterOffset(4); "no panic" } recover e { e.message }, "str.nextCharacterOffset: offset 4 is out of range");
+    c.panics("previousCharacterOffset at 0", attempt { accent.previousCharacterOffset(0); "no panic" } recover e { e.message }, "str.previousCharacterOffset: offset 0 is out of range");
+    c.bool("isCharacterBoundary 0", accent.isCharacterBoundary(0), true);
+    c.bool("isCharacterBoundary inside", accent.isCharacterBoundary(1), false);
+    c.bool("isCharacterBoundary inside a code point", word.isCharacterBoundary(2), false);
+    c.bool("isCharacterBoundary end", accent.isCharacterBoundary(4), true);
+    c.bool("isCharacterBoundary outside", accent.isCharacterBoundary(5), false);
+    c.bool("isCharacterBoundary negative", accent.isCharacterBoundary(-1), false);
+    c.bool("CRLF is one character", "\\r\\n".isCharacterBoundary(1), false);
+
+    // ── walks ──
+    c.int("countCharacters", "hé🇦🇹é👨‍👩‍👧".countCharacters(), 5);
+    c.int("countCharacters empty", "".countCharacters(), 0);
+    c.int("countCharacterOffset 2", "hé🇦🇹".countCharacterOffset(2), 3);
+    c.int("countCharacterOffset -1", "hé🇦🇹".countCharacterOffset(-1), 3);
+    c.int("countCharacterOffset past the end", "hé".countCharacterOffset(9), 3);
+    c.int("countCharacterOffset before the start", "hé".countCharacterOffset(-9), 0);
+    c.int("countColumns", "日本é".countColumns(), 5);
+    c.int("countColumns emoji sequence", "👨‍👩‍👧".countColumns(), 2);
+    c.int("countColumns flag", "🇦🇹".countColumns(), 2);
+
+    // ── fromByte ──
+    c.str("fromByte", str.fromByte(65), "A");
+    c.panics("fromByte above ASCII", attempt { str.fromByte(195); "no panic" } recover e { e.message }, "str.fromByte: the byte 0xC3 is not ASCII");
+
+    fmt.println(f"{c.count} checks, {c.failures} failures");
+    return 0;
+}
+""",
+            """
+134 checks, 0 failures
+""");
+    }
+}

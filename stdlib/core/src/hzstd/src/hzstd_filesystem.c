@@ -2,7 +2,9 @@
 #include "../include/hzstd_filesystem.h"
 #include "../include/hzstd_memory.h"
 #include "../include/hzstd_string.h"
+#include "../include/hzstd_text.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -150,7 +152,7 @@ static hzstd_str_t hzstd_fs_errno_message(int err)
   return HZSTD_STRING("Unknown error", 13);
 #else
   const char* msg = strerror(err);
-  return msg ? hzstd_cstr_dup((char*)msg) : HZSTD_STRING(NULL, 0);
+  return msg ? hzstd_str_from_shown_cstr(hzstd_make_heap_allocator(), msg) : HZSTD_STRING(NULL, 0);
 #endif
 }
 
@@ -399,156 +401,6 @@ static hzstd_str_t hzstd_fs_parent_dir(const char* path)
   }
 
   return (hzstd_str_t) { .data = (char*)path, .length = (size_t)last_sep };
-}
-
-hzstd_read_file_text_result_t hzstd_read_file_text(hzstd_allocator_t allocator, hzstd_str_t path)
-{
-  HZSTD_SCRATCH_CSTR(nullTermPath, path);
-  if (!nullTermPath) {
-    return (hzstd_read_file_text_result_t) {
-      .data = HZSTD_STRING(NULL, 0),
-      .error = {
-        .code = hzstd_fs_error_code_out_of_memory,
-        .message = HZSTD_STRING("out of memory", 13),
-      },
-    };
-  }
-
-  hzstd_fs_error_t openError;
-  FILE* f = hzstd_fs_open_for_reading(nullTermPath, "r", &openError);
-  if (!f) {
-    return (hzstd_read_file_text_result_t) {
-      .data = HZSTD_STRING(NULL, 0),
-      .error = openError,
-    };
-  }
-
-  if (fseek(f, 0, SEEK_END) != 0) {
-    int err = errno;
-    fclose(f);
-    return (hzstd_read_file_text_result_t) {
-      .data = HZSTD_STRING(NULL, 0),
-      .error = {
-        .code = hzstd_fs_error_from_errno(err),
-        .message = hzstd_fs_errno_message(err),
-      },
-    };
-  }
-
-  long size = ftell(f);
-  if (size < 0) {
-    int err = errno;
-    fclose(f);
-    return (hzstd_read_file_text_result_t) {
-      .data = HZSTD_STRING(NULL, 0),
-      .error = {
-        .code = hzstd_fs_error_from_errno(err),
-        .message = hzstd_fs_errno_message(err),
-      },
-    };
-  }
-
-  if (fseek(f, 0, SEEK_SET) != 0) {
-    int err = errno;
-    fclose(f);
-    return (hzstd_read_file_text_result_t) {
-      .data = HZSTD_STRING(NULL, 0),
-      .error = {
-        .code = hzstd_fs_error_from_errno(err),
-        .message = hzstd_fs_errno_message(err),
-      },
-    };
-  }
-
-  if (size == 0) {
-    fclose(f);
-    return (hzstd_read_file_text_result_t) {
-      .data = HZSTD_STRING(NULL, 0),
-      .error = {
-        .code = hzstd_fs_error_code_none,
-        .message = HZSTD_STRING(NULL, 0),
-      },
-    };
-  }
-
-  char* buffer = hzstd_allocate_unscanned(allocator, (size_t)size, NULL);
-  if (!buffer) {
-    fclose(f);
-    return (hzstd_read_file_text_result_t) {
-      .data = HZSTD_STRING(NULL, 0),
-      .error = {
-        .code = hzstd_fs_error_code_out_of_memory,
-        .message = HZSTD_STRING("out of memory", 13),
-      },
-    };
-  }
-
-  size_t totalRead = fread(buffer, 1, (size_t)size, f);
-  if (totalRead < (size_t)size && ferror(f)) {
-    int err = errno;
-    fclose(f);
-    return (hzstd_read_file_text_result_t) {
-      .data = HZSTD_STRING(NULL, 0),
-      .error = {
-        .code = hzstd_fs_error_code_io_error,
-        .message = hzstd_fs_errno_message(err),
-      },
-    };
-  }
-
-  fclose(f);
-
-  return (hzstd_read_file_text_result_t) {
-    .data = (hzstd_str_t) {
-      .data = buffer,
-      .length = totalRead,
-    },
-    .error = {
-      .code = hzstd_fs_error_code_none,
-      .message = HZSTD_STRING(NULL, 0),
-    },
-  };
-}
-
-hzstd_fs_error_t hzstd_read_file_binary(hzstd_allocator_t allocator, hzstd_str_t path, void* buffer, hzstd_int_t length)
-{
-  if (!buffer || length <= 0) {
-    return (hzstd_fs_error_t) {
-      .code = hzstd_fs_error_code_invalid_path,
-      .message = HZSTD_STRING("invalid buffer or length", 24),
-    };
-  }
-
-  HZSTD_SCRATCH_CSTR(nullTermPath, path);
-  if (!nullTermPath) {
-    return (hzstd_fs_error_t) {
-      .code = hzstd_fs_error_code_out_of_memory,
-      .message = HZSTD_STRING("out of memory", 13),
-    };
-  }
-
-  hzstd_fs_error_t openError;
-  FILE* f = hzstd_fs_open_for_reading(nullTermPath, "rb", &openError);
-  if (!f) {
-    return openError;
-  }
-
-  size_t totalRead = fread(buffer, 1, (size_t)length, f);
-  if (totalRead < (size_t)length && ferror(f)) {
-    int err = errno;
-    fclose(f);
-    return (hzstd_fs_error_t) {
-      .code = hzstd_fs_error_code_io_error,
-      .message = hzstd_fs_errno_message(err),
-    };
-  }
-
-  fclose(f);
-
-  return (hzstd_fs_error_t) {
-    .code = hzstd_fs_error_code_none,
-    .message = HZSTD_STRING(NULL, 0),
-  };
 }
 
 hzstd_fs_error_t hzstd_write_file_text(hzstd_allocator_t allocator, hzstd_str_t path, hzstd_str_t input)
@@ -1570,6 +1422,13 @@ hzstd_file_open_read(hzstd_allocator_t allocator, hzstd_str_t path, void* out_ha
   *out_handle = NULL;
   *out_size = 0;
 
+  // A NUL inside the path would cut it short and name a different file.
+  if (path.length > 0 && memchr(path.data, '\0', (size_t)path.length)) {
+    return (hzstd_fs_error_t) {
+      .code = hzstd_fs_error_code_invalid_path,
+      .message = HZSTD_STRING("invalid path", 12),
+    };
+  }
   HZSTD_SCRATCH_CSTR(nullTermPath, path);
   if (!nullTermPath) {
     return (hzstd_fs_error_t) {
@@ -2009,6 +1868,12 @@ hzstd_fs_exists_result_t hzstd_fs_exists(hzstd_str_t path)
 // A copy of `text` (`length` bytes) in the caller's allocator, as the result.
 static hzstd_fs_path_result_t hzstd_fs_path_result(hzstd_allocator_t allocator, const char* text, size_t length)
 {
+  if (!hzstd_text_is_valid_utf8(text, (hzstd_int_t)length)) {
+    return (hzstd_fs_path_result_t) {
+      .path = HZSTD_STRING(NULL, 0),
+      .error = { .code = hzstd_fs_error_code_invalid_encoding, .message = HZSTD_STRING("the path is not UTF-8 text", 26) },
+    };
+  }
   char* copy = hzstd_allocate_unscanned(allocator, length > 0 ? length : 1, NULL);
   if (!copy) {
     return (hzstd_fs_path_result_t) {
@@ -2074,8 +1939,15 @@ hzstd_fs_path_result_t hzstd_fs_real_path(hzstd_allocator_t allocator, hzstd_str
     name = final + 4;
   }
   size_t utf8Length = 0;
-  char* utf8 = hzstd_win_utf8(name, &utf8Length);
+  bool notText = false;
+  char* utf8 = hzstd_win_utf8_text(name, &utf8Length, &notText);
   free(final);
+  if (notText) {
+    return (hzstd_fs_path_result_t) {
+      .path = HZSTD_STRING(NULL, 0),
+      .error = { .code = hzstd_fs_error_code_invalid_encoding, .message = HZSTD_STRING("the path is not UTF-8 text", 26) },
+    };
+  }
   if (!utf8) {
     return (hzstd_fs_path_result_t) {
       .path = HZSTD_STRING(NULL, 0),
@@ -2637,9 +2509,14 @@ hzstd_dir_entry_t hzstd_read_next_dir_entry(void* handle, hzstd_allocator_t allo
       is_dir = false;
     }
 
+    size_t nameLength = strlen(entry->d_name);
+    if (!hzstd_text_is_valid_utf8(entry->d_name, (hzstd_int_t)nameLength)) {
+      return (hzstd_dir_entry_t) { .valid = true, .is_dir = is_dir, .name_is_text = false, .name = HZSTD_STRING(NULL, 0) };
+    }
     return (hzstd_dir_entry_t) {
       .valid = true,
       .is_dir = is_dir,
+      .name_is_text = true,
       .name = hzstd_str_from_cstr_dup(allocator, entry->d_name),
     };
   }
@@ -2724,14 +2601,17 @@ hzstd_dir_entry_t hzstd_read_next_dir_entry(void* handle, hzstd_allocator_t allo
 
     // A name is at most MAX_PATH UTF-16 units, each at most 3 UTF-8 bytes.
     char name[MAX_PATH * 3 + 1];
-    int nameLength = hzstd_win_utf8_into(h->ffd.cFileName, name, sizeof(name));
-    if (nameLength < 0) {
-      continue;
-    }
+    bool notText = false;
+    int nameLength = hzstd_win_utf8_text_into(h->ffd.cFileName, name, sizeof(name), &notText);
     bool is_dir = (h->ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if (notText) {
+      return (hzstd_dir_entry_t) { .valid = true, .is_dir = is_dir, .name_is_text = false, .name = HZSTD_STRING(NULL, 0) };
+    }
+    assert(nameLength >= 0);
     return (hzstd_dir_entry_t) {
       .valid = true,
       .is_dir = is_dir,
+      .name_is_text = true,
       .name = hzstd_str_from_cstr_dup(allocator, name),
     };
   }
@@ -2841,10 +2721,21 @@ static void hzstd_stdin_raw(void)
 #endif
 }
 
+// How many bytes the two readers below took from stdin so far: a text read
+// drops a byte order mark only at 0, the start of the input.
+static hzstd_int_t hzstd_stdin_taken = 0;
+
+hzstd_int_t hzstd_stdin_position(void)
+{
+  return hzstd_stdin_taken;
+}
+
 hzstd_int_t hzstd_stdin_read(void* dest, hzstd_int_t count)
 {
   hzstd_stdin_raw();
-  return (hzstd_int_t)fread(dest, 1, (size_t)count, stdin);
+  hzstd_int_t got = (hzstd_int_t)fread(dest, 1, (size_t)count, stdin);
+  hzstd_stdin_taken += got;
+  return got;
 }
 
 hzstd_stdin_line_part_t hzstd_stdin_read_line_part(void* dest, hzstd_int_t room)
@@ -2858,6 +2749,7 @@ hzstd_stdin_line_part_t hzstd_stdin_read_line_part(void* dest, hzstd_int_t room)
       break;
     }
     ((char*)dest)[part.got++] = (char)ch;
+    hzstd_stdin_taken++;
     if (ch == '\n') {
       part.status = 1;
       break;

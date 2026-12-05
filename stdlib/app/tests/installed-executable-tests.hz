@@ -10,6 +10,14 @@ import app
 //
 // Exits with the number of failed checks.
 
+// The text, or a panic when the bytes are not UTF-8.
+fn textOf(text: Result<str, TextError>): str {
+    if !text {
+        sys.panic("not UTF-8");
+    }
+    return text;
+}
+
 fn lookup(name: str, home: str | none): str {
     let environment: []str = ["PATH=/usr/bin:/bin"];
     if let h = home {
@@ -19,7 +27,7 @@ fn lookup(name: str, home: str | none): str {
     if r.exitCode != 0 {
         return f"child failed with {r.exitCode}";
     }
-    return r.stdoutResult.trim();
+    return textOf(r.stdoutText()).trim();
 }
 
 ref struct State {
@@ -34,10 +42,10 @@ ref struct State {
 }
 
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     for (let i = 0; i < args.length; i++) {
         if args[i] == "--child" && i + 1 < args.length {
-            if let installed = app.installedExecutable(args[i + 1]) {
+            if let installed = attempt { app.installedExecutable(args[i + 1])?! } else { sys.panic("HOME is not UTF-8 text") } {
                 fmt.println(installed);
             } else {
                 fmt.println("none");

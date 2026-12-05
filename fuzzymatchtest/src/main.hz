@@ -18,7 +18,7 @@ fn main(): int {
     // The benchmark is a separate mode rather than part of the suite: it
     // measures, it does not assert, and a timing that drifts should not turn
     // a correctness run red.
-    let benchmark = env.get("FUZZYMATCH_BENCH");
+    let benchmark = attempt { env.get("FUZZYMATCH_BENCH")?! } else { sys.panic("FUZZYMATCH_BENCH is not UTF-8 text") };
     if benchmark {
         runBenchmark();
         return 0;

@@ -12,6 +12,7 @@
 #include <hzstd/include/hzstd_memory.h>
 #include <hzstd/include/hzstd_platform.h>
 #include <hzstd/include/hzstd_string.h>
+#include <hzstd/include/hzstd_text.h>
 
 #include <stdatomic.h>
 
@@ -38,9 +39,22 @@ static hzstd_str_t haze_clipboard_str(const void *data, size_t length)
   return HZSTD_STRING(copy, (int64_t)length);
 }
 
+// A message can quote what the system said (an SDL error, a file name). It
+// is only shown, so what is not UTF-8 in it becomes U+FFFD.
 static hzstd_str_t haze_clipboard_message(const hzcb_error_t *err)
 {
-  return haze_clipboard_str(err->message, strlen(err->message));
+  size_t length = strlen(err->message);
+  if (hzstd_text_is_valid_utf8(err->message, (hzstd_int_t)length)) {
+    return haze_clipboard_str(err->message, length);
+  }
+  return hzstd_text_decode(hzstd_make_heap_allocator(), err->message, (hzstd_int_t)length, false, false, true).text;
+}
+
+// Whether `length` bytes are UTF-8 text, which a name or a path must be to
+// become a str.
+static bool haze_clipboard_is_text(const char *data, size_t length)
+{
+  return hzstd_text_is_valid_utf8(data, (hzstd_int_t)length);
 }
 
 // A NUL-terminated copy of a Haze str for the C core. Short strings -- every
@@ -152,7 +166,12 @@ haze_clipboard_status_t haze_clipboard_types(hzstd_i32_t selection, hzstd_dynami
   hzcb_strlist_t types = { 0 };
   int status = hzcb_types(selection, &types, &err);
   for (size_t i = 0; status == HZCB_OK && i < types.count; i++) {
-    hzstd_str_t type = haze_clipboard_str(types.items[i], strlen(types.items[i]));
+    // A type whose name is not text cannot be named by a read: left out.
+    size_t length = strlen(types.items[i]);
+    if (!haze_clipboard_is_text(types.items[i], length)) {
+      continue;
+    }
+    hzstd_str_t type = haze_clipboard_str(types.items[i], length);
     HZSTD_DYNAMIC_ARRAY_PUSH(out, type);
   }
   hzcb_strlist_free(&types);
@@ -197,6 +216,10 @@ haze_clipboard_html_t haze_clipboard_read_html(hzstd_i32_t selection)
   size_t start = 0, end = 0;
   char *url = NULL;
   result.status = hzcb_read_html(selection, &markup, &start, &end, &url, &err);
+  if (result.status == HZCB_OK
+      && (!haze_clipboard_is_text((const char *)markup.data, markup.size) || (url && !haze_clipboard_is_text(url, strlen(url))))) {
+    result.status = hzcb_fail(&err, HZCB_ERR_INVALID, "the HTML is not UTF-8 text");
+  }
   if (result.status == HZCB_OK) {
     result.markup = haze_clipboard_str(markup.data, markup.size);
     result.fragmentStart = (hzstd_int_t)start;
@@ -218,6 +241,11 @@ haze_clipboard_files_t haze_clipboard_read_files(hzstd_i32_t selection, hzstd_dy
   hzcb_strlist_t paths = { 0 };
   int cut = 0;
   result.status = hzcb_read_files(selection, &paths, &cut, &err);
+  for (size_t i = 0; result.status == HZCB_OK && i < paths.count; i++) {
+    if (!haze_clipboard_is_text(paths.items[i], strlen(paths.items[i]))) {
+      result.status = hzcb_fail(&err, HZCB_ERR_INVALID, "a file's path is not UTF-8 text");
+    }
+  }
   if (result.status == HZCB_OK) {
     result.cut = cut != 0;
     for (size_t i = 0; i < paths.count; i++) {

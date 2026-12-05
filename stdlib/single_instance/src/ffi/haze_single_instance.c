@@ -6,6 +6,7 @@
 
 #include "hzstd/include/hzstd_memory.h"
 #include "hzstd/include/hzstd_string.h"
+#include "hzstd/include/hzstd_text.h"
 
 #include "public/haze_single_instance.h"
 
@@ -411,6 +412,11 @@ static void haze_si_serve_connection(haze_si_conn_t conn)
     hzstd_str_t json;
     json.data = (const char *)(payload + offset);
     json.length = (hzstd_int_t)jsonLength;
+    // From another process: a str holds UTF-8 text only.
+    if (!hzstd_text_is_valid_utf8(json.data, json.length)) {
+      message = "the payload is not UTF-8 text";
+      goto respond;
+    }
 
     void *value = g_parser(g_parserThunk, json);
     if (!value) {
@@ -1031,7 +1037,11 @@ haze_si_send_result_t haze_si_send(hzstd_str_t json)
   if (messageLength > (hzstd_u32_t)(responseLength - 12)) {
     messageLength = (hzstd_u32_t)(responseLength - 12);
   }
-  result.message = HZSTD_STRING((const char *)(response + 12), (hzstd_int_t)messageLength);
+  // From another process, so not necessarily text: shown with every invalid
+  // sequence as U+FFFD.
+  result.message = hzstd_text_decode(hzstd_make_heap_allocator(), (const char *)(response + 12),
+                                     (hzstd_int_t)messageLength, false, false, true)
+                       .text;
 
   haze_si_write_frame(g_clientConn, HAZE_SI_FRAME_ACK, 0, 0);
 

@@ -1,0 +1,267 @@
+// Character boundaries (extended grapheme clusters, UAX #29) of every str
+// method that finds, cuts at or steps over them: against Unicode's own
+// conformance data (data/GraphemeBreakTest-16.0.0.txt, the Unicode version
+// the vendored utf8proc 2.10 implements, sha256 ee2b9354...363cb5) and, on
+// random strings rich in code points with long-range rules (regional
+// indicators, emoji ZWJ sequences, Indic conjuncts), the local backward
+// checks (hzstd_text_cluster_start's anchors) against a forward walk from the
+// string's start.
+//
+// Mutation check (2026-12-05): making Regional_Indicator an anchor in
+// hzstd_text_is_anchor fails the conformance part at once.
+
+namespace cases_text_boundaries {
+
+    fn graphemeBreakTest(): str {
+        return embed.text("data/GraphemeBreakTest-16.0.0.txt");
+    }
+
+    export fn register(s: mut testsuite.Suite) {
+        s.runWithFiles(
+            "text: character boundaries against GraphemeBreakTest-16.0.0 and random strings",
+            [],
+            """
+// Character boundaries against Unicode's own conformance data
+// (GraphemeBreakTest-16.0.0.txt, the version utf8proc 2.10 implements) and,
+// on random strings, the local boundary checks against a walk from the start.
+
+fn hexValue(s: str): int {
+    let v = 0;
+    for (let i = 0; i < s.length; i++) {
+        let c = s[i] as int;
+        let d = 0;
+        if c >= 48 && c <= 57 {
+            d = c - 48;
+        } else if c >= 65 && c <= 70 {
+            d = c - 55;
+        } else if c >= 97 && c <= 102 {
+            d = c - 87;
+        }
+        v = v * 16 + d;
+    }
+    return v;
+}
+
+fn pushByte(out: mut stackref ByteBuffer, v: int) {
+    if v >= 0 && v <= 255 {
+        out.push(v as u8);
+        return;
+    }
+    sys.panic("not a byte");
+}
+
+fn appendCodepoint(out: mut stackref ByteBuffer, cp: int) {
+    if cp < 0x80 {
+        pushByte(out, cp);
+    } else if cp < 0x800 {
+        pushByte(out, (0xC0 + cp / 64));
+        pushByte(out, (0x80 + cp % 64));
+    } else if cp < 0x10000 {
+        pushByte(out, (0xE0 + cp / 4096));
+        pushByte(out, (0x80 + (cp / 64) % 64));
+        pushByte(out, (0x80 + cp % 64));
+    } else {
+        pushByte(out, (0xF0 + cp / 262144));
+        pushByte(out, (0x80 + (cp / 4096) % 64));
+        pushByte(out, (0x80 + (cp / 64) % 64));
+        pushByte(out, (0x80 + cp % 64));
+    }
+}
+
+fn foundAt(found: int | none, expected: int): bool {
+    if let at = found {
+        return at == expected;
+    }
+    return false;
+}
+
+// Every check of one string against its known boundaries (`isBoundary[o]`
+// for o in 0..length). Returns the number of failed checks.
+fn checkString(text: str, isBoundary: []bool, label: str): int {
+    let failures = 0;
+    let boundaries: []int = [];
+    for (let o = 0; o <= text.length; o++) {
+        if text.isCharacterBoundary(o) != isBoundary[o] {
+            fmt.println(f"{label}: isCharacterBoundary({o}) = {text.isCharacterBoundary(o)}");
+            failures++;
+        }
+        if isBoundary[o] {
+            boundaries.push(o);
+        }
+    }
+    if text.isCharacterBoundary(-1) || text.isCharacterBoundary(text.length + 1) {
+        fmt.println(f"{label}: a boundary outside the string");
+        failures++;
+    }
+    if text.countCharacters() != boundaries.length - 1 {
+        fmt.println(f"{label}: countCharacters = {text.countCharacters()}, expected {boundaries.length - 1}");
+        failures++;
+    }
+    let parts = text.split("");
+    if parts.length != boundaries.length - 1 {
+        fmt.println(f"{label}: split(\\"\\") gave {parts.length} parts");
+        failures++;
+    } else {
+        for (let i = 0; i < parts.length; i++) {
+            if parts[i] != text.slice(boundaries[i], boundaries[i + 1]) {
+                fmt.println(f"{label}: split(\\"\\") part {i} differs");
+                failures++;
+            }
+            if text.characterAt(boundaries[i]) != parts[i] {
+                fmt.println(f"{label}: characterAt({boundaries[i]}) differs");
+                failures++;
+            }
+        }
+    }
+    for (let i = 0; i + 1 < boundaries.length; i++) {
+        if text.nextCharacterOffset(boundaries[i]) != boundaries[i + 1] {
+            fmt.println(f"{label}: nextCharacterOffset({boundaries[i]}) = {text.nextCharacterOffset(boundaries[i])}");
+            failures++;
+        }
+        if text.previousCharacterOffset(boundaries[i + 1]) != boundaries[i] {
+            fmt.println(f"{label}: previousCharacterOffset({boundaries[i + 1]}) = {text.previousCharacterOffset(boundaries[i + 1])}");
+            failures++;
+        }
+    }
+    for (let k = 0; k < boundaries.length; k++) {
+        if text.countCharacterOffset(k) != boundaries[k] {
+            fmt.println(f"{label}: countCharacterOffset({k}) = {text.countCharacterOffset(k)}");
+            failures++;
+        }
+        if k > 0 && text.countCharacterOffset(-k) != boundaries[boundaries.length - 1 - k] {
+            fmt.println(f"{label}: countCharacterOffset({-k}) = {text.countCharacterOffset(-k)}");
+            failures++;
+        }
+    }
+    // findIndex("") finds the first boundary at or after a position.
+    let next = 0;
+    for (let o = 0; o <= text.length; o++) {
+        while boundaries[next] < o {
+            next++;
+        }
+        let found = text.findIndex("", o);
+        if !foundAt(found, boundaries[next]) {
+            fmt.println(f"{label}: findIndex(\\"\\", {o}) = {found}");
+            failures++;
+        }
+    }
+    // Every character is found where it is, and every substring made of whole
+    // characters too; a byte match that cuts a character is never found.
+    for (let i = 0; i + 1 < boundaries.length; i++) {
+        for (let j = i + 1; j < boundaries.length; j++) {
+            let piece = text.slice(boundaries[i], boundaries[j]);
+            let found = text.findIndex(piece, boundaries[i]);
+            if !foundAt(found, boundaries[i]) {
+                fmt.println(f"{label}: findIndex(piece {i}..{j}) = {found}");
+                failures++;
+            }
+            if !text.startsWith(piece, boundaries[i]) || !text.endsWith(piece, boundaries[j]) {
+                fmt.println(f"{label}: startsWith/endsWith piece {i}..{j}");
+                failures++;
+            }
+            let last = text.findLastIndex(piece, boundaries[i]);
+            if !foundAt(last, boundaries[i]) {
+                fmt.println(f"{label}: findLastIndex(piece {i}..{j}) = {last}");
+                failures++;
+            }
+        }
+    }
+    return failures;
+}
+
+fn conformance(): int {
+    let data = embed.text("src/GraphemeBreakTest.txt");
+    let lines = data.split("\\n");
+    let failures = 0;
+    let cases = 0;
+    for (let l = 0; l < lines.length; l++) {
+        let line = lines[l];
+        if line.length == 0 || line.startsWith("#") {
+            continue;
+        }
+        let body = line.split("#")[0].trim();
+        let tokens = body.split(" ");
+        let stackref buffer = ByteBuffer();
+        let breaks: []bool = [];
+        for (let t = 0; t < tokens.length; t++) {
+            let token = tokens[t];
+            if token == "÷" || token == "×" {
+                // One entry per byte offset; the bytes inside a code point are never boundaries.
+                while breaks.length < buffer.length() {
+                    breaks.push(false);
+                }
+                breaks.push(token == "÷");
+            } else if token.length > 0 {
+                appendCodepoint(buffer, hexValue(token));
+            }
+        }
+        buffer.commit();
+        let text = buffer.string();
+        cases++;
+        failures += checkString(text, breaks, f"line {l + 1}");
+    }
+    fmt.println(f"conformance: {cases} cases, {failures} failures");
+    return failures;
+}
+
+ref struct Random {
+    state: int = 20261204;
+    fn next(bound: int): int {
+        this.state = (this.state * 1103515245 + 12345) % 2147483648;
+        return (this.state / 65536) % bound;
+    }
+}
+
+// Random strings over the code points with long-range rules, checked against
+// boundaries found by walking forward from the start.
+fn randomStrings(): int {
+    let alphabet: []int = [
+        0x61, 0x20, 0x0D, 0x0A, 0x09,
+        0x0301, 0x200D, 0xFE0F, 0x1F3FB,
+        0x1F1E6, 0x1F1E8, 0x1F1F9,
+        0x1F468, 0x1F469, 0x2764, 0x00A9,
+        0x0915, 0x094D, 0x093F, 0x0924, 0x0D4E, 0x0A3C,
+        0x0600, 0x1100, 0x1161, 0x11A8, 0xAC00, 0xAC01,
+        0x0E33, 0x05D0, 0x4E2D,
+    ];
+    let random = Random {};
+    let failures = 0;
+    for (let n = 0; n < 4000; n++) {
+        let stackref buffer = ByteBuffer();
+        let count = 1 + random.next(14);
+        for (let i = 0; i < count; i++) {
+            appendCodepoint(buffer, alphabet[random.next(alphabet.length)]);
+        }
+        buffer.commit();
+        let text = buffer.string();
+        let isBoundary: []bool = [];
+        for (let o = 0; o <= text.length; o++) {
+            isBoundary.push(false);
+        }
+        let at = 0;
+        isBoundary[0] = true;
+        while at < text.length {
+            at = text.nextCharacterOffset(at);
+            isBoundary[at] = true;
+        }
+        failures += checkString(text, isBoundary, f"random {n}");
+        if failures > 20 {
+            break;
+        }
+    }
+    fmt.println(f"random: {failures} failures");
+    return failures;
+}
+
+fn main(): int {
+    let failures = conformance() + randomStrings();
+    return failures == 0 ? 0 : 1;
+}
+""",
+            [testsuite.TestFile { name: "GraphemeBreakTest.txt", content: Bytes(graphemeBreakTest()) }],
+            """
+conformance: 1093 cases, 0 failures
+random: 0 failures
+""");
+    }
+}

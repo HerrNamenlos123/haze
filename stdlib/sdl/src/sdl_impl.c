@@ -6,6 +6,7 @@
 #include <hzstd/hzstd_types.h>
 #include <hzstd/include/hzstd_memory.h>
 #include <hzstd/include/hzstd_string.h>
+#include <hzstd/include/hzstd_text.h>
 
 #define HAZE_SDL_SHOULD_CLOSE_PROPERTY "haze.should_close"
 #define HAZE_SDL_GL_CONTEXT_PROPERTY "haze.gl_context"
@@ -2020,13 +2021,15 @@ void haze_sdl_waitEventTimeout(int32_t timeoutMs) {
    borrowed str would leak it on every read. Copy into GC-owned memory and
    release SDL's copy here, so the Haze side gets an ordinary owned str with
    no free obligation. SDL returns "" (never NULL) when the clipboard is
-   empty or holds non-text, which hzstd_cstr_dup maps to an empty str. */
+   empty or holds non-text, which maps to an empty str. */
 hzstd_str_t haze_sdl_getClipboardText(void) {
   char *text = SDL_GetClipboardText();
   if (!text) {
     return hzstd_cstr_dup("");
   }
-  hzstd_str_t owned = hzstd_cstr_dup(text);
+  // SDL hands out UTF-8; should a program put anything else there, what is
+  // not UTF-8 becomes U+FFFD rather than a str that is not text.
+  hzstd_str_t owned = hzstd_str_from_shown_cstr(hzstd_make_heap_allocator(), text);
   SDL_free(text);
   return owned;
 }
@@ -2712,9 +2715,19 @@ bool haze_sdl_takeGlobalHotkey(void) {
   return SDL_SetAtomicInt(&g_haze_hotkey_pressed, 0) != 0;
 }
 
-hzstd_str_t haze_sdl_getPrefPath(hzstd_str_t org, hzstd_str_t app) {
+typedef struct {
+  // False when the folder's path is not UTF-8 text; path is empty then.
+  bool isText;
+  hzstd_str_t path;
+} haze_sdl_pref_path_t;
+
+haze_sdl_pref_path_t haze_sdl_getPrefPath(hzstd_str_t org, hzstd_str_t app) {
   char *path = SDL_GetPrefPath(HZSTD_CSTR(org), HZSTD_CSTR(app));
-  hzstd_str_t result = hzstd_cstr_dup(path ? path : (char *)"");
+  const char *found = path ? path : "";
+  haze_sdl_pref_path_t result = { .isText = hzstd_text_is_valid_utf8(found, (hzstd_int_t)strlen(found)) };
+  if (result.isText) {
+    result.path = hzstd_cstr_dup((char *)found);
+  }
   SDL_free(path);
   return result;
 }

@@ -53,6 +53,7 @@ fn runCompletionSelfTest(run: mut KeyTestRun): void {
     run.check("label runs split at the matches",
         runsText(completionLabelRuns("uS", "useState", "p", "m")), "[u:m][se:p][S:m][tate:p]");
     run.check("a label with no match is one noMods run", runsText(completionLabelRuns("", "obj", "p", "m")), "[obj:p]");
+    run.check("a match on a letter with a combining mark highlights the whole character", runsText(completionLabelRuns("e", "e\u0301x", "p", "m")), "[e\u0301:m][x:p]");
     run.check("nothing to highlight for no match", joinInts(completionMatchPositions("zz", "helper")), "");
 
     // ── Ranking: score, then sortText, then name ─────────────────────────

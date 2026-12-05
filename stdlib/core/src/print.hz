@@ -257,6 +257,14 @@ namespace fmt {
         format_to(writer, num, args);
     }
 
+    export fn format_to(writer: mut stackref ByteBuffer, value: TextError, args: FormatArgs) {
+        if value == TextError.InvalidUtf8 {
+            format_to(writer, "InvalidUtf8", args);
+            return;
+        }
+        sys.panic("format_to: a TextError without a name");
+    }
+
     export fn format_to(writer: mut stackref ByteBuffer, value: none, args: FormatArgs) {
         format_to(writer, "none", args);
     }

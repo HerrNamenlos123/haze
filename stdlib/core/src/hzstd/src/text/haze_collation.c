@@ -361,9 +361,9 @@ static int32_t* haze_collation_nfd(hzstd_str_t text, size_t* count, int32_t* buf
   size_t length = 0;
   hzstd_int_t offset = 0;
   while (offset < text.length) {
-    haze_unicode_codepoint_t decoded = haze_unicode_decode_at(text, offset);
-    int32_t cp = decoded.codepoint < 0 ? 0xFFFD : decoded.codepoint;
-    offset += decoded.size;
+    hzstd_int_t size;
+    int32_t cp = hzstd_text_decode_at(text, offset, &size);
+    offset += size;
     // Decompositions are short (at most 4 code points in Unicode 16 for
     // canonical ones, 3 for Hangul); 18 leaves room to spare.
     utf8proc_int32_t parts[18];
@@ -523,7 +523,7 @@ static hzstd_int_t haze_collation_compare_bytes(const unsigned char* a, size_t a
   return 0;
 }
 
-hzstd_str_t haze_unicode_collation_key(hzstd_str_t text, hzstd_bool_t numeric)
+const hzstd_u8_t* hzstd_text_collation_key(hzstd_str_t text, hzstd_bool_t numeric, hzstd_int_t* keyLength)
 {
   haze_collation_levels_t levels;
   haze_collation_levels_init(&levels);
@@ -533,23 +533,18 @@ hzstd_str_t haze_unicode_collation_key(hzstd_str_t text, hzstd_bool_t numeric)
   unsigned char* out = (unsigned char*)hzstd_heap_allocate_unscanned(length, NULL);
   haze_collation_write_key(&levels, out);
   haze_collation_levels_free(&levels);
-  return HZSTD_STRING((char*)out, (hzstd_int_t)length);
-}
-
-hzstd_int_t haze_unicode_compare_collation_keys(hzstd_str_t a, hzstd_str_t b)
-{
-  return haze_collation_compare_bytes((const unsigned char*)a.data, (size_t)a.length, (const unsigned char*)b.data,
-                                      (size_t)b.length);
+  *keyLength = (hzstd_int_t)length;
+  return out;
 }
 
 // Compares level by level, which is the same as comparing the two keys
-// haze_unicode_collation_key writes: a key is primary, 0x00, secondary, 0x00,
+// hzstd_text_collation_key writes: a key is primary, 0x00, secondary, 0x00,
 // tertiary, every weight of a level is the same width (3, 2 or 1 bytes) with
 // a non-zero first byte, so two keys first differ inside the first level that
 // differs, and where one level is a prefix of the other, its 0x00 separator
 // sorts it first, exactly as the shorter level does here. Nothing is
 // allocated unless a text outgrows the inline buffers.
-hzstd_int_t haze_unicode_collate(hzstd_str_t a, hzstd_str_t b, hzstd_bool_t numeric)
+hzstd_int_t hzstd_text_collate(hzstd_str_t a, hzstd_str_t b, hzstd_bool_t numeric)
 {
   haze_collation_levels_t levelsA;
   haze_collation_levels_t levelsB;
@@ -572,11 +567,11 @@ hzstd_int_t haze_unicode_collate(hzstd_str_t a, hzstd_str_t b, hzstd_bool_t nume
   return result;
 }
 
-// haze_unicode_collate, and where that finds the texts equal, their bytes:
+// hzstd_text_collate, and where that finds the texts equal, their bytes:
 // 0 only for identical texts, so the order is total (array.sortByAlphabet).
-hzstd_int_t haze_unicode_compare_alphabetically(hzstd_str_t a, hzstd_str_t b, hzstd_bool_t numeric)
+hzstd_int_t hzstd_text_compare_alphabetically(hzstd_str_t a, hzstd_str_t b, hzstd_bool_t numeric)
 {
-  hzstd_int_t result = haze_unicode_collate(a, b, numeric);
+  hzstd_int_t result = hzstd_text_collate(a, b, numeric);
   if (result != 0) {
     return result;
   }
@@ -584,7 +579,7 @@ hzstd_int_t haze_unicode_compare_alphabetically(hzstd_str_t a, hzstd_str_t b, hz
                                       (size_t)b.length);
 }
 
-hzstd_str_t haze_unicode_collation_version(void)
+hzstd_str_t hzstd_text_collation_version(void)
 {
   return HZSTD_STRING_FROM_CSTR(HAZE_COLLATION_UCA_VERSION);
 }

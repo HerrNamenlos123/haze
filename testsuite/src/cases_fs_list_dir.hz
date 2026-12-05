@@ -19,7 +19,7 @@ namespace cases_fs_list_dir {
             "fs.listDir: entries hold dir and name, path() joins them lazily",
             """
 fn workPath(name: str): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if dir is str {
         return f"{dir}/{name}";
     }
@@ -48,20 +48,30 @@ fn main(): int {
     let readable = true;
     let innerOk = false;
     for entry in entries {
+        let name = entry.name;
+        let path = entry.path();
+        if !name || !path {
+            fmt.println("a listed name is not text");
+            return 1;
+        }
         dirsMatch = dirsMatch && entry.dir == dir;
-        pathsMatch = pathsMatch && entry.path() == f"{dir}/{entry.name}";
+        pathsMatch = pathsMatch && path == f"{dir}/{name}";
         if entry.isFile {
             files = files + 1;
-            readable = readable && fs.readText(entry.path()) is str;
+            readable = readable && fs.readText(path) is str;
         }
         if entry.isDirectory {
             folders = folders + 1;
-            if let inner = fs.listDir(entry.path()) {
+            if let inner = fs.listDir(path) {
                 let innerEntries: []fs.DirEntry = inner;
-                innerOk = innerEntries.length == 1
-                    && innerEntries[0].dir == entry.path()
-                    && innerEntries[0].name == "inner.txt"
-                    && innerEntries[0].path() == f"{dir}/sub/inner.txt";
+                if innerEntries.length == 1 {
+                    let innerEntry = innerEntries[0];
+                    let innerName = innerEntry.name;
+                    let innerPath = innerEntry.path();
+                    innerOk = innerEntry.dir == path
+                        && innerName is str && innerName == "inner.txt"
+                        && innerPath is str && innerPath == f"{dir}/sub/inner.txt";
+                }
             }
         }
     }
@@ -84,7 +94,7 @@ nested listing: true
             "fs.listDir: with an arena, the names and path(arena) go into it",
             """
 fn workPath(name: str): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if dir is str {
         return f"{dir}/{name}";
     }
@@ -110,7 +120,11 @@ fn main(): int {
     for entry in entries {
         let before = arena.measure().unscanned;
         let path = entry.path(arena);
-        let expected = f"{base}/{entry.name}";
+        let name = entry.name;
+        if !path || !name {
+            return 1;
+        }
+        let expected = f"{base}/{name}";
         all = all && path == expected;
         let rounded = (path.length + 15) / 16 * 16;
         grew = grew && arena.measure().unscanned - before == rounded;
@@ -129,7 +143,7 @@ path(arena) is dir/name: true, and in the arena: true
             "fs.listDir: the names cost a few doubling chunks, not an allocation per entry",
             """
 fn workPath(name: str): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if dir is str {
         return f"{dir}/{name}";
     }

@@ -37,6 +37,7 @@ import { Semantic } from "../Semantic/SemanticTypes";
 import type { ASTRoot } from "../shared/AST";
 import { DEFAULT_BUILD_SETTINGS } from "../shared/BuildSettings";
 import { type ModuleConfig, ModuleType } from "../shared/Config";
+import { HazeErrorCode } from "../shared/ErrorCodes";
 import {
   type CompilerDiagnostic,
   CompilerError,
@@ -46,7 +47,11 @@ import {
   withoutColors,
 } from "../shared/Errors";
 import { TempIdCounter, withTempIdCounter } from "../shared/store";
-import { normalizeLineEndings } from "../shared/Text";
+import {
+  decodeTextFile,
+  type NotTextAt,
+  normalizeLineEndings,
+} from "../shared/Text";
 import { ExportCollectedSymbols } from "../SymbolCollection/Export";
 import { LineTable } from "./EditLog";
 import { IndexBuilder, offsetOfLoc, type SourceText, spanOf } from "./Index";
@@ -70,7 +75,8 @@ const DEBOUNCE_MS = 120;
 function makeSourceText(
   filepath: string,
   text: string,
-  version: number | null
+  version: number | null,
+  notTextAt: NotTextAt | null
 ): SourceText {
   return {
     path: filepath,
@@ -78,6 +84,7 @@ function makeSourceText(
     version: version,
     hash: hashText(text),
     lines: new LineTable(text),
+    notTextAt: notTextAt,
   };
 }
 
@@ -89,7 +96,7 @@ class SourceTexts {
   >();
 
   setOpen(filepath: string, text: string, version: number) {
-    this.open.set(filepath, makeSourceText(filepath, text, version));
+    this.open.set(filepath, makeSourceText(filepath, text, version, null));
   }
 
   close(filepath: string) {
@@ -128,11 +135,11 @@ class SourceTexts {
     ) {
       return cached.source;
     }
-    const source = makeSourceText(
-      filepath,
-      readFileSync(filepath, "utf8"),
-      null
-    );
+    const decoded = decodeTextFile(readFileSync(filepath));
+    const source =
+      "notTextAt" in decoded
+        ? makeSourceText(filepath, decoded.lossyText, null, decoded.notTextAt)
+        : makeSourceText(filepath, decoded.text, null, null);
     this.disk.set(filepath, {
       mtimeMs: stat.mtimeMs,
       size: stat.size,
@@ -205,6 +212,14 @@ class MemoryFrontendIO implements FrontendIO {
     const source = this.texts.get(filepath);
     if (!source) {
       throw new Error(`cannot read ${filepath}`);
+    }
+    if (source.notTextAt) {
+      // As the build reports it (FrontendIO.ts, readSourceFile).
+      throw new CompilerError(
+        "This file is not valid UTF-8 text",
+        { filename: filepath, start: source.notTextAt },
+        HazeErrorCode.FileNotValidText
+      );
     }
     return source.text;
   }

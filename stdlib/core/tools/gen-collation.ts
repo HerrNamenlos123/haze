@@ -1,5 +1,5 @@
-// Generates src/unicode/ffi/haze_collation_data.h, the table behind unicode.collate()
-// and unicode.collationKey(), from CLDR's root collation data.
+// Generates src/hzstd/src/text/haze_collation_data.h, the table behind alphabet.compare()
+// and alphabet.sortKey(), from CLDR's root collation data.
 //
 //   bun run stdlib/core/tools/gen-collation.ts <allkeys_CLDR.txt>
 //
@@ -31,7 +31,7 @@ if (!source) {
   console.error("usage: bun run gen-collation.ts <allkeys_CLDR.txt>");
   process.exit(1);
 }
-const outPath = join(import.meta.dir, "..", "src", "unicode", "ffi", "haze_collation_data.h");
+const outPath = join(import.meta.dir, "..", "src", "hzstd", "src", "text", "haze_collation_data.h");
 
 type CE = [number, number, number];
 const singles = new Map<number, CE[]>();

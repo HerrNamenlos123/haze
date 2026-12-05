@@ -339,7 +339,7 @@ export ref struct Vim {
         let s = text.cloneString();
         let at = 0;
         while at < s.length {
-            let next = unicode.nextClusterOffset(s, at);
+            let next = s.nextCharacterOffset(at);
             this.handleKey(s.slice(at, next));
             at = next;
         }
@@ -905,7 +905,7 @@ export ref struct Vim {
             let lastStart = 0;
             while at < text.length {
                 lastStart = at;
-                at = unicode.nextClusterOffset(text, at);
+                at = text.nextCharacterOffset(at);
             }
             this.commandLineBuffer = text.slice(0, lastStart);
             return;
@@ -1866,8 +1866,8 @@ export ref struct Vim {
                 screen = screen + (8 - (screen % 8));
                 i = i + 1;
             } else {
-                screen = screen + unicode.clusterColumnWidth(line, i);
-                i = unicode.nextClusterOffset(line, i);
+                screen = screen + line.characterAt(i).countColumns();
+                i = line.nextCharacterOffset(i);
             }
         }
         return screen;
@@ -1889,11 +1889,11 @@ export ref struct Vim {
                 screen = screen + (8 - (screen % 8));
                 i = i + 1;
             } else {
-                screen = screen + unicode.clusterColumnWidth(line, i);
-                i = unicode.nextClusterOffset(line, i);
+                screen = screen + line.characterAt(i).countColumns();
+                i = line.nextCharacterOffset(i);
             }
         }
-        return len > 0 ? unicode.previousClusterOffset(line, len) : 0;
+        return len > 0 ? line.previousCharacterOffset(len) : 0;
     }
 
     // How many SPACES one indent level is worth when removing one.
@@ -2108,11 +2108,19 @@ export ref struct Vim {
             // the adjacent match they are already parked next to.
             // Origins step by CHARACTERS, so "one past" and "one before"
             // clear a whole multi-byte character rather than a single byte.
-            let searchFrom = forward ? unicode.nextClusterOffset(line, x) : x;
+            // Stepping past the end of the line (an empty line, or a
+            // caret already at the end) stays at the end; stepping before
+            // the start stays at 0.
+            let searchFrom = x;
+            if forward {
+                searchFrom = x >= line.length ? line.length : line.nextCharacterOffset(x);
+            }
             if till && skipAdjacent && n == 0 {
-                searchFrom = forward
-                    ? unicode.nextClusterOffset(line, unicode.nextClusterOffset(line, x))
-                    : unicode.previousClusterOffset(line, x);
+                if forward {
+                    searchFrom = searchFrom >= line.length ? line.length : line.nextCharacterOffset(searchFrom);
+                } else {
+                    searchFrom = x <= 0 ? 0 : line.previousCharacterOffset(x);
+                }
             }
             let found = forward ? indexOfCharacterFrom(line, target, searchFrom, len)
                                 : lastIndexOfCharacterBefore(line, target, searchFrom);
@@ -2124,8 +2132,8 @@ export ref struct Vim {
 
         if till {
             // `t` stops one CHARACTER short of the match.
-            x = forward ? unicode.previousClusterOffset(line, x)
-                        : unicode.nextClusterOffset(line, x);
+            x = forward ? line.previousCharacterOffset(x)
+                        : line.nextCharacterOffset(x);
         }
 
         // f/t are inclusive for operators; F/T are exclusive.
@@ -2155,7 +2163,7 @@ export ref struct Vim {
         // `key` is one CHARACTER, which may be several bytes -- `r` followed
         // by an emoji is legal. A `key.length != 1` test here would reject
         // every non-ASCII replacement.
-        if key.length == 0 || unicode.countCharacters(key) != 1 {
+        if key.length == 0 || key.countCharacters() != 1 {
             return;
         }
         let pos = this.ctx.cursor();
@@ -2172,7 +2180,7 @@ export ref struct Vim {
             if end >= len {
                 return;
             }
-            end = unicode.nextClusterOffset(line, end);
+            end = line.nextCharacterOffset(end);
         }
 
         let replacement = "";
@@ -2833,7 +2841,7 @@ export ref struct Vim {
         // pasted text rather than one byte.
         let payloadLen = payload.length;
         let target: Vec2i = {
-            x: payloadLen > 0 ? unicode.previousClusterOffset(payload, payloadLen) + insertX : insertX,
+            x: payloadLen > 0 ? payload.previousCharacterOffset(payloadLen) + insertX : insertX,
             y: pos.y,
         };
         this.ctx.moveTo(target, true, false);
@@ -2921,7 +2929,7 @@ export ref struct Vim {
             // CHARACTER from the end of the pasted text rather than one byte.
             let pasted = reg.text.cloneString();
             let lastCharOffset = pasted.length > 0
-                ? unicode.previousClusterOffset(pasted, pasted.length)
+                ? pasted.previousCharacterOffset(pasted.length)
                 : 0;
             let landing: Vec2i = {
                 x: normalized.start.x + lastCharOffset,
@@ -2997,7 +3005,7 @@ export ref struct Vim {
         let out = "";
         let at = pos.x;
         while at < endX {
-            let next = unicode.nextClusterOffset(line, at);
+            let next = line.nextCharacterOffset(at);
             if next - at == 1 {
                 let b = line[at];
                 if b >= b"a" && b <= b"z" { b = b - 32 as u8; }
@@ -3019,7 +3027,7 @@ export ref struct Vim {
         };
         this.ctx.replaceRangeWith(r, String(out));
         let target: Vec2i = {
-            x: clampInt(endX, 0, len > 0 ? unicode.previousClusterOffset(line, len) : 0),
+            x: clampInt(endX, 0, len > 0 ? line.previousCharacterOffset(len) : 0),
             y: pos.y,
         };
         this.ctx.moveTo(target, true, false);
@@ -3268,7 +3276,7 @@ export fn isSinglePrintableCharacter(key: str): bool {
     if key.length > 1 && key[0] == b"<" {
         return false;
     }
-    return unicode.countCharacters(key) == 1;
+    return key.countCharacters() == 1;
 }
 
 export fn clampInt(value: int, low: int, high: int): int {
@@ -3317,9 +3325,13 @@ export fn lastIndexOfByteBefore(line: String, target: u8, before: int): int {
 // character, so the result is always a cluster boundary.
 export fn indexOfCharacterFrom(line: str, target: str, startAt: int, limit: int): int {
     let end = limit > line.length ? line.length : limit;
-    let at = startAt < 0 ? 0 : unicode.clusterStart(line, startAt);
+    // Round `startAt` (clamped into the line) down onto a character boundary.
+    let at = startAt < 0 ? 0 : (startAt > line.length ? line.length : startAt);
+    while !line.isCharacterBoundary(at) {
+        at = at - 1;
+    }
     while at < end {
-        let next = unicode.nextClusterOffset(line, at);
+        let next = line.nextCharacterOffset(at);
         if next - at == target.length && line.slice(at, next) == target {
             return at;
         }
@@ -3334,7 +3346,7 @@ export fn lastIndexOfCharacterBefore(line: str, target: str, before: int): int {
     let at = 0;
     let found = -1;
     while at < bound {
-        let next = unicode.nextClusterOffset(line, at);
+        let next = line.nextCharacterOffset(at);
         if next > bound {
             return found;
         }
@@ -3566,10 +3578,8 @@ export fn remapKey(mode: str, keys: []str): str {
 
 // First index >= `startAt` where `needle` (one character) occurs, or -1.
 export fn indexOfCharFrom(haystack: str, needle: str, startAt: int): int {
-    for (let i = startAt; i < haystack.length; i++) {
-        if haystack.slice(i, i + 1) == needle {
-            return i;
-        }
+    if let found = haystack.findIndex(needle, startAt) {
+        return found;
     }
     return -1;
 }
@@ -3593,7 +3603,7 @@ export fn parseKeys(spec: str): []str {
         // mapping "ö" to something). The keys produced here are matched
         // against what handleTextInput feeds in, which is also split per
         // character, so the two must agree on what "one key" is.
-        let nextChar = unicode.nextClusterOffset(spec, i);
+        let nextChar = spec.nextCharacterOffset(i);
         let ch = spec.slice(i, nextChar);
         // A '<' starts a bracketed key name if there is a matching '>';
         // otherwise it is just a literal '<' the user wants to type.
@@ -3695,13 +3705,8 @@ export ref struct CommentParts {
 }
 
 export fn splitCommentString(template: str): CommentParts {
-    let marker = -1;
-    for (let i = 0; i + 1 < template.length; i++) {
-        if template.slice(i, i + 2) == "%s" {
-            marker = i;
-            break;
-        }
-    }
+    let found = template.findIndex("%s");
+    let marker = found is int ? found : -1;
     if marker < 0 {
         // No %s: vim treats this as an error and does nothing at all.
         return CommentParts {};
@@ -3724,11 +3729,7 @@ fn isBlankText(text: str): bool {
 
 fn leadingWhitespaceOf(text: str): str {
     let n = 0;
-    while n < text.length {
-        let ch = text.slice(n, n + 1);
-        if ch != " " && ch != "\t" {
-            break;
-        }
+    while n < text.length && (text[n] == b" " || text[n] == b"\t") {
         n = n + 1;
     }
     return text.slice(0, n);

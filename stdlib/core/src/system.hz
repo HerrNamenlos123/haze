@@ -18,6 +18,7 @@ namespace ffi {
         status: int;
     };
     extern C noemit fn hzstd_stdin_read(dest: cptr, count: int): int :: final;
+    extern C noemit fn hzstd_stdin_position(): int :: final;
     extern C noemit fn hzstd_stdin_read_line_part(dest: cptr, room: int): hzstd_stdin_line_part_t :: final;
 }
 
@@ -208,6 +209,7 @@ namespace fmt {
 
 namespace ffi {
     extern C noemit fn hzstd_arg_count(): int :: final;
+    extern C noemit fn hzstd_args_are_text(): bool :: final;
     extern C noemit fn hzstd_arg_at(index: int): str :: final;
     extern C noemit fn hzstd_app_id_get(): str :: final;
     extern C noemit fn hzstd_process_id(): int :: final;
@@ -215,15 +217,20 @@ namespace ffi {
 
 namespace sys {
     // The command line the process was started with, program name first.
-    // Read from the OS rather than passed to main, which takes no parameters,
-    // and always valid UTF-8 -- see hzstd_arg_count in hzstd_platform.h.
-    export fn args(): []str {
+    // Read from the OS rather than passed to main, which takes no parameters.
+    // TextError.InvalidUtf8 when an argument is not text (on Linux any bytes,
+    // on Windows UTF-16 with an unpaired surrogate): see hzstd_arg_count in
+    // hzstd_platform.h.
+    export fn args(): Result<[]str, TextError> {
+        if !ffi.hzstd_args_are_text() {
+            return Result<[]str, TextError>.Err(TextError.InvalidUtf8);
+        }
         let result: []str = [];
         let count = ffi.hzstd_arg_count();
         for (let i = 0; i < count; i++) {
             result.push(ffi.hzstd_arg_at(i));
         }
-        return result;
+        return Result<[]str, TextError>.Ok(result);
     }
 
     // The operating system's id of this process. Unique among the processes
@@ -248,58 +255,63 @@ namespace sys {
     // slash; none when the system names no such folder. The XDG state
     // directory on Linux (XDG_STATE_HOME, which must be an absolute path, or
     // ~/.local/state), %LOCALAPPDATA% on Windows. The folder itself may not
-    // exist yet. In core, not in `app`, so that a program without a window
-    // finds the same folder as the app it works with.
-    export fn stateDirectory(appId: str): str | none {
+    // exist yet. TextError.InvalidUtf8 when the variable naming it is not
+    // text. In core, not in `app`, so that a program without a window finds
+    // the same folder as the app it works with.
+    export fn stateDirectory(appId: str): Result<str | none, TextError> {
         if isWin32() {
-            if let local = env.get("LOCALAPPDATA") {
+            let localAppData = env.get("LOCALAPPDATA")?!;
+            if let local = localAppData {
                 if local.length > 0 {
-                    return f"{local}/{appId}";
+                    return Result<str | none, TextError>.Ok(f"{local}/{appId}");
                 }
             }
-            return none;
+            return Result<str | none, TextError>.Ok(none);
         }
-        if let dir = env.get("XDG_STATE_HOME") {
+        let stateHome = env.get("XDG_STATE_HOME")?!;
+        if let dir = stateHome {
             if dir.startsWith("/") {
-                return f"{dir}/{appId}";
+                return Result<str | none, TextError>.Ok(f"{dir}/{appId}");
             }
         }
-        if let home = env.get("HOME") {
+        let homeVariable = env.get("HOME")?!;
+        if let home = homeVariable {
             if home.length > 0 {
-                return f"{home}/.local/state/{appId}";
+                return Result<str | none, TextError>.Ok(f"{home}/.local/state/{appId}");
             }
         }
-        return none;
+        return Result<str | none, TextError>.Ok(none);
     }
 
     // The process's standard input. Reads block until the data is there.
-    // read() and readLine() share one buffer, so they can be mixed (a line
-    // telling how many bytes follow, then exactly those bytes).
+    // All reads share one buffer, so they can be mixed (a line telling how
+    // many bytes follow, then exactly those bytes). Bytes come as they are;
+    // a text read decodes them like Bytes.decodeText().
     export struct InputPipe {
         fn constructor() {
             return InputPipe {};
         }
 
-        // The next `count` bytes, as they are (no text decoding); fewer only
-        // when the input ends first, "" when it has ended.
-        fn read(count: int): str {
+        // The next `count` bytes; fewer only when the input ends first, empty
+        // when it has ended.
+        fn readBinary(count: int): Bytes {
             if count < 0 {
-                panic("InputPipe.read: negative count");
+                panic("InputPipe.readBinary: negative count");
             }
             if count == 0 {
-                return "";
+                return Bytes();
             }
-            let stackref buffer = ByteBuffer(count);
+            let buffer = ByteBuffer(count);
             let got = ffi.hzstd_stdin_read(buffer._appendUninitialized(count), count);
             buffer.truncate(got);
             buffer.commit();
-            return buffer.string();
+            return buffer.bytes();
         }
 
-        // The next line without its "\n" (or "\r\n"); the last line also when
-        // no "\n" ends it. none once the input has ended.
-        fn readLine(): str | none {
-            let stackref line = ByteBuffer();
+        // The next line's bytes without its "\n" (or "\r\n"); the last line
+        // also when no "\n" ends it. none once the input has ended.
+        fn readLineBinary(): Bytes | none {
+            let line = ByteBuffer();
             let any = false;
             let ended = false;
             while !ended {
@@ -324,7 +336,23 @@ namespace sys {
             }
             line.truncate(end);
             line.commit();
-            return line.string();
+            return line.bytes();
+        }
+
+        // The next line as text: readLineBinary() decoded with `options`,
+        // where a byte order mark is dropped only at the very start of the
+        // input. Ok(none) once the input has ended; InvalidUtf8 when the
+        // line is not UTF-8 (it is read either way).
+        fn readLineText(options: TextOptions = {}): Result<str | none, TextError> {
+            let atStart = ffi.hzstd_stdin_position() == 0;
+            if let line = this.readLineBinary() {
+                let text = line._decodeText(options, options.normalize && atStart);
+                if !text {
+                    return Result<str | none, TextError>.Err(TextError.InvalidUtf8);
+                }
+                return Result<str | none, TextError>.Ok(text as str);
+            }
+            return Result<str | none, TextError>.Ok(none);
         }
     }
 
