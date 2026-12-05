@@ -111,7 +111,7 @@ __attribute__((noinline)) static _Noreturn void hzstd_panic_vfmt_n(int skip_n_fr
   char buf[1024];
   int written = vsnprintf(buf, sizeof(buf), fmt, args);
   hzstd_int_t length = (hzstd_int_t)strlen(buf);
-  // A message cut short at the end of buf can end inside a character: it
+  // A message cut short at the end of buf can end inside a code point: it
   // ends before that one instead, so it stays UTF-8 text.
   if (written >= (int)sizeof(buf)) {
     length = hzstd_text_scan_utf8(buf, length).valid;

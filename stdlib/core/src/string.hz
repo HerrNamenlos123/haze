@@ -26,9 +26,11 @@ export extern C fn hzstd_str_from_ccstr_ref(data: ccstr): str :: final;
 // until the first edit, so wrapping a literal costs the object alone.
 //
 // It is text by the same rules as `str` (hzstd_text.h): valid UTF-8, byte
-// offsets, and no operation ever splits a character. Edits at an offset
-// inside a character panic, and a single byte goes in only when it is ASCII,
-// so a String can never hold anything but text. `==` compares contents, with
+// offsets, and no operation ever splits a code point. Edits at an offset
+// inside a code point panic (between the code points of one character they
+// are allowed: offsets from the character functions never land there), and a
+// single byte goes in only when it is ASCII, so a String can never hold
+// anything but text. `==` compares contents, with
 // another String or with a str on either side. The read methods are str's,
 // with the same results; where str hands out a part of itself (slice,
 // characterAt), a String hands out a copy (cloneSlice, cloneCharacterAt),
@@ -91,12 +93,12 @@ export opaque ref struct String {
         return text;
     }
 
-    // Panics unless `offset` is in [low, high] and a character boundary.
-    fn _requireBoundary(offset: int, low: int, high: int, operation: ccstr) {
+    // Panics unless `offset` is in [low, high] and not inside a code point.
+    fn _requireCodePointBoundary(offset: int, low: int, high: int, operation: ccstr) {
         let text = this._view();
         __c__("""
             hzstd_text_require_in_range(text, offset, low, high, operation);
-            hzstd_text_require_boundary(text, offset, operation);
+            hzstd_text_require_code_point_boundary(text, offset, operation);
         """);
     }
 
@@ -137,7 +139,7 @@ export opaque ref struct String {
         return this;
     }
 
-    // One ASCII byte; anything above 0x7F panics (never a whole character).
+    // One ASCII byte; anything above 0x7F panics (never a whole code point).
     ref mut fn append(value: u8) {
         this._requireAscii(value, "String.append");
         this._buffer.push(value);
@@ -152,12 +154,12 @@ export opaque ref struct String {
         return this;
     }
 
-    // Overwrites the character at `index` with an ASCII byte: the byte there
-    // must be a whole character of its own.
+    // Overwrites the byte at `index` with an ASCII byte: the byte there must
+    // be a whole code point of its own (ASCII too).
     ref mut fn setAt(index: int, value: u8) {
         this._requireAscii(value, "String.setAt");
-        this._requireBoundary(index, 0, this.length() - 1, "String.setAt");
-        this._requireBoundary(index + 1, 0, this.length(), "String.setAt");
+        this._requireCodePointBoundary(index, 0, this.length() - 1, "String.setAt");
+        this._requireCodePointBoundary(index + 1, 0, this.length(), "String.setAt");
         this._buffer.setAt(index, value);
         return this;
     }
@@ -168,32 +170,32 @@ export opaque ref struct String {
     }
 
     ref mut fn insert(index: int, value: str) {
-        this._requireBoundary(index, 0, this.length(), "String.insert");
+        this._requireCodePointBoundary(index, 0, this.length(), "String.insert");
         this._buffer.insert(index, value);
         return this;
     }
 
     ref mut fn insert(index: int, value: u8) {
         this._requireAscii(value, "String.insert");
-        this._requireBoundary(index, 0, this.length(), "String.insert");
+        this._requireCodePointBoundary(index, 0, this.length(), "String.insert");
         this._buffer.insert(index, value);
         return this;
     }
 
-    // Removes bytes [index, index + count): whole characters.
+    // Removes bytes [index, index + count): whole code points.
     ref mut fn remove(index: int, count: int) {
         if count < 0 {
             sys.panic(f"String.remove: the count {count} is negative");
         }
-        this._requireBoundary(index, 0, this.length(), "String.remove");
-        this._requireBoundary(index + count, index, this.length(), "String.remove");
+        this._requireCodePointBoundary(index, 0, this.length(), "String.remove");
+        this._requireCodePointBoundary(index + count, index, this.length(), "String.remove");
         this._buffer.remove(index, count);
         return this;
     }
 
     // Drops everything from `length` on.
     ref mut fn truncate(length: int) {
-        this._requireBoundary(length, 0, this.length(), "String.truncate");
+        this._requireCodePointBoundary(length, 0, this.length(), "String.truncate");
         this._buffer.truncate(length);
         return this;
     }
@@ -205,11 +207,12 @@ export opaque ref struct String {
     }
 
     // Moves the bytes [middle, end) to `start`, and [start, middle) after
-    // them, in place (ByteBuffer.rotate). All three are character boundaries.
+    // them, in place (ByteBuffer.rotate). None of the three is inside a code
+    // point.
     ref mut fn rotate(start: int, middle: int, end: int) {
-        this._requireBoundary(start, 0, this.length(), "String.rotate");
-        this._requireBoundary(middle, start, this.length(), "String.rotate");
-        this._requireBoundary(end, middle, this.length(), "String.rotate");
+        this._requireCodePointBoundary(start, 0, this.length(), "String.rotate");
+        this._requireCodePointBoundary(middle, start, this.length(), "String.rotate");
+        this._requireCodePointBoundary(end, middle, this.length(), "String.rotate");
         this._buffer.rotate(start, middle, end);
         return this;
     }
@@ -292,7 +295,7 @@ export opaque ref struct String {
 
     // A copy of bytes [start, end), with str.slice's rules: a negative
     // position counts from the end, positions clamp to the text, and an end
-    // inside a character panics.
+    // inside a code point panics.
     fn cloneSlice(start?: int, end?: int): str {
         let text = this._view();
         let part = "";

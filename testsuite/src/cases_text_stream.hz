@@ -1,0 +1,144 @@
+// ============================================================================
+// REGRESSION TEST: a text stream hands out every complete code point at once.
+//
+// TextStream held back the last character of every read until the code point
+// after it arrived, because a character's end only shows with the next one:
+// a prompt such as "Password: " came out without its space, and a lone CR
+// waited for an LF that might never come. A read now cuts only between code
+// points (a character's code points may arrive in different reads; joined,
+// they are the character again); only a code point cut inside its bytes
+// waits. With normalizing, a CR goes out as LF at once and an LF right after
+// it, also at the start of the next read, is dropped.
+// ============================================================================
+
+namespace cases_text_stream {
+
+    export fn register(s: mut testsuite.Suite) {
+        s.run(
+            "text stream: each read's exact text, cut between code points only",
+            """
+ref struct Checks {
+    count: int = 0;
+    failures: int = 0;
+
+    fn str(label: str, actual: str, expected: str) {
+        this.count++;
+        if actual != expected {
+            this.failures++;
+            fmt.println(f"FAIL {label}: [{actual}] expected [{expected}]");
+        }
+    }
+
+    fn int(label: str, actual: int, expected: int) {
+        this.count++;
+        if actual != expected {
+            this.failures++;
+            fmt.println(f"FAIL {label}: {actual} expected {expected}");
+        }
+    }
+}
+
+fn raw(values: []u8): Bytes {
+    let buffer = ByteBuffer();
+    for v in values {
+        buffer.push(v);
+    }
+    buffer.commit();
+    return buffer.bytes();
+}
+
+// A read's text, or "<invalid>" when it refused the bytes.
+fn out(read: Result<str, TextError>): str {
+    if !read {
+        return "<invalid>";
+    }
+    return read;
+}
+
+fn main(): int {
+    let c = Checks {};
+
+    // A code point cut inside its bytes waits for the rest, nothing else does.
+    let cut = TextStream {};
+    c.str("the text before a cut code point", out(cut.decode(raw([104, 0xC3]))), "h");
+    c.int("the cut code point's byte waits", cut.pendingLength(), 1);
+    c.str("the code point once whole", out(cut.decode(raw([0xA9, 108]))), "él");
+    c.int("nothing waits after it", cut.pendingLength(), 0);
+
+    // A character's code points go out as they come.
+    let accent = TextStream {};
+    c.str("a letter goes out before its accent", out(accent.decode(Bytes("e"))), "e");
+    c.str("the accent comes with the next read", out(accent.decode(Bytes("\\u0301x"))), "\\u0301x");
+    let flag = TextStream {};
+    let first = out(flag.decode(Bytes("🇦")));
+    let second = out(flag.decode(Bytes("🇹")));
+    c.str("half a flag goes out", first, "🇦");
+    c.str("the other half comes with the next read", second, "🇹");
+    c.int("joined, the halves are one flag", (first + second).countCharacters(), 1);
+    let prompt = TextStream {};
+    c.str("a prompt goes out whole", out(prompt.decode(Bytes("Password: "))), "Password: ");
+
+    // Normalizing: a CR is a line break at once; an LF right after it is
+    // the same line break and is dropped, also in the next read.
+    let lines = TextStream {};
+    c.str("a CR at the end goes out as LF", out(lines.decode(Bytes("a\\r"))), "a\\n");
+    c.str("the LF of its CR LF is dropped", out(lines.decode(Bytes("\\nb"))), "b");
+    c.str("a lone CR read", out(lines.decode(Bytes("\\r"))), "\\n");
+    c.str("an empty read after a CR", out(lines.decode(Bytes())), "");
+    c.str("the LF after an empty read is still dropped", out(lines.decode(Bytes("\\n"))), "");
+    c.str("text after it", out(lines.decode(Bytes("c"))), "c");
+    c.str("CR, then CR LF", out(lines.decode(Bytes("\\r\\r\\n"))), "\\n\\n");
+    c.str("a CR followed by text", out(lines.decode(Bytes("x\\r"))), "x\\n");
+    c.str("the text after that CR", out(lines.decode(Bytes("y"))), "y");
+    c.str("an LF later is a line break of its own", out(lines.decode(Bytes("\\n"))), "\\n");
+
+    // Without normalizing, a CR is a character like any other.
+    let asIs = TextStream { options: TextOptions { normalize: false, replaceInvalid: false } };
+    c.str("a CR at the end goes out as it is", out(asIs.decode(Bytes("a\\r"))), "a\\r");
+    c.str("its LF follows as it is", out(asIs.decode(Bytes("\\nb"))), "\\nb");
+
+    // The byte order mark is dropped only at the start, also when cut.
+    let bom = TextStream {};
+    c.str("a cut BOM waits", out(bom.decode(raw([0xEF, 0xBB]))), "");
+    c.str("the BOM is dropped once whole", out(bom.decode(raw([0xBF, 104, 105]))), "hi");
+    c.str("a later BOM stays", out(bom.decode(raw([0xEF, 0xBB, 0xBF]))), "\\uFEFF");
+
+    // Bytes that are not UTF-8: the text before them goes out first.
+    let bad = TextStream {};
+    c.str("the text before invalid bytes", out(bad.decode(raw([111, 107, 0xFF]))), "ok");
+    c.str("then the read refuses", out(bad.decode(Bytes())), "<invalid>");
+    c.int("the refused byte stays", bad.takePending().length, 1);
+
+    let lossy = TextStream { options: TextOptions { normalize: true, replaceInvalid: true } };
+    c.str("an invalid byte is replaced", out(lossy.decode(raw([97, 0xFF, 98]))), "a\\uFFFDb");
+    c.str("a cut code point still waits", out(lossy.decode(raw([99, 0xE2, 0x82]))), "c");
+    c.str("at the end it is replaced", out(lossy.decode(Bytes(), true)), "\\uFFFD");
+
+    // A one-byte read has no buffer of its own (Bytes holds the byte inline):
+    // its text must not point at the decoding call's stack frame, which the
+    // next read reuses.
+    let single = TextStream {};
+    let newline = out(single.decode(Bytes(10 as u8)));
+    let tab = out(single.decode(Bytes(9 as u8)));
+    let letter = out(single.decode(Bytes(101 as u8)));
+    let other = out(single.decode(Bytes(102 as u8)));
+    c.str("a one-byte line break keeps its text", newline, "\\n");
+    c.str("a one-byte tab keeps its text", tab, "\\t");
+    c.str("a one-byte letter keeps its text", letter, "e");
+    c.str("the next one-byte letter", other, "f");
+
+    // At the end everything goes.
+    let ending = TextStream {};
+    c.str("the last letter at the end", out(ending.decode(Bytes("e"), true)), "e");
+    let endingCr = TextStream {};
+    c.str("a CR at the end", out(endingCr.decode(Bytes("a\\r"), true)), "a\\n");
+
+    fmt.println(f"{c.count} checks, {c.failures} failures");
+    return 0;
+}
+""",
+            """
+37 checks, 0 failures
+""");
+    }
+}

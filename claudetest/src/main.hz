@@ -99,6 +99,41 @@ fn runUnitTests() {
     testDiff();
     testHeadTail();
     testNonAsciiText();
+    testCurlReply();
+    testTruncate();
+}
+
+// curl's header blocks end their lines in CRLF (the reply is decoded without
+// normalizing, so the body keeps its bytes). CRLF is one character, so a
+// split on "\n" never cut the block into lines: every header was lost.
+fn testCurlReply() {
+    section("curl replies");
+    let crlf = claude.parseCurlReply("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nRetry-After: 5\r\n\r\nline one\r\nline two");
+    checkEq(crlf.error, "", "a CRLF reply parses");
+    checkEqInt(crlf.status, 200, "the final status, after the interim 100");
+    checkEqInt(crlf.headers.length, 2, "both headers of the final block");
+    if crlf.headers.length == 2 {
+        checkEq(crlf.headers[0].name, "Content-Type", "the first header's name");
+        checkEq(crlf.headers[0].value, "text/plain", "the first header's value, without the CR");
+        checkEq(crlf.headers[1].name, "Retry-After", "the second header's name");
+        checkEq(crlf.headers[1].value, "5", "the second header's value");
+    }
+    checkEq(crlf.body, "line one\r\nline two", "the body keeps its CRLF");
+    let lf = claude.parseCurlReply("HTTP/2 404\nx-a: 1\n\nmissing");
+    checkEqInt(lf.status, 404, "an LF reply's status");
+    checkEqInt(lf.headers.length, 1, "an LF reply's header");
+    checkEq(lf.body, "missing", "an LF reply's body");
+}
+
+// Titles are cut to a byte limit; a cut inside a character moves back to the
+// character's start (a session title of Japanese text panicked).
+fn testTruncate() {
+    section("truncate");
+    checkEq(claude.truncate("abcdef", 4), "abcd…", "ASCII is cut at the limit");
+    checkEq(claude.truncate("日本語", 4), "日…", "a cut inside a character moves back to its start");
+    checkEq(claude.truncate("日本語", 6), "日本…", "a cut at a character boundary stays");
+    checkEq(claude.truncate("e\u0301e\u0301", 4), "e\u0301…", "a cut between a letter and its accent moves back before the letter");
+    checkEq(claude.truncate("日本語", 9), "日本語", "text within the limit is kept");
 }
 
 // The string helpers on text that is not ASCII, and on CRLF, which is one
@@ -135,8 +170,8 @@ fn testHeadTail() {
     let windows = claude.readHeadTail(path, 3);
     check(windows as bool, "a cut window is read");
     if windows {
-        check(windows.head == "a" || windows.head == "aa", f"the head ends before the split character ({windows.head.length} bytes)");
-        checkEq(windows.tail, "xy", "the tail starts after the split character");
+        checkEq(windows.head, "aa", "the head ends right before the split code point");
+        checkEq(windows.tail, "xy", "the tail starts right after the split code point");
         checkEqInt(windows.size, 18, "the size is the whole file");
     }
 

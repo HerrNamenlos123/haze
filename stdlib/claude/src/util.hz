@@ -607,8 +607,8 @@ export ref struct HeadTail {
 // Returns none if the file cannot be read or is not UTF-8 text. When the file
 // is at most `limit` bytes, `head` holds all of it and `tail` is empty; the
 // windows never overlap, so scanning both never sees a byte twice. Neither
-// window splits a character: the head can end a little earlier, and the tail
-// start a little later.
+// window splits a code point: the head can end up to three bytes earlier,
+// and the tail start up to three bytes later.
 export fn readHeadTail(path: str, limit: int): HeadTail | none {
     let result = ccffi.haze_claude_read_head_tail(Alloc.heap(), path, limit);
     if !result.ok {
@@ -845,7 +845,8 @@ export fn joinStrings(parts: []str, separator: str): str {
 }
 
 // Truncates to `limit` bytes, appending an ellipsis when anything was cut.
-// Used for session titles and one-line tool summaries.
+// Used for session titles and one-line tool summaries, which a person reads:
+// a cut inside a character moves back to that character's start.
 export fn truncate(text: str, limit: int): str {
     if text.length <= limit {
         return text;
@@ -853,7 +854,11 @@ export fn truncate(text: str, limit: int): str {
     if limit <= 0 {
         return "";
     }
-    return text.slice(0, limit) + "…";
+    let cut = limit;
+    while !text.isCharacterBoundary(cut) {
+        cut--;
+    }
+    return text.slice(0, cut) + "…";
 }
 
 // Milliseconds since the Unix epoch.

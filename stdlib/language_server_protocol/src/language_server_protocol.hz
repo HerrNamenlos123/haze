@@ -131,10 +131,8 @@ export fn utf16UnitsBefore(text: str, offset: int): int {
 // The BYTE OFFSET in `text` after `units` UTF-16 code units: walks code
 // points from the start and stops before the one that would exceed `units`
 // (a count inside a surrogate pair rounds down to before the pair), or at
-// the end of the text. The result is then rounded down onto a character
-// boundary: `units` comes from an external server, so a position inside a
-// character (between two code points of one grapheme cluster) is snapped
-// here instead of panicking in a later slice.
+// the end of the text. So the result is never inside a code point; between
+// the code points of one character is a position like any other.
 export fn offsetFromUtf16Units(text: str, units: int): int {
     let cursor = 0;
     let counted = 0;
@@ -159,9 +157,6 @@ export fn offsetFromUtf16Units(text: str, units: int): int {
     if cursor > text.length {
         cursor = text.length;
     }
-    while !text.isCharacterBoundary(cursor) {
-        cursor = cursor - 1;
-    }
     return cursor;
 }
 
@@ -177,11 +172,12 @@ export fn convertByteOffsetToCharacter(lineText: str, byteOffset: int, serverUse
 // Convert an LSP `Position.character` back into a BYTE OFFSET in `lineText`.
 export fn convertCharacterToByteOffset(lineText: str, character: int, serverUsesByteOffsets: bool): int {
     if serverUsesByteOffsets {
-        // Even a byte offset from the server is untrusted: snap it to a
-        // character boundary so a server that miscounts cannot make us slice
-        // through the middle of a character.
+        // Even a byte offset from the server is untrusted: moved out of a
+        // code point to its start, so a server that miscounts cannot make
+        // us slice through one.
         let at = clamp<int>(character, 0, lineText.length);
-        while !lineText.isCharacterBoundary(at) {
+        // A continuation byte is 0x80 to 0xBF.
+        while at < lineText.length && lineText[at] >= 0x80 && lineText[at] < 0xC0 {
             at = at - 1;
         }
         return at;

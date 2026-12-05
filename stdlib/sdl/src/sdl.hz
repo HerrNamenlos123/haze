@@ -497,9 +497,10 @@ export fn getModifiers(): KeyModifiers {
 //
 // Process-global in SDL, not per-window, so these are free functions.
 
-// The returned str is owned (copied out of SDL's buffer -- see the shim in
+// The returned str is owned (copied out of SDL's buffer, see the shim in
 // sdl_impl.c); "" when the clipboard is empty or holds something that
-// isn't text.
+// isn't text. It reads like a text file: CRLF and a lone CR become LF, and a
+// leading byte order mark is dropped.
 export fn getClipboardText(): str {
 	return ffi.haze_sdl_getClipboardText();
 }

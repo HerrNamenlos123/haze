@@ -15,10 +15,12 @@ static pcre2_code **__hz_compiled_regexes;
 
 /* Every str is UTF-8 text and every regex is compiled in UTF mode, without \C
    (tools/regex-compiler compiles the static ones the same way), so a match
-   never splits a character. PCRE2 checks the text the first time a call
-   matches it; the repeated matches of findAll and replace skip that check,
-   which would read the rest of the text again every time. Text that fails it
-   is a str holding bytes that are not UTF-8, which never happens: panic. */
+   never splits a code point. It can split a character: PCRE2 matches code
+   points (`e` matches the e of e + U+0301; `\X` matches one character).
+   PCRE2 checks the text the first time a call matches it; the repeated
+   matches of findAll and replace skip that check, which would read the rest
+   of the text again every time. Text that fails it is a str holding bytes
+   that are not UTF-8, which never happens: panic. */
 #define HZSTD_REGEX_OPTIONS (PCRE2_UTF | PCRE2_NEVER_BACKSLASH_C)
 
 static int regex_match_at(const pcre2_code *code, hzstd_str_t text,

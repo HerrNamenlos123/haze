@@ -123,6 +123,28 @@ fn checkString(text: str, isBoundary: []bool, label: str): int {
             failures++;
         }
     }
+    // Between the code points of one character, slice cuts there and the
+    // character functions answer as if the text were cut there.
+    for (let o = 1; o < text.length; o++) {
+        let byte = text[o] as int;
+        if isBoundary[o] || (byte >= 128 && byte < 192) {
+            continue;
+        }
+        let tail = text.slice(o);
+        let head = text.slice(0, o);
+        if head + tail != text {
+            fmt.println(f"{label}: slice at {o} does not cut the text in two");
+            failures++;
+        }
+        if text.characterAt(o) != tail.characterAt(0) || text.nextCharacterOffset(o) != o + tail.nextCharacterOffset(0) {
+            fmt.println(f"{label}: characterAt/nextCharacterOffset({o}) differ from the cut text's");
+            failures++;
+        }
+        if text.previousCharacterOffset(o) != head.previousCharacterOffset(o) {
+            fmt.println(f"{label}: previousCharacterOffset({o}) differs from the cut text's");
+            failures++;
+        }
+    }
     for (let k = 0; k < boundaries.length; k++) {
         if text.countCharacterOffset(k) != boundaries[k] {
             fmt.println(f"{label}: countCharacterOffset({k}) = {text.countCharacterOffset(k)}");

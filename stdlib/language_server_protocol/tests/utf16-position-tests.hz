@@ -54,15 +54,20 @@ fn test_offset_from_units() {
     assert(language_server_protocol.offsetFromUtf16Units(text, 99) == text.length);
 }
 
-fn test_positions_inside_a_character_are_snapped() {
+fn test_positions_between_code_points_are_kept() {
     // A flag is two regional indicators: 8 bytes, 4 UTF-16 units, one
-    // character. A server position between them lands inside the character
-    // and is snapped to its start rather than left mid-character.
+    // character. A server position between them is a position like any
+    // other (Haze cuts between code points); it is never moved.
     let flag = "🇦🇹x";
-    assert(language_server_protocol.convertCharacterToByteOffset(flag, 2, false) == 0);
+    assert(language_server_protocol.convertCharacterToByteOffset(flag, 2, false) == 4);
     assert(language_server_protocol.convertCharacterToByteOffset(flag, 4, false) == 8);
     assert(language_server_protocol.convertCharacterToByteOffset(flag, 5, false) == 9);
-    // A byte offset from a server that uses utf-8 is snapped too.
+    // Between a letter and its accent, in UTF-16 units and in bytes.
+    let accent = "e\u0301x";
+    assert(language_server_protocol.convertCharacterToByteOffset(accent, 1, false) == 1);
+    assert(language_server_protocol.convertCharacterToByteOffset(accent, 1, true) == 1);
+    // A byte offset from a server that uses utf-8 is untrusted: inside a
+    // code point it is moved to the code point's start.
     assert(language_server_protocol.convertCharacterToByteOffset("a👍b", 3, true) == 1);
     assert(language_server_protocol.convertCharacterToByteOffset("a👍b", 5, true) == 5);
     assert(language_server_protocol.convertCharacterToByteOffset("a👍b", 99, true) == 6);
@@ -75,7 +80,7 @@ fn main(): int {
     test_utf16_conversion_round_trips();
     test_units_before();
     test_offset_from_units();
-    test_positions_inside_a_character_are_snapped();
+    test_positions_between_code_points_are_kept();
     fmt.println("utf16 position tests passed");
     return 0;
 }

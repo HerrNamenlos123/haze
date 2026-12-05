@@ -77,7 +77,7 @@ fn main(): int {
     // h0 é1-2 l3 l4 o5 space6 w7 ö8-9 r10 l11 d12: 13 bytes, 11 characters.
     let s = String("héllo wörld");
     // "é" as e plus a combining accent (bytes 0-2), then x: 4 bytes.
-    let accent = String("éx");
+    let accent = String("e\\u0301x");
 
     // ── Equality ──
     c.bool("String == str", s == "héllo wörld", true);
@@ -119,18 +119,22 @@ fn main(): int {
     c.bool("isCharacterBoundary inside a combining sequence", accent.isCharacterBoundary(1), false);
     c.int("nextCharacterOffset", s.nextCharacterOffset(1), 3);
     c.int("previousCharacterOffset", s.previousCharacterOffset(3), 1);
-    c.panics("nextCharacterOffset inside", attempt { s.nextCharacterOffset(2); "no panic" } recover e { e.message }, "String.nextCharacterOffset: string offset 2 is inside a character");
+    c.panics("nextCharacterOffset inside", attempt { s.nextCharacterOffset(2); "no panic" } recover e { e.message }, "String.nextCharacterOffset: string offset 2 is inside a code point: bytes 1 to 3 are one UTF-8 sequence");
+    c.int("nextCharacterOffset from the accent", accent.nextCharacterOffset(1), 3);
+    c.int("previousCharacterOffset from the accent", accent.previousCharacterOffset(1), 0);
     c.panics("previousCharacterOffset at 0", attempt { s.previousCharacterOffset(0); "no panic" } recover e { e.message }, "String.previousCharacterOffset: offset 0 is out of range for a string of 13 bytes");
     c.int("countCharacters", s.countCharacters(), 11);
     c.int("countCharacters accent", accent.countCharacters(), 2);
     c.int("countCharacterOffset", s.countCharacterOffset(2), 3);
     c.int("countColumns", String("日本").countColumns(), 4);
-    c.str("cloneCharacterAt", accent.cloneCharacterAt(0), "é");
-    c.panics("cloneCharacterAt inside", attempt { accent.cloneCharacterAt(1); "no panic" } recover e { e.message }, "String.cloneCharacterAt: string offset 1 is inside a character");
+    c.str("cloneCharacterAt", accent.cloneCharacterAt(0), "e\\u0301");
+    c.str("cloneCharacterAt the accent", accent.cloneCharacterAt(1), "\\u0301");
+    c.panics("cloneCharacterAt inside a code point", attempt { s.cloneCharacterAt(2); "no panic" } recover e { e.message }, "String.cloneCharacterAt: string offset 2 is inside a code point");
     c.str("cloneSlice", s.cloneSlice(7), "wörld");
     c.str("cloneSlice negative", s.cloneSlice(-6, -2), "wör");
     c.str("cloneSlice all", s.cloneSlice(), "héllo wörld");
-    c.panics("cloneSlice inside", attempt { s.cloneSlice(2); "no panic" } recover e { e.message }, "String.cloneSlice: string offset 2 is inside a character");
+    c.panics("cloneSlice inside", attempt { s.cloneSlice(2); "no panic" } recover e { e.message }, "String.cloneSlice: string offset 2 is inside a code point");
+    c.str("cloneSlice between e and its accent", accent.cloneSlice(1), "\\u0301x");
 
     // Copies stay what they were after the String changes.
     let edited = String("abc");
@@ -143,47 +147,59 @@ fn main(): int {
     c.str("cloneCharacterAt is a copy", character, "b");
     c.bool("edits landed", edited == "xycd", true);
 
-    // ── Editing never splits a character ──
+    // ── Editing never splits a code point; it may cut between the code points of a character ──
     // a0 é1-2 b3
     let ins = String("aéb");
-    c.panics("insert inside", attempt { ins.insert(2, "x"); "no panic" } recover e { e.message }, "String.insert: string offset 2 is inside a character");
+    c.panics("insert inside", attempt { ins.insert(2, "x"); "no panic" } recover e { e.message }, "String.insert: string offset 2 is inside a code point");
     c.panics("insert out of range", attempt { ins.insert(5, "x"); "no panic" } recover e { e.message }, "String.insert: offset 5 is out of range for a string of 4 bytes");
     c.panics("insert byte above ASCII", attempt { ins.insert(0, 195 as u8); "no panic" } recover e { e.message }, "String.insert: the byte 0xC3 is not ASCII");
     ins.insert(3, "ö");
     ins.insert(0, 62 as u8);
     c.bool("insert at boundaries", ins == ">aéöb", true);
-    let combining = String("éx");
-    c.panics("insert inside a combining sequence", attempt { combining.insert(1, "y"); "no panic" } recover e { e.message }, "String.insert: string offset 1 is inside a character");
+    let combining = String("e\\u0301x");
+    combining.insert(1, "y");
+    c.bool("insert between e and its accent", combining == "ey\\u0301x", true);
 
     let rem = String("aéb");
-    c.panics("remove ending inside", attempt { rem.remove(0, 2); "no panic" } recover e { e.message }, "String.remove: string offset 2 is inside a character");
-    c.panics("remove starting inside", attempt { rem.remove(2, 1); "no panic" } recover e { e.message }, "String.remove: string offset 2 is inside a character");
+    c.panics("remove ending inside", attempt { rem.remove(0, 2); "no panic" } recover e { e.message }, "String.remove: string offset 2 is inside a code point");
+    c.panics("remove starting inside", attempt { rem.remove(2, 1); "no panic" } recover e { e.message }, "String.remove: string offset 2 is inside a code point");
     c.panics("remove negative count", attempt { rem.remove(0, -1); "no panic" } recover e { e.message }, "String.remove: the count -1 is negative");
     c.panics("remove past the end", attempt { rem.remove(3, 5); "no panic" } recover e { e.message }, "String.remove: offset 8 is out of range for a string of 4 bytes");
     rem.remove(1, 2);
     c.bool("remove a whole character", rem == "ab", true);
+    let remAccent = String("e\\u0301x");
+    remAccent.remove(1, 2);
+    c.bool("remove an accent", remAccent == "ex", true);
 
     let tr = String("aé");
-    c.panics("truncate inside", attempt { tr.truncate(2); "no panic" } recover e { e.message }, "String.truncate: string offset 2 is inside a character");
+    c.panics("truncate inside", attempt { tr.truncate(2); "no panic" } recover e { e.message }, "String.truncate: string offset 2 is inside a code point");
     c.panics("truncate past the end", attempt { tr.truncate(4); "no panic" } recover e { e.message }, "String.truncate: offset 4 is out of range for a string of 3 bytes");
     tr.truncate(1);
     c.bool("truncate at a boundary", tr == "a", true);
+    let trAccent = String("e\\u0301x");
+    trAccent.truncate(1);
+    c.bool("truncate before an accent", trAccent == "e", true);
 
     let ro = String("aéb");
-    c.panics("rotate inside", attempt { ro.rotate(0, 2, 4); "no panic" } recover e { e.message }, "String.rotate: string offset 2 is inside a character");
+    c.panics("rotate inside", attempt { ro.rotate(0, 2, 4); "no panic" } recover e { e.message }, "String.rotate: string offset 2 is inside a code point");
     ro.rotate(0, 1, 4);
     c.bool("rotate whole characters", ro == "éba", true);
+    let roAccent = String("e\\u0301x");
+    roAccent.rotate(0, 1, 4);
+    c.bool("rotate between e and its accent", roAccent == "\\u0301xe", true);
 
     let st = String("aéb");
-    c.panics("setAt over a two-byte character", attempt { st.setAt(1, 120); "no panic" } recover e { e.message }, "String.setAt: string offset 2 is inside a character");
-    c.panics("setAt inside a character", attempt { st.setAt(2, 120); "no panic" } recover e { e.message }, "String.setAt: string offset 2 is inside a character");
+    c.panics("setAt over a two-byte character", attempt { st.setAt(1, 120); "no panic" } recover e { e.message }, "String.setAt: string offset 2 is inside a code point");
+    c.panics("setAt inside a code point", attempt { st.setAt(2, 120); "no panic" } recover e { e.message }, "String.setAt: string offset 2 is inside a code point");
     c.panics("setAt above ASCII", attempt { st.setAt(0, 195); "no panic" } recover e { e.message }, "String.setAt: the byte 0xC3 is not ASCII");
     c.panics("setAt out of range", attempt { st.setAt(4, 65); "no panic" } recover e { e.message }, "String.setAt: offset 4 is out of range for a string of 4 bytes");
-    c.panics("setAt over a letter with an accent", attempt { combining.setAt(0, 97); "no panic" } recover e { e.message }, "String.setAt: string offset 1 is inside a character");
+    let accented = String("e\\u0301x");
+    accented.setAt(0, 97);
+    c.bool("setAt the letter under an accent", accented == "a\\u0301x", true);
     st.setAt(0, 120);
     st[3] := 121;
     c.bool("setAt and :=", st == "xéy", true);
-    c.panics(":= inside a character", attempt { st[2] := 65; "no panic" } recover e { e.message }, "String.setAt: string offset 2 is inside a character");
+    c.panics(":= inside a code point", attempt { st[2] := 65; "no panic" } recover e { e.message }, "String.setAt: string offset 2 is inside a code point");
     c.int("[] reads a byte inside a character", st[2].get() as int, 169);
     c.int("getAt reads a byte inside a character", st.getAt(1) as int, 195);
     c.panics("append above ASCII", attempt { st.append(200 as u8); "no panic" } recover e { e.message }, "String.append: the byte 0xC8 is not ASCII");
@@ -195,7 +211,7 @@ fn main(): int {
 }
 """,
             """
-73 checks, 0 failures
+80 checks, 0 failures
 """);
     }
 }

@@ -14916,8 +14916,9 @@ export class SemanticElaborator {
 
       // The str methods. Their C side is hzstd_text.h, where the rules are:
       // byte offsets, a negative position wraps once and then lies on a
-      // band, searches only match whole characters, cutting inside a
-      // character panics, and walks are the count* methods.
+      // band, searches only match whole characters, cutting inside a code
+      // point panics (between the code points of one character is allowed),
+      // and walks are the count* methods.
       const b = this.sr.b;
       const optionalInt = (paramName: string) => ({
         name: paramName,

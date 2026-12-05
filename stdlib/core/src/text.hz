@@ -21,12 +21,19 @@ export enum TextError {
 
 /**
  * Text that arrives in pieces: a pipe, a socket, a child's output. Bytes go
- * in as they come, and text comes out whole characters at a time. A
- * character cut between two pieces, or one the next piece could still
- * continue (an accent, the LF of a CRLF, the second half of a flag), waits
- * until the rest is there or the stream ends. So an ordinary line, ending
- * in LF, goes out at once, and text that ends in another character waits
- * for whatever follows it, or for the end.
+ * in as they come, and every complete code point comes out at once. Only a
+ * code point cut between two pieces waits for the rest of its bytes.
+ *
+ * A read cuts between code points, not between characters: no read can
+ * know whether the next piece continues its last character (an accent, the
+ * second half of a flag), so a character's code points can come out in
+ * different reads. Each piece is valid text; joined, the pieces are the
+ * text with every character whole. Work on characters (split, search,
+ * count) after joining, e.g. on whole lines.
+ *
+ * With `options.normalize`, a CR goes out as LF at once, and an LF right
+ * after it (also at the start of the next piece) is dropped: CR LF is one
+ * line break.
  *
  * The decoding is Bytes.decodeText()'s with `options`; the byte order mark
  * is dropped only at the start of the stream. Bytes that are not UTF-8
@@ -45,6 +52,9 @@ export ref struct TextStream {
     _pending: Bytes | none = none;
     // Some of the stream went out already (a BOM is only dropped before).
     _started: bool = false;
+    // The last byte that went out was a CR (normalizing): an LF next is
+    // its CR LF's, already out.
+    _afterCr: bool = false;
 
     /**
      * Adds the stream's next bytes and returns the text that can go out now
@@ -59,6 +69,7 @@ export ref struct TextStream {
         let text = "";
         let consumed = 0;
         let invalidAt = -1;
+        let afterCr = this._afterCr;
         // A single byte has no memory of its own to point at.
         let single: u8 = 0;
         let isSingle = false;
@@ -69,10 +80,15 @@ export ref struct TextStream {
         __c__("""
             const char *start = isSingle ? (const char*)&single : (const char*)data.basePtr + data.offset;
             hzstd_text_stream_step_t step = hzstd_text_stream_decode(hzstd_make_heap_allocator(),
-                start, data.length, atStart, atEnd, normalize, replaceInvalid);
+                start, data.length, atStart, atEnd, normalize, replaceInvalid, afterCr);
             text = step.text;
             consumed = step.consumed;
             invalidAt = step.invalid_offset;
+            afterCr = step.after_cr;
+            // A view of the single byte would point at this stack frame.
+            if (isSingle && text.length > 0 && text.data == start) {
+                text = hzstd_str_dup(text);
+            }
         """);
         if invalidAt == 0 {
             this._pending = data;
@@ -80,20 +96,23 @@ export ref struct TextStream {
         }
         if invalidAt > 0 {
             // The text before the invalid bytes goes out first, whole (no
-            // invalid byte continues a character); the next decode starts
-            // at them and fails.
+            // invalid byte continues a code point); the next decode starts
+            // at them and fails. Two bytes at least, so never the single one.
             __c__("""
                 hzstd_text_stream_step_t before = hzstd_text_stream_decode(hzstd_make_heap_allocator(),
-                    start, invalidAt, atStart, true, normalize, replaceInvalid);
+                    start, invalidAt, atStart, true, normalize, replaceInvalid, afterCr);
                 text = before.text;
+                afterCr = before.after_cr;
             """);
             this._pending = data.slice(invalidAt);
             this._started = true;
+            this._afterCr = afterCr;
             return Result<str, TextError>.Ok(text);
         }
         this._pending = data.slice(consumed);
         if consumed > 0 {
             this._started = true;
+            this._afterCr = afterCr;
         }
         return Result<str, TextError>.Ok(text);
     }

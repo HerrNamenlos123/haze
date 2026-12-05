@@ -137,6 +137,7 @@ fn main(): int {
     cases_generic_overload_specificity.register(suite);
     cases_text_boundaries.register(suite);
     cases_text_methods.register(suite);
+    cases_text_stream.register(suite);
     cases_symmetric_equality.register(suite);
     cases_string_text.register(suite);
     cases_array_search.register(suite);

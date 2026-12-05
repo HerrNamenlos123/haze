@@ -255,6 +255,17 @@ fn scheduleSearch(s: mut SearchState, now: real, delay: real) {
 }
 
 // Back to a UTF-8 character boundary, so a cut never splits a character.
+// rg hands out a matched line with the file's own line end. CR LF is one
+// character, so endsWith("\n") never sees the LF in it: it is cut as one.
+fn withoutLineEnd(line: str): str {
+    let text = line;
+    while text.endsWith("\r\n") || text.endsWith("\n") || text.endsWith("\r") {
+        let end = text.endsWith("\r\n") ? 2 : 1;
+        text = text.slice(0, text.length - end);
+    }
+    return text;
+}
+
 fn charStart(text: str, at: int): int {
     let i = at;
     while i > 0 && i < text.length && text[i] >= 128 && text[i] < 192 {
@@ -353,10 +364,7 @@ fn acceptSearchLine(s: mut SearchState, line: str, lastIndex: int): int {
     if rel.startsWith("./") {
         rel = rel.slice(2, rel.length);
     }
-    let text = data.lines.text;
-    while text.endsWith("\n") || text.endsWith("\r") {
-        text = text.slice(0, text.length - 1);
-    }
+    let text = withoutLineEnd(data.lines.text);
     let index = searchFileFor(s, rel, lastIndex);
     let file = s.building[index];
     for sub in data.submatches {

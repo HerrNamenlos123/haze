@@ -142,11 +142,11 @@ namespace process {
   // are always piped, so the process can be interacted with while it runs.
   //
   // Each output stream is read either as text or as bytes, by name, call by
-  // call. A text read hands out whole characters only (TextStream): one cut
-  // between two reads, or one the next bytes could still continue, waits
-  // for them, or for the end of the stream. A binary read hands out what
-  // waits first, then everything that came. What goes to stdin is never
-  // converted.
+  // call. A text read hands out every complete code point (TextStream): only
+  // a code point cut between two reads waits for the rest of its bytes, and
+  // a character's code points can come out in different reads (join the
+  // reads before working on characters). A binary read hands out what waits
+  // first, then everything that came. What goes to stdin is never converted.
   export ref struct Process {
     handle: cptr;
     // Set once join() has released the underlying OS handle. Every other

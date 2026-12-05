@@ -314,7 +314,9 @@ export fn parseCurlReply(output: str): HttpReply {
         let block = rest.slice(0, end);
         rest = rest.slice(end + separator, rest.length);
 
-        let lines = block.split("\n");
+        // The block keeps curl's CRLF, which is one character: splitLines
+        // ends a line at either.
+        let lines = splitLines(block);
         let statusLine = lines[0].trim();
         let parts = statusLine.split(" ");
         if parts.length < 2 {

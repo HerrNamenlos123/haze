@@ -44,10 +44,10 @@ string byte access index out of range [7] with length 3
 """);
 
         // A formatted message longer than the 1 KiB buffer is cut short; a
-        // character the cut falls inside is left out, so that e.message is
+        // code point the cut falls inside is left out, so that e.message is
         // still UTF-8 text.
         s.run(
-            "panic messages: a message cut short never ends inside a character",
+            "panic messages: a message cut short never ends inside a code point",
             """
 __c__("
 void hz_t_panic_long(void) {

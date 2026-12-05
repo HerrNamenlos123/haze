@@ -169,11 +169,21 @@ fn main(): int {
     c.str("slice clamps", word.slice(-100, 100), "héllo");
     c.str("slice end before start", word.slice(4, 1), "");
     c.panics("slice inside é", attempt { word.slice(0, 2); "no panic" } recover e { e.message },
-        "str.slice: string offset 2 is inside a character: bytes 1 to 3 are one character");
-    c.panics("slice inside e+accent", attempt { accent.slice(1); "no panic" } recover e { e.message },
-        "str.slice: string offset 1 is inside a character: bytes 0 to 3 are one character");
-    c.panics("slice between two flag halves", attempt { flags.slice(4); "no panic" } recover e { e.message },
-        "str.slice: string offset 4 is inside a character: bytes 0 to 8 are one character");
+        "str.slice: string offset 2 is inside a code point: bytes 1 to 3 are one UTF-8 sequence");
+    c.panics("slice inside a flag's code point", attempt { flags.slice(2); "no panic" } recover e { e.message },
+        "str.slice: string offset 2 is inside a code point: bytes 0 to 4 are one UTF-8 sequence");
+    c.panics("slice ending inside a code point", attempt { flags.slice(4, 15); "no panic" } recover e { e.message },
+        "str.slice: string offset 15 is inside a code point: bytes 12 to 16 are one UTF-8 sequence");
+    // Below a character, slice may cut between its code points.
+    c.str("slice between e and its accent", accent.slice(1), "\\u0301x");
+    c.str("slice up to the accent", accent.slice(0, 1), "e");
+    c.str("slice between two flag halves", flags.slice(4), "🇹🇩🇪");
+    c.str("slice the first flag half", flags.slice(0, 4), "🇦");
+    c.str("slice between CR and LF", "a\\r\\nb".slice(0, 2), "a\\r");
+    c.str("slice from LF", "a\\r\\nb".slice(2), "\\nb");
+    c.str("slice the joiner of an emoji sequence", "👩\\u200D💻".slice(4, 7), "\\u200D");
+    c.str("slice off a skin tone", "👍🏽".slice(4), "🏽");
+    c.int("a cut accent is a character of its own", accent.slice(1).countCharacters(), 2);
 
     // ── split ──
     c.parts("split", "a,b,,c".split(","), ["a", "b", "", "c"]);
@@ -231,7 +241,19 @@ fn main(): int {
     // ── characters ──
     c.str("characterAt", flags.characterAt(8), "🇩🇪");
     c.str("characterAt e+accent", accent.characterAt(0), "é");
-    c.panics("characterAt inside", attempt { flags.characterAt(4); "no panic" } recover e { e.message }, "str.characterAt: string offset 4 is inside a character");
+    c.panics("characterAt inside a code point", attempt { flags.characterAt(2); "no panic" } recover e { e.message }, "str.characterAt: string offset 2 is inside a code point");
+    // Inside a character, the character functions answer as if the text
+    // were cut there (what slice gives), never snapping the offset.
+    c.str("characterAt between two flag halves", flags.characterAt(4), "🇹🇩");
+    c.str("characterAt between two flag halves is the cut text's", flags.characterAt(4), flags.slice(4).characterAt(0));
+    c.str("characterAt the accent", accent.characterAt(1), "\\u0301");
+    c.int("nextCharacterOffset between two flag halves", flags.nextCharacterOffset(4), 12);
+    c.int("nextCharacterOffset from the accent", accent.nextCharacterOffset(1), 3);
+    c.int("previousCharacterOffset between two flag halves", flags.previousCharacterOffset(4), 0);
+    c.int("previousCharacterOffset from the accent", accent.previousCharacterOffset(1), 0);
+    c.int("previousCharacterOffset after a flag half", flags.previousCharacterOffset(12), 8);
+    c.panics("nextCharacterOffset inside a code point", attempt { flags.nextCharacterOffset(1); "no panic" } recover e { e.message }, "str.nextCharacterOffset: string offset 1 is inside a code point");
+    c.panics("previousCharacterOffset inside a code point", attempt { flags.previousCharacterOffset(3); "no panic" } recover e { e.message }, "str.previousCharacterOffset: string offset 3 is inside a code point");
     c.panics("characterAt at the end", attempt { flags.characterAt(16); "no panic" } recover e { e.message }, "str.characterAt: offset 16 is out of range for a string of 16 bytes");
     c.int("nextCharacterOffset", accent.nextCharacterOffset(0), 3);
     c.int("previousCharacterOffset", accent.previousCharacterOffset(3), 0);
@@ -266,7 +288,7 @@ fn main(): int {
 }
 """,
             """
-134 checks, 0 failures
+153 checks, 0 failures
 """);
     }
 }

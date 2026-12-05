@@ -63,8 +63,10 @@ fn pathIsInsideFolder(filepath: str, folder: str): bool {
     if root == "/" {
         return true;
     }
-    let next = filepath.slice(root.length, root.length + 1);
-    return next == "/" || next == "\\";
+    // The byte after the root: a separator, or the root is only a prefix of
+    // a longer name (which may go on with any character, ASCII or not).
+    let next = filepath[root.length];
+    return next == b"/" || next == b"\\";
 }
 
 // `fs.exists` answers with a Result, and a bare `if fs.exists(p)` tests only

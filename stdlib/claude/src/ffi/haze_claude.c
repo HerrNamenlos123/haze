@@ -567,10 +567,10 @@ hzstd_str_t haze_claude_environ_at(hzstd_allocator_t allocator, hzstd_int_t inde
 // empty; the two windows never overlap, so a caller can scan both without
 // seeing any byte twice.
 //
-// Neither window splits a character: the head ends after its last whole
-// character and the tail starts at a code point, so a few bytes at the cuts
-// are in neither (a record cut there is incomplete in both anyway). Not ok
-// when the windows are not UTF-8 text.
+// Neither window splits a code point: the head ends after its last whole code
+// point and the tail starts at one, so up to three bytes at each cut are in
+// neither (a record cut there is incomplete in both anyway). Not ok when the
+// windows are not UTF-8 text.
 haze_claude_head_tail_t haze_claude_read_head_tail(hzstd_allocator_t allocator, hzstd_str_t path,
                                                    hzstd_int_t limit)
 {

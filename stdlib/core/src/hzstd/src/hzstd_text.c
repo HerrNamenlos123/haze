@@ -282,26 +282,34 @@ hzstd_int_t hzstd_text_cluster_end(hzstd_str_t text, hzstd_int_t boundary)
   return length;
 }
 
-_Noreturn static void hzstd_text_panic_inside_character(hzstd_str_t text, hzstd_int_t offset, const char *operation)
+_Noreturn static void hzstd_text_panic_inside_code_point(hzstd_str_t text, hzstd_int_t offset, const char *operation)
 {
-  hzstd_int_t start = hzstd_text_cluster_start(text, offset);
-  hzstd_int_t end = hzstd_text_cluster_end(text, start);
+  hzstd_int_t start = offset;
+  while (start > 0 && HZSTD_TEXT_IS_CONTINUATION(text.data[start])) {
+    start--;
+  }
+  hzstd_int_t end = offset;
+  while (end < text.length && HZSTD_TEXT_IS_CONTINUATION(text.data[end])) {
+    end++;
+  }
   hzstd_panic_fmt_n(2,
-                    "%s: string offset %" PRId64 " is inside a character: bytes %" PRId64 " to %" PRId64
-                    " are one character (a grapheme cluster: the code points that display as one character). Haze "
-                    "addresses text by byte offset and never splits a character. This usually means a character "
-                    "count was used as a byte offset, which only works for ASCII text. Convert counts with "
-                    "countCharacterOffset(n).",
+                    "%s: string offset %" PRId64 " is inside a code point: bytes %" PRId64 " to %" PRId64
+                    " are one UTF-8 sequence. Haze addresses text by byte offset and never splits a code point. "
+                    "This usually means a character count was used as a byte offset, which only works for ASCII "
+                    "text. Convert counts with countCharacterOffset(n).",
                     operation,
                     offset,
                     start,
                     end);
 }
 
-void hzstd_text_require_boundary(hzstd_str_t text, hzstd_int_t offset, const char *operation)
+void hzstd_text_require_code_point_boundary(hzstd_str_t text, hzstd_int_t offset, const char *operation)
 {
-  if (!hzstd_text_is_boundary(text, offset)) {
-    hzstd_text_panic_inside_character(text, offset, operation);
+  hzstd_assert_fmt(offset >= 0 && offset <= text.length,
+                   "internal error: %s checks a code point boundary outside its string",
+                   operation);
+  if (offset < text.length && HZSTD_TEXT_IS_CONTINUATION(text.data[offset])) {
+    hzstd_text_panic_inside_code_point(text, offset, operation);
   }
 }
 
@@ -516,8 +524,8 @@ hzstd_str_t hzstd_text_slice(hzstd_str_t text,
   if (to < from) {
     to = from;
   }
-  hzstd_text_require_boundary(text, from, operation);
-  hzstd_text_require_boundary(text, to, operation);
+  hzstd_text_require_code_point_boundary(text, from, operation);
+  hzstd_text_require_code_point_boundary(text, to, operation);
   return HZSTD_STRING(text.data + from, to - from);
 }
 
@@ -774,7 +782,7 @@ void hzstd_text_require_in_range(hzstd_str_t text, hzstd_int_t offset, hzstd_int
 hzstd_str_t hzstd_text_character_at(hzstd_str_t text, hzstd_int_t offset, const char *operation)
 {
   hzstd_text_require_in_range(text, offset, 0, text.length - 1, operation);
-  hzstd_text_require_boundary(text, offset, operation);
+  hzstd_text_require_code_point_boundary(text, offset, operation);
   hzstd_int_t end = hzstd_text_cluster_end(text, offset);
   return HZSTD_STRING(text.data + offset, end - offset);
 }
@@ -782,14 +790,14 @@ hzstd_str_t hzstd_text_character_at(hzstd_str_t text, hzstd_int_t offset, const 
 hzstd_int_t hzstd_text_next_character_offset(hzstd_str_t text, hzstd_int_t offset, const char *operation)
 {
   hzstd_text_require_in_range(text, offset, 0, text.length - 1, operation);
-  hzstd_text_require_boundary(text, offset, operation);
+  hzstd_text_require_code_point_boundary(text, offset, operation);
   return hzstd_text_cluster_end(text, offset);
 }
 
 hzstd_int_t hzstd_text_previous_character_offset(hzstd_str_t text, hzstd_int_t offset, const char *operation)
 {
   hzstd_text_require_in_range(text, offset, 1, text.length, operation);
-  hzstd_text_require_boundary(text, offset, operation);
+  hzstd_text_require_code_point_boundary(text, offset, operation);
   return hzstd_text_cluster_start(text, offset - 1);
 }
 
@@ -955,75 +963,36 @@ hzstd_text_stream_step_t hzstd_text_stream_decode(hzstd_allocator_t allocator,
                                                   hzstd_bool_t at_start,
                                                   hzstd_bool_t at_end,
                                                   hzstd_bool_t normalize,
-                                                  hzstd_bool_t replace_invalid)
+                                                  hzstd_bool_t replace_invalid,
+                                                  hzstd_bool_t after_cr)
 {
-  hzstd_text_stream_step_t step = { .text = HZSTD_STRING("", 0), .consumed = 0, .invalid_offset = -1 };
-  // A sequence cut off at the end may still be completed by the next bytes.
+  hzstd_text_stream_step_t step = {
+    .text = HZSTD_STRING("", 0), .consumed = 0, .invalid_offset = -1, .after_cr = after_cr
+  };
+  // Every complete code point goes out; only one cut off at the end waits,
+  // because the next bytes may still complete it. A character's code points
+  // may go out in different reads: joined, they are the character again.
   hzstd_int_t decided = at_end ? length : length - hzstd_text_incomplete_tail_length(data, length);
-
+  if (decided == 0) {
+    return step;
+  }
   hzstd_utf8_scan_t scan = hzstd_text_scan_utf8(data, decided);
-  hzstd_str_t text = HZSTD_STRING(data, decided);
-  hzstd_bool_t replaced = false;
-  if (scan.status != hzstd_utf8_status_valid) {
-    if (!replace_invalid) {
-      step.invalid_offset = scan.valid;
-      return step;
-    }
-    text = hzstd_text_decode(allocator, data, decided, false, false, true).text;
-    replaced = true;
+  if (scan.status != hzstd_utf8_status_valid && !replace_invalid) {
+    step.invalid_offset = scan.valid;
+    return step;
   }
-
-  // The last character waits for what follows, unless the stream ended.
-  hzstd_int_t release = at_end ? text.length : hzstd_text_stream_release_length(text.data, text.length, false);
-  hzstd_assert_fmt(release >= 0, "internal error: a decoded stream text is not UTF-8");
-
-  // How many input bytes the released text covers: as many as it has,
-  // unless sequences were replaced, then walked as the replacement did.
-  hzstd_int_t consumed = release;
-  if (replaced) {
-    hzstd_int_t in = 0;
-    hzstd_int_t out = 0;
-    while (out < release) {
-      hzstd_utf8_scan_t rest = hzstd_text_scan_utf8(data + in, decided - in);
-      hzstd_int_t good = rest.valid < release - out ? rest.valid : release - out;
-      in += good;
-      out += good;
-      if (out < release) {
-        in += hzstd_text_invalid_subpart_length(data + in, decided - in);
-        out += 3;
-      }
-    }
-    hzstd_assert_fmt(out == release, "internal error: a stream release point is inside a replacement character");
-    consumed = in;
-  }
-
-  hzstd_text_decode_result_t normalized =
-      hzstd_text_decode(allocator, text.data, release, normalize, normalize && at_start, false);
-  step.text = normalized.text;
-  step.consumed = consumed;
+  // A CR went out as LF at once; the LF of its CR LF is the same line break.
+  hzstd_int_t skip = normalize && after_cr && data[0] == '\n' ? 1 : 0;
+  hzstd_text_decode_result_t decoded =
+      hzstd_text_decode(allocator, data + skip, decided - skip, normalize, normalize && at_start, replace_invalid);
+  step.text = decoded.text;
+  step.consumed = decided;
+  step.after_cr = normalize && data[decided - 1] == '\r';
   return step;
 }
 
 hzstd_int_t hzstd_text_stream_release_length(const char *data, hzstd_int_t length, hzstd_bool_t at_end)
 {
-  hzstd_utf8_scan_t scan = hzstd_text_scan_utf8(data, length);
-  if (scan.status == hzstd_utf8_status_invalid) {
-    return -1;
-  }
-  if (at_end) {
-    return scan.status == hzstd_utf8_status_valid ? length : -1;
-  }
-  hzstd_int_t valid = scan.valid;
-  if (valid == 0) {
-    return 0;
-  }
-  hzstd_str_t text = HZSTD_STRING(data, valid);
-  hzstd_int_t last = hzstd_text_previous_codepoint(text, valid);
-  int32_t c = hzstd_text_codepoint_at(text, last);
-  // Nothing joins a line feed or a control code (GB4); a CR can still be the
-  // first half of CRLF.
-  if (c != '\r' && (c == '\n' || utf8proc_get_property(c)->boundclass == UTF8PROC_BOUNDCLASS_CONTROL)) {
-    return valid;
-  }
-  return hzstd_text_cluster_start(text, valid - 1);
+  hzstd_int_t decided = at_end ? length : length - hzstd_text_incomplete_tail_length(data, length);
+  return hzstd_text_is_valid_utf8(data, decided) ? decided : -1;
 }

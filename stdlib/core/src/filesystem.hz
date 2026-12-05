@@ -575,7 +575,7 @@ export namespace fs {
     // The first `maxBytes` bytes of the file at `path`, or all of it when it
     // is shorter, without reading (or making room for) the rest: what a
     // check of a file's kind by its first bytes needs, however large the
-    // file is. Bytes, not text: the cut can fall inside a character.
+    // file is. Bytes, not text: the cut can fall inside a code point.
     export fn readHead(path: str, maxBytes: int): Result<Bytes, Error> {
         let opened = openReadSized(path);
         if opened is Error {

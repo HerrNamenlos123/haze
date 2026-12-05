@@ -2031,7 +2031,10 @@ hzstd_str_t haze_sdl_getClipboardText(void) {
   // not UTF-8 becomes U+FFFD rather than a str that is not text.
   hzstd_str_t owned = hzstd_str_from_shown_cstr(hzstd_make_heap_allocator(), text);
   SDL_free(text);
-  return owned;
+  // Clipboard text reads like a text file (clipboard.readText does the
+  // same): CRLF and a lone CR become LF, a leading byte order mark goes. The
+  // result is `owned` itself or a view into it when nothing changes.
+  return hzstd_text_decode(hzstd_make_heap_allocator(), owned.data, owned.length, true, true, false).text;
 }
 
 /* Takes a Haze str (pointer + length, NOT null-terminated) rather than a

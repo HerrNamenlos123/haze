@@ -41,6 +41,8 @@ fn runWorkspaceSelfTest(run: mut KeyTestRun): void {
     // yes here, and that is how a file ends up in the wrong project.
     run.checkBool("sibling folder with a shared prefix is NOT inside",
         pathIsInsideFolder("/home/me/proj2/src/App.vue", "/home/me/proj"), false);
+    run.checkBool("sibling folder continuing with a non-ASCII letter is NOT inside",
+        pathIsInsideFolder("/home/me/projé/src/App.vue", "/home/me/proj"), false);
     run.checkBool("unrelated path is not inside",
         pathIsInsideFolder("/etc/hosts", "/home/me/proj"), false);
     run.checkBool("parent is not inside its child",
@@ -49,6 +51,15 @@ fn runWorkspaceSelfTest(run: mut KeyTestRun): void {
         pathIsInsideFolder("/home/me/proj/x.ts", ""), false);
     run.checkBool("everything is inside the filesystem root",
         pathIsInsideFolder("/home/me/proj/x.ts", "/"), true);
+
+    // ── search: a matched line's end ─────────────────────────────────────
+    // CR LF is one character, so it is cut as one; a file with CRLF line
+    // ends gave previews ending in CR LF.
+    run.check("search line ending in LF", withoutLineEnd("let x = 1;\n"), "let x = 1;");
+    run.check("search line ending in CR LF", withoutLineEnd("let x = 1;\r\n"), "let x = 1;");
+    run.check("search line ending in CR", withoutLineEnd("let x = 1;\r"), "let x = 1;");
+    run.check("search line without an end", withoutLineEnd("let x = 1;"), "let x = 1;");
+    run.check("search line keeps its trailing spaces", withoutLineEnd("x  \r\n"), "x  ");
 
     // ── recents ──────────────────────────────────────────────────────────
     let noRecents: []str = [];

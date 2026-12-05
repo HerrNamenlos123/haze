@@ -3,10 +3,10 @@
 //
 // runCaptured cut a child's output at the first NUL byte (it went through a
 // C string), and every read handed out whatever bytes the pipe held as a
-// str: a character split across two writes came out as two invalid halves,
+// str: a code point split across two writes came out as two invalid halves,
 // and bytes that are not UTF-8 became a str. Now the text forms decode
 // (CRLF to LF, the BOM dropped once, InvalidUtf8 for bytes that are not
-// UTF-8) and hold back a character until it is whole; the binary forms hand
+// UTF-8) and hold back a code point until it is whole; the binary forms hand
 // out the bytes as they are, including those a text read refused.
 // ============================================================================
 
@@ -54,14 +54,14 @@ stderr replaced: true
 """);
 
         s.run(
-            "process text: a streamed character waits until it is whole, bytes go on after a refusal",
+            "process text: a streamed code point waits until it is whole, bytes go on after a refusal",
             """
 __c__("#include <stdio.h>\\nstatic void part(const char *bytes, int n) { fwrite(bytes, 1, n, stdout); fflush(stdout); }");
 
 fn main(): int {
     let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
-        // A character and a CR LF cut between writes, then a byte that is not UTF-8.
+        // A code point and a CR LF cut between writes, then a byte that is not UTF-8.
         do unsafe { __c__("part(\\"h\\\\xC3\\", 2);"); };
         time.sleep(0.1);
         do unsafe { __c__("part(\\"\\\\xA9llo\\\\r\\", 5);"); };
