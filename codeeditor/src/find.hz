@@ -257,25 +257,32 @@ fn findAdjacent(doc: text_document.Document, scan: FindScan, origin: Vec2i, forw
     return none;
 }
 
-fn isWordByte(c: u8): bool {
-    return (c >= b"a" && c <= b"z") || (c >= b"A" && c <= b"Z") || (c >= b"0" && c <= b"9")
-        || c == b"_" || c >= 128;
+// Whether the character starting at `offset` is a word character, judged by
+// its first code point: ASCII letters, digits and `_`, and every non-ASCII
+// character.
+fn isWordCharacterAt(text: str, offset: int): bool {
+    if text.codePointAt(offset) >= 0x80 { return true; }
+    let c = text[offset];
+    return (c >= b"a" && c <= b"z") || (c >= b"A" && c <= b"Z") || (c >= b"0" && c <= b"9") || c == b"_";
 }
 
 // The word under byte column `x`, as (start, end); start == end when the
-// column is not on a word. UTF-8 continuation and lead bytes count as word
-// characters, so a word never splits inside a character.
+// column is not on a word. A word is whole characters.
 fn wordRangeAt(text: str, x: int): Vec2i {
-    if x < 0 || x >= text.length || !isWordByte(text[x]) {
+    if x < 0 || x >= text.length || !isWordCharacterAt(text, x) {
         return { x: x, y: x };
     }
     let start = x;
-    while start > 0 && isWordByte(text[start - 1]) {
-        start = start - 1;
+    while start > 0 {
+        let previous = text.previousCharacterOffset(start);
+        if !isWordCharacterAt(text, previous) {
+            break;
+        }
+        start = previous;
     }
     let end = x;
-    while end < text.length && isWordByte(text[end]) {
-        end = end + 1;
+    while end < text.length && isWordCharacterAt(text, end) {
+        end = text.nextCharacterOffset(end);
     }
     return { x: start, y: end };
 }

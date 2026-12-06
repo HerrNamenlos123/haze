@@ -275,6 +275,7 @@ fn runEditorSelfTest(mode: str): int {
     runWorkspaceSelfTest(run);
     runSaveSelfTest(run);
     runCompletionSelfTest(run);
+    runTextWalkSelfTest(run);
     runDiagnosticsSelfTest(run);
 
     if mode == "lsp" {

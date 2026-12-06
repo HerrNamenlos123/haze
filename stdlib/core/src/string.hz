@@ -146,6 +146,14 @@ export opaque ref struct String {
         return this;
     }
 
+    // One code point as its UTF-8 bytes (ByteBuffer.pushCodePoint): the level
+    // below characters, for code that builds text from code points. Panics
+    // unless `value` is a Unicode scalar value.
+    ref mut fn appendCodePoint(value: int) {
+        this._buffer._pushCodePoint(value, "String.appendCodePoint");
+        return this;
+    }
+
     // The values formatted exactly as fmt.format formats them, written
     // straight into this text with nothing allocated but its own growth
     // (ByteBuffer.pushFmt).

@@ -5,6 +5,7 @@
 #include "../include/hzstd_memory.h"
 #include "../include/hzstd_runtime.h"
 #include "../include/hzstd_string.h"
+#include "../include/hzstd_text.h"
 #include "gc/gc.h"
 
 
@@ -34,15 +35,11 @@ static int regex_match_at(const pcre2_code *code, hzstd_str_t text,
   return rc;
 }
 
-/* Where the search goes on after an empty match at `offset`: the start of the
-   next character (one byte on can be inside one). */
-static size_t regex_next_char(hzstd_str_t text, size_t offset) {
-  offset++;
-  while (offset < text.length &&
-         ((unsigned char)text.data[offset] & 0xC0) == 0x80) {
-    offset++;
-  }
-  return offset;
+/* Where the search goes on after an empty match at `offset` (a match ends
+   between code points): the next code point, as PCRE2 itself steps in UTF
+   mode. */
+static size_t regex_after_empty_match(hzstd_str_t text, size_t offset, const char *operation) {
+  return (size_t)hzstd_text_next_code_point_offset(text, (hzstd_int_t)offset, operation);
 }
 
 void hzstd_regex_init_table(hzstd_regex_blob_t *table, size_t table_count) {
@@ -305,7 +302,7 @@ hzstd_str_t hzstd_regex_replace(hzstd_regex_t regex, hzstd_str_t text,
     // Prevent infinite loop on zero-length matches
     if (start == end) {
       if (offset < text.length) {
-        offset = regex_next_char(text, offset);
+        offset = regex_after_empty_match(text, offset, "regex.replace");
       } else {
         break;
       }
@@ -415,7 +412,7 @@ hzstd_regex_find_all(hzstd_allocator_t allocator, hzstd_regex_t regex,
     /* ---- advance offset ---- */
     if (match.span.start == match.span.end) {
       if (offset < text.length) {
-        offset = regex_next_char(text, offset);
+        offset = regex_after_empty_match(text, offset, "regex.findAll");
       } else {
         break;
       }

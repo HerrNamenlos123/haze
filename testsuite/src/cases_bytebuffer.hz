@@ -717,6 +717,65 @@ fn main(): int {
 """,
             255);
 
+        // ── pushCodePoint: one code point as its UTF-8 bytes ────────────────
+        //
+        // The expected bytes are the UTF-8 table's, worked out by hand: every
+        // length's first and last value and both sides of the surrogates. A
+        // value that is no Unicode scalar value panics and writes nothing.
+        s.run(
+            "bytebuffer: pushCodePoint writes a code point's UTF-8 bytes",
+            """
+ref struct Holder { buffer: ByteBuffer; }
+
+fn main(): int {
+    let values: []int = [0, 0x7F, 0x80, 0x7FF, 0x800, 0xD7FF, 0xE000, 0xFFFF, 0x10000, 0x10FFFF];
+    let stackref b = ByteBuffer("a");
+    let stackref m = ByteBuffer.measuring();
+    for (let i = 0; i < values.length; i++) {
+        b.pushCodePoint(values[i]);
+        m.pushCodePoint(values[i]);
+    }
+    b.commit();
+    let text = b.string();
+    let line = String();
+    for (let i = 0; i < text.length; i++) {
+        line.appendFmt(" ", text[i] as int);
+    }
+    fmt.println(f"{text.length} {m.length()}:{line.cloneString()}");
+
+    let stackref f = ByteBuffer.fixed(4, Alloc.heap());
+    f.pushCodePoint(0x1F44D);
+    f.commit();
+    fmt.println(f"fixed {f.string() == "👍"} {f.length()}");
+
+    let h = Holder { buffer: ByteBuffer() };
+    h.buffer.push("x");
+    let bad: []int = [-1, 0xD800, 0xDFFF, 0x110000, int.max];
+    for (let i = 0; i < bad.length; i++) {
+        let message = attempt { h.buffer.pushCodePoint(bad[i]); "no panic" } recover e { e.message };
+        fmt.println(message);
+    }
+    fmt.println(f"after the panics {h.buffer.length()}");
+    let full = Holder { buffer: ByteBuffer.fixed(3, Alloc.heap()) };
+    fmt.println(attempt { full.buffer.pushCodePoint(0x1F44D); "no panic" } recover e { e.message });
+    h.buffer.commit();
+    fmt.println(attempt { h.buffer.pushCodePoint(0x41); "no panic" } recover e { e.message });
+    return 0;
+}
+""",
+            """
+27 26: 97 0 127 194 128 223 191 224 160 128 237 159 191 238 128 128 239 191 191 240 144 128 128 244 143 191 191
+fixed true 4
+ByteBuffer.pushCodePoint: -1 is not a Unicode scalar value (0 to 0x10FFFF, without the surrogates 0xD800 to 0xDFFF)
+ByteBuffer.pushCodePoint: 0xD800 is not a Unicode scalar value (0 to 0x10FFFF, without the surrogates 0xD800 to 0xDFFF)
+ByteBuffer.pushCodePoint: 0xDFFF is not a Unicode scalar value (0 to 0x10FFFF, without the surrogates 0xD800 to 0xDFFF)
+ByteBuffer.pushCodePoint: 0x110000 is not a Unicode scalar value (0 to 0x10FFFF, without the surrogates 0xD800 to 0xDFFF)
+ByteBuffer.pushCodePoint: 0x7FFFFFFFFFFFFFFF is not a Unicode scalar value (0 to 0x10FFFF, without the surrogates 0xD800 to 0xDFFF)
+after the panics 1
+ByteBuffer: this write exceeds the fixed capacity
+ByteBuffer: the buffer is committed and read-only; it cannot be written any more
+""");
+
         // ── Integers are formatted exactly as printf formats them ───────────
         //
         // fmt writes integers digit by digit instead of through snprintf;

@@ -496,6 +496,29 @@ export nocopy opaque struct ByteBuffer {
         this._length += 1;
     }
 
+    // One code point as its UTF-8 bytes. Code points are the level below
+    // characters (str's code point functions): this is for code that builds
+    // text from them, such as a decoder or an escape sequence. Panics, and
+    // writes nothing, unless `value` is a Unicode scalar value (0 to 0x10FFFF
+    // without the surrogates 0xD800 to 0xDFFF).
+    mut fn pushCodePoint(value: int): void :: final {
+        this._pushCodePoint(value, "ByteBuffer.pushCodePoint");
+    }
+
+    // pushCodePoint with the panic naming `operation` (String.appendCodePoint).
+    mut fn _pushCodePoint(value: int, operation: ccstr): void :: final {
+        this._assertBuilding();
+        let n = 0;
+        __c__("n = hzstd_text_code_point_length(value, operation);");
+        if this._measuring {
+            this._length += n;
+            return;
+        }
+        this._makeWritable(this._length + n, false);
+        __c__("hzstd_text_encode_code_point(value, (char*)this->_data + this->_length);");
+        this._length += n;
+    }
+
     // --- Binary writes (build phase) -------------------------------------------
     //
     // Numbers in their in-memory byte order, which on every target Haze builds

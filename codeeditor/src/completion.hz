@@ -37,35 +37,44 @@ export ref struct CompletionEntry {
     replaceStartUtf16: int = -1;
 }
 
-fn isIdentifierByte(byte: u8): bool {
+// Whether the character starting at `offset` can be part of an identifier,
+// judged by its first code point: ASCII letters, digits, `_` and `$`, and
+// every non-ASCII character, since JavaScript identifiers may be non-ASCII
+// and over-including one is better than cutting a word short.
+fn isIdentifierCharacterAt(text: str, offset: int): bool {
+    if text.codePointAt(offset) >= 0x80 { return true; }
+    let byte = text[offset];
     if byte >= b"a" && byte <= b"z" { return true; }
     if byte >= b"A" && byte <= b"Z" { return true; }
     if byte >= b"0" && byte <= b"9" { return true; }
-    if byte == b"_" || byte == b"$" { return true; }
-    // Any byte of a multi-byte character: JavaScript identifiers may be
-    // non-ASCII, and cutting one in half would be worse than over-including.
-    return byte >= 0x80;
+    return byte == b"_" || byte == b"$";
 }
 
 // Byte column where the identifier that ends at `column` starts -- `column`
 // itself when the character before it is not part of one.
 fn identifierStartBefore(lineText: str, column: int): int {
     let start = column;
-    while start > 0 && isIdentifierByte(lineText[start - 1]) {
-        start = start - 1;
+    while start > 0 {
+        let previous = lineText.previousCharacterOffset(start);
+        if !isIdentifierCharacterAt(lineText, previous) {
+            break;
+        }
+        start = previous;
     }
     return start;
 }
 
-// Whether every byte of lineText[first, end) belongs to an identifier.
+// Whether every character of lineText[first, end) belongs to an identifier.
 fn isIdentifierRange(lineText: str, first: int, end: int): bool {
     if first < 0 || end > lineText.length || first > end {
         return false;
     }
-    for (let i = first; i < end; i++) {
-        if !isIdentifierByte(lineText[i]) {
+    let at = first;
+    while at < end {
+        if !isIdentifierCharacterAt(lineText, at) {
             return false;
         }
+        at = lineText.nextCharacterOffset(at);
     }
     return true;
 }

@@ -30,9 +30,6 @@ fn isIdentStart(b: u8): bool {
 fn isIdentPart(b: u8): bool {
     return (b >= b"a" && b <= b"z") || (b >= b"A" && b <= b"Z") || b == b"_" || (b >= b"0" && b <= b"9");
 }
-// Does `b` start a character? ASCII bytes and UTF-8 lead bytes do; UTF-8
-// continuation bytes (0b10xxxxxx) do not. Columns count characters.
-fn isCharStart(b: u8): bool { return b < 128 || b >= 192; }
 fn isSpace(b: u8): bool { return b == b" " || b == b"\t" || b == b"\r" || b == b"\n"; }
 
 // ---------------------------------------------------------------------------
@@ -91,11 +88,11 @@ export ref struct Lexer {
 
     // Advance one byte, maintaining line/col.
     //
-    // Columns count CHARACTERS, not bytes, to match the reference parser (which
-    // works on decoded text). Only the first byte of a UTF-8 sequence advances
-    // the column; continuation bytes (0b10xxxxxx) do not. Without this, any line
-    // containing a non-ASCII character — an em-dash in a string literal is
-    // enough — shifts every column after it.
+    // Columns count CODE POINTS, not bytes, to match the reference parser
+    // (which works on decoded text): only the byte where a code point starts
+    // advances the column. Without this, any line containing a non-ASCII
+    // character (a dash in a string literal is enough) shifts every column
+    // after it.
     mut fn bump() {
         if this.pos >= this.src.length { return; }
         let c = this.src[this.pos];
@@ -103,11 +100,9 @@ export ref struct Lexer {
             this.line++;
             this.col = 0;
         }
-        else if isCharStart(c) {
-            // Count CODEPOINTS: every byte that starts a UTF-8 sequence
-            // advances the column by one, continuation bytes (0b10xxxxxx) by
-            // none. Verified against the reference on a non-BMP case
-            // ("a🇦🇹b"), where a 4-byte codepoint still counts as ONE column.
+        else if this.src.isCodePointBoundary(this.pos) {
+            // Verified against the reference on a non-BMP case ("a🇦🇹b"),
+            // where a 4-byte code point still counts as ONE column.
             this.col++;
         }
         this.pos++;
@@ -165,7 +160,7 @@ export ref struct Lexer {
                 p += 2;
                 col += 2;
                 while p < n && s[p] != b"\n" {
-                    if isCharStart(s[p]) { col++; }
+                    if s.isCodePointBoundary(p) { col++; }
                     p++;
                 }
                 continue;
@@ -185,7 +180,7 @@ export ref struct Lexer {
                     line++;
                     col = 0;
                 }
-                else if isCharStart(e) {
+                else if s.isCodePointBoundary(p) {
                     col++;
                 }
                 p++;
@@ -646,7 +641,7 @@ export ref struct Lexer {
 
         // The Invalid token covers the whole code point: the parser cuts
         // token text out of the source, and a cut never splits a code point.
-        while this.pos < this.src.length && !isCharStart(this.src[this.pos]) { this.bump(); }
+        while this.pos < this.src.length && !this.src.isCodePointBoundary(this.pos) { this.bump(); }
         this.error("Unexpected character", startLine, startCol);
         this.push(TK.Invalid, start, startLine, startCol);
     }

@@ -188,8 +188,17 @@ hzstd_int_t hzstd_text_previous_code_point_offset(hzstd_str_t text, hzstd_int_t 
 // Whether `offset` is a code point boundary; false outside [0, length].
 hzstd_bool_t hzstd_text_is_code_point_boundary(hzstd_str_t text, hzstd_int_t offset);
 hzstd_int_t hzstd_text_count_code_points(hzstd_str_t text);
-// The code point's UTF-8 text; panics unless `value` is a Unicode scalar value
-// (0 to 0x10FFFF without the surrogates 0xD800 to 0xDFFF).
+// Whether `value` is a Unicode scalar value: 0 to 0x10FFFF without the
+// surrogates 0xD800 to 0xDFFF, the values a code point function takes.
+hzstd_bool_t hzstd_text_is_scalar_value(hzstd_int_t value);
+// The number of UTF-8 bytes of `value` (1 to 4); panics, naming `operation`,
+// unless it is a Unicode scalar value (0 to 0x10FFFF without the surrogates
+// 0xD800 to 0xDFFF).
+hzstd_int_t hzstd_text_code_point_length(hzstd_int_t value, const char *operation);
+// Writes the UTF-8 bytes of `value` to `out`, as many as
+// hzstd_text_code_point_length gave, which must have checked `value` first.
+void hzstd_text_encode_code_point(hzstd_int_t value, char *out);
+// The code point's UTF-8 text; panics as hzstd_text_code_point_length does.
 hzstd_str_t hzstd_text_from_code_point(hzstd_allocator_t allocator, hzstd_int_t value);
 
 // ── Alphabetical order (text/haze_collation.c) ───────────────────────────────

@@ -426,12 +426,7 @@ let isWordPositionAt = (pos: Vec2i): bool => {
     if pos.x < 0 || pos.x >= lineText.length {
         return false;
     }
-    let byte = lineText[pos.x];
-    if byte >= b"a" && byte <= b"z" { return true; }
-    if byte >= b"A" && byte <= b"Z" { return true; }
-    if byte >= b"0" && byte <= b"9" { return true; }
-    if byte == b"_" || byte == b"$" { return true; }
-    return byte >= 0x80;
+    return isIdentifierCharacterAt(lineText, pos.x);
 };
 
 let pointerInsideEditor = (pointer: Vec2): bool => {
@@ -1196,7 +1191,7 @@ let completeAfterTyping = (typed: str) => {
         startCompletion(".", false);
         return;
     }
-    if !completion.active && isIdentifierByte(typed[typed.length - 1]) {
+    if !completion.active && isIdentifierCharacterAt(typed, typed.previousCharacterOffset(typed.length)) {
         startCompletion("", false);
     }
 };

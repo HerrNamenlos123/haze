@@ -219,12 +219,24 @@ fn main(): int {
     st.append(33 as u8);
     c.bool("append ASCII", st == "xéy!", true);
 
+    // A whole code point goes in as its UTF-8 bytes; anything else panics.
+    let cp = String("a");
+    cp.appendCodePoint(0xE9).appendCodePoint(0x301).appendCodePoint(0x1F44D).appendCodePoint(0x41);
+    c.bool("appendCodePoint", cp == "aé\\u0301👍A", true);
+    c.int("appendCodePoint length", cp.length(), 10);
+    c.panics("appendCodePoint a surrogate", attempt { cp.appendCodePoint(0xDC00); "no panic" } recover e { e.message }, "String.appendCodePoint: 0xDC00 is not a Unicode scalar value");
+    c.panics("appendCodePoint negative", attempt { cp.appendCodePoint(-5); "no panic" } recover e { e.message }, "String.appendCodePoint: -5 is not a Unicode scalar value");
+    c.panics("appendCodePoint above Unicode", attempt { cp.appendCodePoint(0x110000); "no panic" } recover e { e.message }, "String.appendCodePoint: 0x110000 is not a Unicode scalar value");
+    c.int("appendCodePoint panics write nothing", cp.length(), 10);
+    cp.commit();
+    c.panics("appendCodePoint after commit", attempt { cp.appendCodePoint(0x41); "no panic" } recover e { e.message }, "ByteBuffer: the buffer is committed");
+
     fmt.println(f"{c.count} checks, {c.failures} failures");
     return 0;
 }
 """,
             """
-92 checks, 0 failures
+99 checks, 0 failures
 """);
     }
 }

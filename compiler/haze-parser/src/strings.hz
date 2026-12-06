@@ -8,8 +8,7 @@
 //   3. Trim exactly one trailing newline plus the indentation before it.
 //   4. Unescape: \b \t \n \f \r \\ \" \xHH \uHHHH \UHHHHHHHH and octal \0-\377.
 //
-// Output is UTF-8; \u / \U escapes are encoded as UTF-8 byte sequences, which is
-// what the reference produces once its UTF-16 string is written out as JSON.
+// Output is UTF-8; \u / \U escapes are code points, written as their UTF-8.
 //
 // The AST output never materialises an unescaped value: JsonWriter's
 // unescapedString (json.hz) decodes and escapes for JSON in one pass, using the
@@ -43,29 +42,6 @@ fn appendByte(out: mut stackref ByteBuffer, v: int) {
     if v >= 0 && v <= 255 {
         out.push(v as u8);
     }
-}
-
-// Append a Unicode code point as UTF-8.
-fn appendCodepoint(out: mut stackref ByteBuffer, cp: int) {
-    if cp < 0x80 {
-        appendByte(out, cp);
-        return;
-    }
-    if cp < 0x800 {
-        appendByte(out, 0xC0 + cp / 64);
-        appendByte(out, 0x80 + cp % 64);
-        return;
-    }
-    if cp < 0x10000 {
-        appendByte(out, 0xE0 + cp / 4096);
-        appendByte(out, 0x80 + (cp / 64) % 64);
-        appendByte(out, 0x80 + cp % 64);
-        return;
-    }
-    appendByte(out, 0xF0 + cp / 262144);
-    appendByte(out, 0x80 + (cp / 4096) % 64);
-    appendByte(out, 0x80 + (cp / 64) % 64);
-    appendByte(out, 0x80 + cp % 64);
 }
 
 // Strip leading/trailing newline + indentation, per the reference.
@@ -127,12 +103,20 @@ export fn unescapeString(raw: str): str | none {
         }
         else if n == b"u" {
             let v = hexRun(s, i + 1, 4);
-            if v >= 0 { appendCodepoint(out, v); i += 5; }
+            if v >= 0 {
+                if !str.isScalarValue(v) { return none; }
+                out.pushCodePoint(v);
+                i += 5;
+            }
             else { appendByte(out, 92); appendByte(out, n as int); i++; }
         }
         else if n == b"U" {
             let v = hexRun(s, i + 1, 8);
-            if v >= 0 { appendCodepoint(out, v); i += 9; }
+            if v >= 0 {
+                if !str.isScalarValue(v) { return none; }
+                out.pushCodePoint(v);
+                i += 9;
+            }
             else { appendByte(out, 92); appendByte(out, n as int); i++; }
         }
         else if isOctalDigit(n) {

@@ -876,41 +876,61 @@ hzstd_int_t hzstd_text_count_code_points(hzstd_str_t text)
   return count;
 }
 
-hzstd_str_t hzstd_text_from_code_point(hzstd_allocator_t allocator, hzstd_int_t value)
+hzstd_bool_t hzstd_text_is_scalar_value(hzstd_int_t value)
+{
+  return value >= 0 && value <= 0x10FFFF && !(value >= 0xD800 && value <= 0xDFFF);
+}
+
+hzstd_int_t hzstd_text_code_point_length(hzstd_int_t value, const char *operation)
 {
   if (value < 0) {
-    hzstd_panic_fmt("str.fromCodePoint: %" PRId64 " is not a Unicode scalar value (0 to 0x10FFFF, without "
+    hzstd_panic_fmt("%s: %" PRId64 " is not a Unicode scalar value (0 to 0x10FFFF, without "
                     "the surrogates 0xD800 to 0xDFFF)",
+                    operation,
                     value);
   }
-  if (value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF)) {
-    hzstd_panic_fmt("str.fromCodePoint: 0x%" PRIX64 " is not a Unicode scalar value (0 to 0x10FFFF, without "
+  if (!hzstd_text_is_scalar_value(value)) {
+    hzstd_panic_fmt("%s: 0x%" PRIX64 " is not a Unicode scalar value (0 to 0x10FFFF, without "
                     "the surrogates 0xD800 to 0xDFFF)",
+                    operation,
                     (uint64_t)value);
   }
-  char buffer[4];
-  hzstd_int_t length;
   if (value < 0x80) {
-    buffer[0] = (char)value;
-    length = 1;
-  } else if (value < 0x800) {
-    buffer[0] = (char)(0xC0 | (value >> 6));
-    buffer[1] = (char)(0x80 | (value & 0x3F));
-    length = 2;
-  } else if (value < 0x10000) {
-    buffer[0] = (char)(0xE0 | (value >> 12));
-    buffer[1] = (char)(0x80 | ((value >> 6) & 0x3F));
-    buffer[2] = (char)(0x80 | (value & 0x3F));
-    length = 3;
-  } else {
-    buffer[0] = (char)(0xF0 | (value >> 18));
-    buffer[1] = (char)(0x80 | ((value >> 12) & 0x3F));
-    buffer[2] = (char)(0x80 | ((value >> 6) & 0x3F));
-    buffer[3] = (char)(0x80 | (value & 0x3F));
-    length = 4;
+    return 1;
   }
+  if (value < 0x800) {
+    return 2;
+  }
+  if (value < 0x10000) {
+    return 3;
+  }
+  return 4;
+}
+
+void hzstd_text_encode_code_point(hzstd_int_t value, char *out)
+{
+  if (value < 0x80) {
+    out[0] = (char)value;
+  } else if (value < 0x800) {
+    out[0] = (char)(0xC0 | (value >> 6));
+    out[1] = (char)(0x80 | (value & 0x3F));
+  } else if (value < 0x10000) {
+    out[0] = (char)(0xE0 | (value >> 12));
+    out[1] = (char)(0x80 | ((value >> 6) & 0x3F));
+    out[2] = (char)(0x80 | (value & 0x3F));
+  } else {
+    out[0] = (char)(0xF0 | (value >> 18));
+    out[1] = (char)(0x80 | ((value >> 12) & 0x3F));
+    out[2] = (char)(0x80 | ((value >> 6) & 0x3F));
+    out[3] = (char)(0x80 | (value & 0x3F));
+  }
+}
+
+hzstd_str_t hzstd_text_from_code_point(hzstd_allocator_t allocator, hzstd_int_t value)
+{
+  hzstd_int_t length = hzstd_text_code_point_length(value, "str.fromCodePoint");
   char *text = hzstd_text_allocate(allocator, length);
-  memcpy(text, buffer, (size_t)length);
+  hzstd_text_encode_code_point(value, text);
   return HZSTD_STRING(text, length);
 }
 

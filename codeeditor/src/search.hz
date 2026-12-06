@@ -254,7 +254,6 @@ fn scheduleSearch(s: mut SearchState, now: real, delay: real) {
     s.dueAt = now + delay;
 }
 
-// Back to a UTF-8 character boundary, so a cut never splits a character.
 // rg hands out a matched line with the file's own line end. CR LF is one
 // character, so endsWith("\n") never sees the LF in it: it is cut as one.
 fn withoutLineEnd(line: str): str {
@@ -266,14 +265,6 @@ fn withoutLineEnd(line: str): str {
     return text;
 }
 
-fn charStart(text: str, at: int): int {
-    let i = at;
-    while i > 0 && i < text.length && text[i] >= 128 && text[i] < 192 {
-        i = i - 1;
-    }
-    return i;
-}
-
 fn previewMatch(text: str, line: int, start: int, end: int): SearchMatch {
     // VS Code's preview: no leading indentation, a bounded run-up to the
     // match, and the rest of the line cut short.
@@ -281,14 +272,22 @@ fn previewMatch(text: str, line: int, start: int, end: int): SearchMatch {
     while lead < start && (text[lead] == b" " || text[lead] == b"\t") {
         lead = lead + 1;
     }
+    // Both cuts fall between characters: back from the match over whole
+    // characters until about 30 bytes are kept, and forward over at most
+    // about 200.
     let cut = lead;
     let ellipsis = "";
     if start - cut > 40 {
-        cut = charStart(text, start - 30);
+        cut = start;
+        while start - cut < 30 && cut > lead {
+            cut = text.previousCharacterOffset(cut);
+        }
         ellipsis = "...";
     }
-    let to = end + 200;
-    if to >= text.length { to = text.length; } else { to = charStart(text, to); }
+    let to = end;
+    while to < text.length && to - end < 200 {
+        to = text.nextCharacterOffset(to);
+    }
     return SearchMatch {
         line: line,
         start: start,

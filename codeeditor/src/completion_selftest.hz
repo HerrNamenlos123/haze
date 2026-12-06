@@ -27,6 +27,11 @@ fn runCompletionSelfTest(run: mut KeyTestRun): void {
     run.checkBool("a dot breaks the range", isIdentifierRange("obj.alpha", 2, 9), false);
     run.checkBool("an empty range is fine", isIdentifierRange("obj.", 4, 4), true);
     run.checkBool("a range past the line is not", isIdentifierRange("obj", 2, 9), false);
+    // Whole characters: a non-ASCII word is one identifier, and a combining
+    // mark belongs to the character it follows, here a dash.
+    run.check("a non-ASCII identifier", f"{identifierStartBefore("x = naïve", 10)}", "4");
+    run.check("an accented dash ends the word", f"{identifierStartBefore("a-\u0301b", 5)}", "4");
+    run.checkBool("a non-ASCII range", isIdentifierRange("x = naïve", 4, 10), true);
 
     // ── Matching ─────────────────────────────────────────────────────────
     run.checkBool("a camelCase hump starts a match", completionScore("st", "useState") >= 0, true);

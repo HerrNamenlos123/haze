@@ -329,13 +329,19 @@ fn main(): int {
     c.panics("fromCodePoint the last surrogate", attempt { str.fromCodePoint(0xDFFF); "no panic" } recover e { e.message }, "str.fromCodePoint: 0xDFFF is not a Unicode scalar value");
     c.panics("fromCodePoint above Unicode", attempt { str.fromCodePoint(0x110000); "no panic" } recover e { e.message }, "str.fromCodePoint: 0x110000 is not a Unicode scalar value");
     c.panics("fromCodePoint negative", attempt { str.fromCodePoint(-1); "no panic" } recover e { e.message }, "str.fromCodePoint: -1 is not a Unicode scalar value");
+    // isScalarValue: exactly the values fromCodePoint takes.
+    let scalars: []int = [-1, 0, 0xD7FF, 0xD800, 0xDFFF, 0xE000, 0x10FFFF, 0x110000, int.max, int.min];
+    let isScalar: []bool = [false, true, true, false, false, true, true, false, false, false];
+    for (let i = 0; i < scalars.length; i++) {
+        c.bool(f"isScalarValue {scalars[i]}", str.isScalarValue(scalars[i]), isScalar[i]);
+    }
 
     fmt.println(f"{c.count} checks, {c.failures} failures");
     return 0;
 }
 """,
             """
-208 checks, 0 failures
+218 checks, 0 failures
 """);
     }
 }

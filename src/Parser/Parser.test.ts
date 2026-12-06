@@ -708,6 +708,7 @@ describe("string literals are UTF-8 text, in both parsers", () => {
     ["starts with a combining mark (literal)", '"́x"', "́x"],
     ["f-string text", String.raw`f"\xC3\xA9{x}"`, "é"],
     ["an escaped U+FEFF", String.raw`"\xEF\xBB\xBFx"`, "\uFEFFx"],
+    ["\\u after escaped bytes", String.raw`"\xC3\xA9\u00E9"`, "éé"],
   ];
 
   for (const [name, literal, value] of accepted) {
@@ -728,6 +729,11 @@ describe("string literals are UTF-8 text, in both parsers", () => {
     ["a \\U past U+10FFFF", String.raw`"\U00110000"`, "no code point at all"],
     ["an octal escape past one byte", String.raw`"\777"`, "larger than one byte"],
     ["a cut-off character in f-string text", String.raw`f"\xC3{x}"`, "end inside a UTF-8 character"],
+    // A sequence is not UTF-8 from its first wrong byte on, cut off or not.
+    ["a cut-off overlong form", String.raw`"\xE0\x80"`, "are not UTF-8"],
+    ["a cut-off surrogate", String.raw`"\xED\xA0"`, "are not UTF-8"],
+    ["a \\u after a cut-off character", String.raw`"\xC3\u00E9"`, "end inside a UTF-8 character"],
+    ["the first problem stands", String.raw`"\xFF\xC3"`, "are not UTF-8"],
   ];
 
   for (const [name, literal, problem] of rejected) {

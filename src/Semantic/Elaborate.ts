@@ -18312,16 +18312,22 @@ export class SemanticElaborator {
       );
     }
 
-    // str.fromByte(u8) (ASCII only) and str.fromCodePoint(int) (a code
-    // point, the level below characters: see the str code point methods).
+    // str.fromByte(u8) (ASCII only), str.fromCodePoint(int) (a code point,
+    // the level below characters: see the str code point methods) and
+    // str.isScalarValue(int) (whether fromCodePoint takes the value).
     if (
       datatypeValue.primitive === EPrimitive.str &&
-      (name === "fromByte" || name === "fromCodePoint")
+      (name === "fromByte" ||
+        name === "fromCodePoint" ||
+        name === "isScalarValue")
     ) {
       const fromByte = name === "fromByte";
-      const funcname = fromByte
-        ? "__hz_str_from_byte"
-        : "__hz_str_from_code_point";
+      const isScalarValue = name === "isScalarValue";
+      const funcname = {
+        fromByte: "__hz_str_from_byte",
+        fromCodePoint: "__hz_str_from_code_point",
+        isScalarValue: "__hz_str_is_scalar_value",
+      }[name];
 
       let [func, funcId] = [null, null] as [
         Semantic.FunctionSymbol | null,
@@ -18341,7 +18347,9 @@ export class SemanticElaborator {
               type: fromByte ? this.sr.b.u8Type() : this.sr.b.intType(),
             },
           ],
-          returnType: this.sr.b.strType(),
+          returnType: isScalarValue
+            ? this.sr.b.boolType()
+            : this.sr.b.strType(),
           requires: {
             final: true,
             pure: false,
@@ -18355,7 +18363,9 @@ export class SemanticElaborator {
         const cFunction = fromByte
           ? "hzstd_text_from_byte"
           : "hzstd_text_from_code_point";
-        const code = `__c__("return ${cFunction}(hzstd_make_heap_allocator(), value);");`;
+        const code = isScalarValue
+          ? `__c__("return hzstd_text_is_scalar_value(value);");`
+          : `__c__("return ${cFunction}(hzstd_make_heap_allocator(), value);");`;
 
         [func, funcId] = this.sr.b.syntheticFunctionFromCode({
           functionTypeId: functionType,

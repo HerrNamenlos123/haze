@@ -170,14 +170,13 @@ enum CharClass {
 // digits and `_` are Word, ASCII space, tab, LF and CR and the Unicode
 // space separators are Whitespace, other ASCII is Punctuation, and every
 // other character (letters, marks, ideographs, emoji) is Word, so a word
-// motion crosses "naïve" and "日本語" whole. Reads the first code point's
-// UTF-8 bytes. An offset outside the text is Punctuation.
+// motion crosses "naïve" and "日本語" whole. Judged by the character's first
+// code point. An offset outside the text is Punctuation.
 fn classifyAt(text: str, offset: int): CharClass {
-    let length = text.length;
-    if offset < 0 || offset >= length {
+    if offset < 0 || offset >= text.length {
         return CharClass.Punctuation;
     }
-    let first = text[offset] as int;
+    let first = text.codePointAt(offset);
     if first == 32 || first == 9 || first == 10 || first == 13 {
         return CharClass.Whitespace;
     }
@@ -190,20 +189,8 @@ fn classifyAt(text: str, offset: int): CharClass {
         }
         return CharClass.Punctuation;
     }
-    let second = offset + 1 < length ? text[offset + 1] as int : 0;
-    let third = offset + 2 < length ? text[offset + 2] as int : 0;
-    // U+00A0 (C2 A0).
-    if first == 0xC2 && second == 0xA0 {
-        return CharClass.Whitespace;
-    }
-    if first == 0xE2 && second == 0x80 {
-        // U+2000..U+200A (including U+2007) and U+202F.
-        if (third >= 0x80 && third <= 0x8A) || third == 0xAF {
-            return CharClass.Whitespace;
-        }
-    }
-    // U+3000 (E3 80 80).
-    if first == 0xE3 && second == 0x80 && third == 0x80 {
+    // U+00A0, U+2000 to U+200A, U+202F and U+3000.
+    if first == 0xA0 || (first >= 0x2000 && first <= 0x200A) || first == 0x202F || first == 0x3000 {
         return CharClass.Whitespace;
     }
     return CharClass.Word;

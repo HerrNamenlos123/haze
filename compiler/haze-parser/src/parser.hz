@@ -102,7 +102,7 @@ ref struct Parser {
             src: src,
             filename: filename,
             toks: toks,
-            w: JsonWriter { buf: ByteBuffer(src.length * 10 + 4096) },
+            w: JsonWriter { buf: ByteBuffer(src.length * 10 + 4096), escapes: TextStream { options: { normalize: false } } },
         };
         p.stack.reserve(64);
         return p;

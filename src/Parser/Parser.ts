@@ -3763,10 +3763,10 @@ class ASTBuilder extends HazeParserListener {
     // --- unescape ---
 
     // A literal's value is UTF-8 text. `\x` and octal escapes are raw bytes:
-    // those above 0x7F wait in `pending` until they make one whole UTF-8
-    // character. `\u` / `\U` name a code point, which goes through the same
-    // path as its UTF-8 bytes. The native parser (json.hz, JsonWriter) applies
-    // the same rules.
+    // those above 0x7F go through a streaming decoder, which hands out each
+    // code point once its bytes are whole. `\u` / `\U` name a code point.
+    // The first problem stands. The native parser (json.hz, JsonWriter)
+    // applies the same rules with a TextStream.
     const notValidText = (problem: string) =>
       new CompilerError(
         `This string literal is not valid text: ${problem}`,
@@ -3774,10 +3774,13 @@ class ASTBuilder extends HazeParserListener {
         HazeErrorCode.StringLiteralNotValidText
       );
     let out = "";
-    const pending: number[] = [];
-    let pendingNeed = 0;
+    // ignoreBOM keeps an escaped U+FEFF, which the decoder would otherwise
+    // drop.
+    const escapes = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    // Escaped bytes are waiting in `escapes` for the rest of their code point.
+    let pending = false;
     const requireWholeCharacter = () => {
-      if (pending.length > 0) {
+      if (pending) {
         throw notValidText("its escaped bytes end inside a UTF-8 character");
       }
     };
@@ -3790,33 +3793,14 @@ class ASTBuilder extends HazeParserListener {
         out += String.fromCharCode(v);
         return;
       }
-      if (pending.length === 0) {
-        if (v >= 0xc2 && v <= 0xdf) {
-          pendingNeed = 2;
-        } else if (v >= 0xe0 && v <= 0xef) {
-          pendingNeed = 3;
-        } else if (v >= 0xf0 && v <= 0xf4) {
-          pendingNeed = 4;
-        } else {
-          throw notValidText("its escaped bytes are not UTF-8");
-        }
-      } else if (v > 0xbf) {
-        throw notValidText("its escaped bytes are not UTF-8");
-      }
-      pending.push(v);
-      if (pending.length < pendingNeed) {
-        return;
-      }
+      let text: string;
       try {
-        // Overlong forms and surrogates are not UTF-8 either. ignoreBOM keeps
-        // an escaped U+FEFF, which the decoder would otherwise drop.
-        out += new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-          new Uint8Array(pending)
-        );
+        text = escapes.decode(new Uint8Array([v]), { stream: true });
       } catch {
         throw notValidText("its escaped bytes are not UTF-8");
       }
-      pending.length = 0;
+      out += text;
+      pending = text.length === 0;
     };
     const escapedCodepoint = (cp: number) => {
       if ((cp >= 0xd8_00 && cp <= 0xdf_ff) || cp > 0x10_ff_ff) {
@@ -3824,9 +3808,12 @@ class ASTBuilder extends HazeParserListener {
           "a \\u escape names a surrogate or no code point at all"
         );
       }
-      for (const b of new TextEncoder().encode(String.fromCodePoint(cp))) {
-        escapedByte(b);
+      if (cp < 0x80) {
+        escapedByte(cp);
+        return;
       }
+      requireWholeCharacter();
+      out += String.fromCodePoint(cp);
     };
 
     for (let i = 0; i < raw.length; i++) {

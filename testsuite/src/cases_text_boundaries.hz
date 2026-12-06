@@ -43,32 +43,6 @@ fn hexValue(s: str): int {
     return v;
 }
 
-fn pushByte(out: mut stackref ByteBuffer, v: int) {
-    if v >= 0 && v <= 255 {
-        out.push(v as u8);
-        return;
-    }
-    sys.panic("not a byte");
-}
-
-fn appendCodepoint(out: mut stackref ByteBuffer, cp: int) {
-    if cp < 0x80 {
-        pushByte(out, cp);
-    } else if cp < 0x800 {
-        pushByte(out, (0xC0 + cp / 64));
-        pushByte(out, (0x80 + cp % 64));
-    } else if cp < 0x10000 {
-        pushByte(out, (0xE0 + cp / 4096));
-        pushByte(out, (0x80 + (cp / 64) % 64));
-        pushByte(out, (0x80 + cp % 64));
-    } else {
-        pushByte(out, (0xF0 + cp / 262144));
-        pushByte(out, (0x80 + (cp / 4096) % 64));
-        pushByte(out, (0x80 + (cp / 64) % 64));
-        pushByte(out, (0x80 + cp % 64));
-    }
-}
-
 fn foundAt(found: int | none, expected: int): bool {
     if let at = found {
         return at == expected;
@@ -261,7 +235,7 @@ fn conformance(): int {
             } else if token.length > 0 {
                 starts.push(buffer.length());
                 codePoints.push(hexValue(token));
-                appendCodepoint(buffer, hexValue(token));
+                buffer.pushCodePoint(hexValue(token));
             }
         }
         buffer.commit();
@@ -305,7 +279,7 @@ fn randomStrings(): int {
             let codePoint = alphabet[random.next(alphabet.length)];
             starts.push(buffer.length());
             codePoints.push(codePoint);
-            appendCodepoint(buffer, codePoint);
+            buffer.pushCodePoint(codePoint);
         }
         buffer.commit();
         let text = buffer.string();

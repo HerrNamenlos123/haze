@@ -32,13 +32,11 @@ const HEX_DIGITS: str = "0123456789abcdef";
 export nocopy struct JsonWriter {
     buf: ByteBuffer;
 
-    // Escaped bytes above 0x7F (`\x`, octal, a `\u` code point's UTF-8)
-    // wait here until they make one whole UTF-8 character, which then goes
-    // out as text: a string literal's value is UTF-8, or the literal is an
-    // error (`literalProblem`, set by the string being written).
-    pending: [4]u8 = [0, 0, 0, 0];
-    pendingCount: int = 0;
-    pendingNeed: int = 0;
+    // Escaped bytes above 0x7F (`\x`, octal) go through this stream, which
+    // hands out each code point once its bytes are whole: a string literal's
+    // value is UTF-8, or the literal is an error (`literalProblem`, set by the
+    // string being written; the first problem stands). Not normalizing.
+    escapes: TextStream;
     literalProblem: str = "";
 
     fn length(): int {
@@ -204,15 +202,30 @@ export nocopy struct JsonWriter {
         }
     }
 
+    // The string literal being written is not text; the first reason stands.
+    mut fn literalIsNotText(problem: str) {
+        if this.literalProblem.length == 0 {
+            this.literalProblem = problem;
+        }
+    }
+
     // One decoded byte of a string literal, escaped. `\x` and octal escapes
     // denote raw bytes; an octal value past 255 (`\777`) is no byte at all.
     mut fn escapedByte(v: int) {
         if v > 255 {
-            this.literalProblem = "an octal escape is larger than one byte (\\377)";
+            this.literalIsNotText("an octal escape is larger than one byte (\\377)");
             return;
         }
         if v >= 128 && v <= 255 {
-            this.pendingByte(v as u8);
+            let decoded = this.escapes.decode(Bytes(v as u8));
+            if decoded {
+                let text: str = decoded;
+                this.buf.push(text);
+            }
+            else {
+                this.literalIsNotText("its escaped bytes are not UTF-8");
+                this.escapes.takePending();
+            }
             return;
         }
         this.requireWholeCharacter();
@@ -226,80 +239,26 @@ export nocopy struct JsonWriter {
         }
     }
 
-    // An escaped byte above 0x7F: kept until its character is whole.
-    mut fn pendingByte(v: u8) {
-        if this.pendingCount == 0 {
-            if v >= 0xC2 && v <= 0xDF { this.pendingNeed = 2; }
-            else if v >= 0xE0 && v <= 0xEF { this.pendingNeed = 3; }
-            else if v >= 0xF0 && v <= 0xF4 { this.pendingNeed = 4; }
-            else {
-                this.literalProblem = "its escaped bytes are not UTF-8";
-                return;
-            }
-            this.pending[0] = v;
-            this.pendingCount = 1;
-            return;
-        }
-        if v > 0xBF {
-            this.literalProblem = "its escaped bytes are not UTF-8";
-            this.pendingCount = 0;
-            return;
-        }
-        this.pending[this.pendingCount] = v;
-        this.pendingCount++;
-        if this.pendingCount < this.pendingNeed {
-            return;
-        }
-        let bytes = ByteBuffer(4);
-        for (let i = 0; i < this.pendingCount; i++) {
-            bytes.push(this.pending[i]);
-        }
-        bytes.commit();
-        this.pendingCount = 0;
-        // Overlong forms and surrogates are not UTF-8 either.
-        let text = bytes.bytes().decodeText({ normalize: false });
-        if text {
-            let character: str = text;
-            this.buf.push(character);
-        }
-        else {
-            this.literalProblem = "its escaped bytes are not UTF-8";
-        }
-    }
-
     // Whatever comes next is not an escaped continuation byte.
     mut fn requireWholeCharacter() {
-        if this.pendingCount > 0 {
-            this.literalProblem = "its escaped bytes end inside a UTF-8 character";
-            this.pendingCount = 0;
+        if this.escapes.pendingLength() > 0 {
+            this.literalIsNotText("its escaped bytes end inside a UTF-8 character");
+            this.escapes.takePending();
         }
     }
 
     // A code point from `\u` / `\U`, as UTF-8.
     mut fn escapedCodepoint(cp: int) {
-        if (cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF {
-            this.literalProblem = "a \\u escape names a surrogate or no code point at all";
+        if !str.isScalarValue(cp) {
+            this.literalIsNotText("a \\u escape names a surrogate or no code point at all");
             return;
         }
         if cp < 0x80 {
             this.escapedByte(cp);
             return;
         }
-        if cp < 0x800 {
-            this.escapedByte(0xC0 + cp / 64);
-            this.escapedByte(0x80 + cp % 64);
-            return;
-        }
-        if cp < 0x10000 {
-            this.escapedByte(0xE0 + cp / 4096);
-            this.escapedByte(0x80 + (cp / 64) % 64);
-            this.escapedByte(0x80 + cp % 64);
-            return;
-        }
-        this.escapedByte(0xF0 + cp / 262144);
-        this.escapedByte(0x80 + (cp / 4096) % 64);
-        this.escapedByte(0x80 + (cp / 64) % 64);
-        this.escapedByte(0x80 + cp % 64);
+        this.requireWholeCharacter();
+        this.buf.pushCodePoint(cp);
     }
 
     // A string literal's value, written straight from its source text: the
@@ -326,7 +285,6 @@ export nocopy struct JsonWriter {
         let s = trimStringBody(raw);
         this.buf.push(b"\"");
         this.literalProblem = "";
-        this.pendingCount = 0;
 
         let i = 0;
         let chunkStart = 0;
