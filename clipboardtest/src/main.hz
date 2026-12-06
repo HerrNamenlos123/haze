@@ -521,6 +521,49 @@ fn testInterop() {
         checkEq(text, "from xclip é", "we read xclip's text");
     }
 
+    // Text in other encodings, decoded by the standard library: X11's
+    // Latin-1 STRING both ways, UTF-16 behind a byte order mark, and the
+    // BOM-less UTF-16 HTML old Firefox wrote.
+    clipboard.writeText("café ✓");
+    checkEq(capture("xclip -selection clipboard -o -t STRING | od -An -tx1 | tr -d ' \\n'"), "636166e9203f",
+            "our STRING is Latin-1, '?' for what it cannot hold");
+    before = clipboard.changeCount();
+    check(shell("printf 'caf\\351' | xclip -selection clipboard -t STRING -i"), "xclip -i STRING");
+    waitForChange(before);
+    let latin1 = clipboard.readText();
+    if latin1 {
+        checkEq(latin1, "café", "a foreign STRING is Latin-1");
+    }
+    let latin1Data = clipboard.readData("text/plain");
+    if latin1Data {
+        checkEq(latin1Data.string(), "café", "readData gives its text as UTF-8");
+    }
+    // Regression: the C core cut trailing NUL bytes before it saw UTF-16,
+    // so the last character of NUL-terminated UTF-16 text went missing.
+    before = clipboard.changeCount();
+    check(shell("printf '\\377\\376h\\000i\\000\\000\\000' | xclip -selection clipboard -t 'text/plain;charset=utf-16' -i"),
+          "xclip -i UTF-16");
+    waitForChange(before);
+    let utf16 = clipboard.readText();
+    check(utf16 as bool, "UTF-16 text reads");
+    if utf16 {
+        checkEq(utf16, "hi", "UTF-16 behind a byte order mark, NUL-terminated");
+    }
+    before = clipboard.changeCount();
+    check(shell("printf '<\\000b\\000>\\000x\\000' | xclip -selection clipboard -t text/html -i"), "xclip -i UTF-16 html");
+    waitForChange(before);
+    let html = clipboard.readHtml();
+    check(html as bool, "BOM-less UTF-16 HTML reads");
+    if html {
+        checkEq(html.markup, "<b>x", "BOM-less UTF-16 HTML");
+    }
+
+    // Files are offered as text too, one path per line, as Nautilus does.
+    clipboard.writeFiles(["/tmp/clipboard test/a.txt", "/tmp/b.txt"]);
+    checkEq(capture("xclip -selection clipboard -o"), "/tmp/clipboard test/a.txt\n/tmp/b.txt", "files as text");
+    clipboard.write({ files: ["/tmp/c.txt"], text: "own text" });
+    checkEq(capture("xclip -selection clipboard -o"), "own text", "a write's own text wins over the paths");
+
     // A 2x1 24-bit BMP, as older programs put on the clipboard: it must be
     // offered as image/png and converted on the way in.
     let bmp = testBmp();

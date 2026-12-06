@@ -32,9 +32,10 @@ import image
 //
 // === Types ================================================================
 //
-//   text/plain      readText / writeText. Decoded like a text file: UTF-8
-//                   (anything else is InvalidData) with "\n" line ends,
-//                   whatever the platform stores.
+//   text/plain      readText / writeText. Decoded like a text file, from
+//                   whatever encoding the platform stores (UTF-16 on
+//                   Windows, any of several on X11), with "\n" line ends;
+//                   text not valid there is InvalidData.
 //   text/html       readHtml / write({ html }). On Windows the CF_HTML
 //                   envelope is added and removed for you.
 //   text/rtf        readRtf / write({ rtf })
@@ -97,34 +98,47 @@ export __c__("#include \"ffi/public/haze_clipboard.h\"");
 namespace clipboard_ffi {
     export extern C noemit struct haze_clipboard_status_t {
         status: i32;
-        message: str;
+        message: cptr;
+        messageLength: int;
     }
 
     export extern C noemit struct haze_clipboard_bytes_t {
         status: i32;
-        message: str;
+        message: cptr;
+        messageLength: int;
         data: cptr;
         length: int;
+        encoding: i32;
+        paths: bool;
     }
 
     export extern C noemit struct haze_clipboard_html_t {
         status: i32;
-        message: str;
-        markup: str;
+        message: cptr;
+        messageLength: int;
+        markup: cptr;
+        markupLength: int;
+        encoding: i32;
         fragmentStart: int;
         fragmentEnd: int;
-        sourceUrl: str;
+        sourceUrl: cptr;
+        sourceUrlLength: int;
     }
 
     export extern C noemit struct haze_clipboard_files_t {
         status: i32;
-        message: str;
+        message: cptr;
+        messageLength: int;
+        data: cptr;
+        length: int;
+        encoding: i32;
         cut: bool;
     }
 
     export extern C noemit struct haze_clipboard_image_t {
         status: i32;
-        message: str;
+        message: cptr;
+        messageLength: int;
         kind: i32;
         data: cptr;
         length: int;
@@ -133,20 +147,28 @@ namespace clipboard_ffi {
         channels: int;
     }
 
+    export extern C noemit struct haze_clipboard_range_t {
+        start: int;
+        end: int;
+    }
+
     export extern C fn haze_clipboard_content_new(): cptr :: final;
     export extern C fn haze_clipboard_content_add(content: cptr, mimeType: str, data: cptr, length: int): bool :: final;
     export extern C fn haze_clipboard_content_add_str(content: cptr, mimeType: str, value: str): bool :: final;
-    export extern C fn haze_clipboard_content_add_file(content: cptr, path: str): bool :: final;
+    export extern C fn haze_clipboard_content_add_native(content: cptr, mimeType: str, data: cptr, length: int): bool :: final;
+    export extern C fn haze_clipboard_content_add_file(content: cptr, path: str, native: cptr, nativeLength: int): bool :: final;
     export extern C fn haze_clipboard_content_set_pixels(content: cptr, width: int, height: int, channels: int, pixels: cptr): bool :: final;
     export extern C fn haze_clipboard_content_set_flags(content: cptr, cut: bool, sensitive: bool): void :: final;
     export extern C fn haze_clipboard_content_free(content: cptr): void :: final;
     export extern C fn haze_clipboard_write(selection: i32, content: cptr): haze_clipboard_status_t :: final;
     export extern C fn haze_clipboard_clear(selection: i32): haze_clipboard_status_t :: final;
-    export extern C fn haze_clipboard_types(selection: i32, out: []str): haze_clipboard_status_t :: final;
+    export extern C fn haze_clipboard_types(selection: i32): haze_clipboard_bytes_t :: final;
     export extern C fn haze_clipboard_has(selection: i32, mimeType: str): bool :: final;
     export extern C fn haze_clipboard_read(selection: i32, mimeType: str): haze_clipboard_bytes_t :: final;
     export extern C fn haze_clipboard_read_html(selection: i32): haze_clipboard_html_t :: final;
-    export extern C fn haze_clipboard_read_files(selection: i32, outPaths: []str): haze_clipboard_files_t :: final;
+    export extern C fn haze_clipboard_html_fragment(markup: str): haze_clipboard_range_t :: final;
+    export extern C fn haze_clipboard_read_files(selection: i32): haze_clipboard_files_t :: final;
+    export extern C fn haze_clipboard_file_uri(path: str): haze_clipboard_bytes_t :: final;
     export extern C fn haze_clipboard_read_image(selection: i32): haze_clipboard_image_t :: final;
     export extern C fn haze_clipboard_read_image_start(selection: i32): cptr :: final;
     export extern C fn haze_clipboard_read_image_done(job: cptr): bool :: final;
@@ -155,6 +177,11 @@ namespace clipboard_ffi {
     export extern C fn haze_clipboard_owns(selection: i32): bool :: final;
     export extern C fn haze_clipboard_available(selection: i32): bool :: final;
     export extern C fn haze_clipboard_needs_pixels(): bool :: final;
+    export extern C fn haze_clipboard_native_text_encoding(): i32 :: final;
+    export extern C fn haze_clipboard_native_text_crlf(): bool :: final;
+    export extern C fn haze_clipboard_native_path_encoding(): i32 :: final;
+    export extern C fn haze_clipboard_files_as_text(): bool :: final;
+    export extern C fn haze_clipboard_is_plain_text(mimeType: str): bool :: final;
     export extern C fn haze_clipboard_backend_name(): str :: final;
     export extern C fn haze_clipboard_is_mime_type(mimeType: str): bool :: final;
 }
@@ -255,6 +282,97 @@ const comptime PRIMARY: i32 = 1;
 const comptime IMAGE_PNG: i32 = 1;
 const comptime IMAGE_ENCODED: i32 = 2;
 
+// How the C core's bytes are text (HZCB_ENC_* in ffi/hzcb.h). It converts no
+// text itself: what it reads comes up in the platform's encoding and is
+// decoded here, and what a write needs in another encoding than UTF-8 is
+// encoded here, both with the standard library.
+const comptime ENC_NONE: i32 = 0;
+const comptime ENC_UTF16LE: i32 = 2;
+const comptime ENC_LATIN1: i32 = 3;
+const comptime ENC_UNKNOWN: i32 = 4;
+
+// The encoding a tag names; text of unknown provenance is guessed.
+fn encodingOf(tag: i32, bytes: Bytes): TextEncoding {
+    if tag == ENC_UTF16LE {
+        return TextEncoding.Utf16LE;
+    }
+    if tag == ENC_LATIN1 {
+        return TextEncoding.Latin1;
+    }
+    if tag == ENC_UNKNOWN {
+        return bytes.guessTextEncoding();
+    }
+    return TextEncoding.Utf8;
+}
+
+// Native text as a str. NULs at the end go: some programs end clipboard text
+// with one, or pad it. A byte order mark that told the guess its encoding
+// goes too; an encoding the platform names keeps it unless `options` drop it.
+fn textOf(bytes: Bytes, tag: i32, options: TextOptions): Result<str, TextError> {
+    let decoded = bytes.decodeText(encodingOf(tag, bytes), options);
+    if decoded is TextError {
+        return decoded;
+    }
+    let text = decoded as str;
+    if tag == ENC_UNKNOWN && text.startsWith("\uFEFF") {
+        text = text.slice("\uFEFF".length);
+    }
+    while text.endsWith("\x00") {
+        text = text.slice(0, text.length - 1);
+    }
+    return text;
+}
+
+fn notText(error: TextError, what: str): Error {
+    let encoding = error == TextError.InvalidUtf16 ? "UTF-16" : "UTF-8";
+    return invalid(f"{what} is not valid {encoding}");
+}
+
+// The C core's message: what the system said can be in it, so whatever is
+// not UTF-8 there becomes U+FFFD.
+fn messageOf(data: cptr, length: int): str {
+    let decoded = bytesOf(data, length).decodeText({ normalize: false, replaceInvalid: true });
+    if decoded is TextError {
+        sys.panic("clipboard: decoding with replaceInvalid failed");
+        return "";
+    }
+    return decoded as str;
+}
+
+// NUL-terminated paths in the platform's encoding (a file list).
+fn pathsOf(data: Bytes, tag: i32): Result<[]str, Error> {
+    let decoded = textOf(data, tag, { normalize: false });
+    if decoded is TextError {
+        return notText(decoded, "a file's path");
+    }
+    let text = decoded as str;
+    let paths: []str = [];
+    if text.length > 0 {
+        paths = text.split("\x00");
+    }
+    return paths;
+}
+
+// The text/uri-list made from a file list (Windows' CF_HDROP): a file: URI
+// per path, each line ended by CRLF.
+fn uriListOf(data: Bytes, tag: i32): Result<Bytes, Error> {
+    let paths = pathsOf(data, tag);
+    if paths is Error {
+        return paths;
+    }
+    let list = ByteBuffer();
+    for path in paths as []str {
+        let uri = clipboard_ffi.haze_clipboard_file_uri(path);
+        if uri.status != 0 {
+            return errorOf(uri.status, messageOf(uri.message, uri.messageLength));
+        }
+        list.push(bytesOf(uri.data, uri.length));
+        list.push("\r\n");
+    }
+    list.commit();
+    return list.bytes();
+}
+
 fn errorOf(status: i32, message: str): Error {
     let kind = ErrorKind.Failed;
     if status == 1 {
@@ -295,7 +413,9 @@ fn bytesOf(data: cptr, length: int): Bytes {
 
 // Hands a Bytes to C without copying. A one-byte Bytes may keep its byte
 // inline rather than in a buffer, so that case goes through a local.
-fn addBytes(native: cptr, mimeType: str, data: Bytes): bool {
+// `nativeForm`: the bytes are the entry's text in the platform's own text
+// encoding (addNativeText), not the entry itself.
+fn addBytes(native: cptr, mimeType: str, data: Bytes, nativeForm: bool = false): bool {
     let length = data.length;
     let single: u8 = 0;
     let ptr = none as cptr;
@@ -306,7 +426,53 @@ fn addBytes(native: cptr, mimeType: str, data: Bytes): bool {
     else if length > 1 {
         __c__("ptr = (char*)data.basePtr + data.offset;");
     }
+    if nativeForm {
+        return clipboard_ffi.haze_clipboard_content_add_native(native, mimeType, ptr, length);
+    }
     return clipboard_ffi.haze_clipboard_content_add(native, mimeType, ptr, length);
+}
+
+// A text/plain entry also in the platform's own text encoding when it has
+// one (ffi/hzcb.h hzcb_native_text_encoding): UTF-16 with CRLF on Windows,
+// Latin-1 for X11's STRING, where what Latin-1 cannot hold becomes '?', as
+// every X11 program serving STRING does.
+fn addNativeText(native: cptr, mimeType: str, text: str): bool {
+    let tag = clipboard_ffi.haze_clipboard_native_text_encoding();
+    if tag == ENC_NONE || !clipboard_ffi.haze_clipboard_is_plain_text(mimeType) {
+        return true;
+    }
+    let encoded = Bytes.encodeText(text, encodingOf(tag, Bytes()), {
+        crlfLineEnds: clipboard_ffi.haze_clipboard_native_text_crlf(),
+        replaceUnencodable: true,
+    });
+    if encoded is TextError {
+        sys.panic("clipboard: encoding with replaceUnencodable failed");
+        return false;
+    }
+    return addBytes(native, mimeType, encoded as Bytes, true);
+}
+
+fn addText(native: cptr, mimeType: str, text: str): bool {
+    return clipboard_ffi.haze_clipboard_content_add_str(native, mimeType, text) && addNativeText(native, mimeType, text);
+}
+
+// A file, also in the platform's own path encoding when it has one (UTF-16
+// on Windows), NUL-terminated.
+fn addFile(native: cptr, path: str): bool {
+    let tag = clipboard_ffi.haze_clipboard_native_path_encoding();
+    if tag == ENC_NONE {
+        return clipboard_ffi.haze_clipboard_content_add_file(native, path, none as cptr, 0);
+    }
+    let encoded = Bytes.encodeText(path + "\x00", encodingOf(tag, Bytes()));
+    if encoded is TextError {
+        sys.panic("clipboard: the platform's path encoding cannot hold a path");
+        return false;
+    }
+    let bytes = encoded as Bytes;
+    // Two bytes at least (the NUL): never a single inline byte.
+    let ptr = none as cptr;
+    __c__("ptr = (char*)bytes.basePtr + bytes.offset;");
+    return clipboard_ffi.haze_clipboard_content_add_file(native, path, ptr, bytes.length);
 }
 
 fn setPixels(native: cptr, picture: image.Image): bool {
@@ -365,8 +531,10 @@ fn addImage(native: cptr, content: Content): Error | none {
 
 fn fill(native: cptr, content: Content): Error | none {
     let ok = true;
+    let hasText = false;
     if content.text {
-        ok = ok && clipboard_ffi.haze_clipboard_content_add_str(native, mime.Text, content.text);
+        ok = ok && addText(native, mime.Text, content.text);
+        hasText = true;
     }
     if content.html {
         ok = ok && clipboard_ffi.haze_clipboard_content_add_str(native, mime.Html, content.html);
@@ -393,14 +561,36 @@ fn fill(native: cptr, content: Content): Error | none {
             if !addBytes(native, entry.mimeType, entry.data) {
                 return Error { message: "out of memory" };
             }
+            if clipboard_ffi.haze_clipboard_is_plain_text(entry.mimeType) {
+                // Its native form, from the text the bytes say.
+                let text = entry.data.decodeText({ normalize: false, replaceInvalid: true });
+                if text is TextError {
+                    sys.panic("clipboard: decoding with replaceInvalid failed");
+                    return none;
+                }
+                if !addNativeText(native, entry.mimeType, text as str) {
+                    return Error { message: "out of memory" };
+                }
+                hasText = true;
+            }
         }
     }
     if content.files {
         let paths: []str = content.files;
+        let lines = String();
         for path in paths {
-            if !clipboard_ffi.haze_clipboard_content_add_file(native, path) {
+            if !addFile(native, path) {
                 return Error { message: "out of memory" };
             }
+            if lines.length() > 0 {
+                lines.append("\n");
+            }
+            lines.append(path);
+        }
+        // The paths as text too where file managers offer them so (Linux),
+        // unless the write has text of its own.
+        if !hasText && clipboard_ffi.haze_clipboard_files_as_text() && !addText(native, mime.Text, lines.cloneString()) {
+            return Error { message: "out of memory" };
         }
     }
     clipboard_ffi.haze_clipboard_content_set_flags(native, content.cut, content.sensitive);
@@ -417,7 +607,7 @@ fn writeTo(selection: i32, content: Content): Result<none, Error> {
     // The C side takes the content over from here, success or not.
     let result = clipboard_ffi.haze_clipboard_write(selection, native);
     if result.status != 0 {
-        return errorOf(result.status, result.message);
+        return errorOf(result.status, messageOf(result.message, result.messageLength));
     }
     return none;
 }
@@ -425,37 +615,70 @@ fn writeTo(selection: i32, content: Content): Result<none, Error> {
 fn clearOf(selection: i32): Result<none, Error> {
     let result = clipboard_ffi.haze_clipboard_clear(selection);
     if result.status != 0 {
-        return errorOf(result.status, result.message);
+        return errorOf(result.status, messageOf(result.message, result.messageLength));
     }
     return none;
 }
 
+// The bytes of one type; text as UTF-8, whatever the platform's encoding.
 fn readFrom(selection: i32, mimeType: str): Result<Bytes, Error> {
     let result = clipboard_ffi.haze_clipboard_read(selection, mimeType);
     if result.status != 0 {
-        return errorOf(result.status, result.message);
+        return errorOf(result.status, messageOf(result.message, result.messageLength));
     }
-    return bytesOf(result.data, result.length);
+    let data = bytesOf(result.data, result.length);
+    if result.paths {
+        return uriListOf(data, result.encoding);
+    }
+    if result.encoding == ENC_NONE {
+        return data;
+    }
+    // Parts that are not text become U+FFFD; text/plain gets LF line ends
+    // where the platform's are CRLF, so it means the same everywhere.
+    let normalize = clipboard_ffi.haze_clipboard_native_text_crlf() && clipboard_ffi.haze_clipboard_is_plain_text(mimeType);
+    let text = textOf(data, result.encoding, { normalize: normalize, replaceInvalid: true });
+    if text is TextError {
+        sys.panic("clipboard: decoding with replaceInvalid failed");
+        return data;
+    }
+    return Bytes(text as str);
 }
 
 // The text of one type, decoded like a text file (Bytes.decodeText() with
-// `options`). InvalidData when it is not UTF-8.
+// `options`) from the platform's encoding. InvalidData when it is not valid
+// there.
 fn readStringFrom(selection: i32, mimeType: str, options: TextOptions): Result<str, Error> {
     let result = clipboard_ffi.haze_clipboard_read(selection, mimeType);
     if result.status != 0 {
-        return errorOf(result.status, result.message);
+        return errorOf(result.status, messageOf(result.message, result.messageLength));
     }
-    let decoded = bytesOf(result.data, result.length).decodeText(options);
-    if !decoded {
-        return Error { kind: ErrorKind.InvalidData, message: "the text is not UTF-8" };
+    let decoded = textOf(bytesOf(result.data, result.length), result.encoding, options);
+    if decoded is TextError {
+        return notText(decoded, "the text");
     }
-    let text: str = decoded;
-    return text;
+    return decoded as str;
 }
 
+// The type names come NUL-terminated; one that is not text cannot be named
+// by a read, so it is left out.
 fn typesOf(selection: i32): []str {
     let types: []str = [];
-    clipboard_ffi.haze_clipboard_types(selection, types);
+    let result = clipboard_ffi.haze_clipboard_types(selection);
+    if result.status != 0 {
+        return types;
+    }
+    let names = bytesOf(result.data, result.length);
+    let start = 0;
+    for (let i = 0; i < names.length; i++) {
+        if names[i] == 0 {
+            let name = names.slice(start, i).decodeText({ normalize: false });
+            if name {
+                let text: str = name;
+                types.push(text);
+            }
+            start = i + 1;
+        }
+    }
     return types;
 }
 
@@ -494,7 +717,8 @@ export fn clear(): Result<none, Error> {
 
 // The clipboard's text, decoded like a text file with `options` (CRLF and a
 // lone CR become LF, a byte order mark is dropped). NotFound when it holds
-// none; InvalidData when it is not UTF-8, unless `options.replaceInvalid`.
+// none; InvalidData when it is not valid in the encoding the platform
+// stores it in, unless `options.replaceInvalid`.
 export fn readText(options: TextOptions = {}): Result<str, Error> {
     return readStringFrom(CLIPBOARD, mime.Text, options);
 }
@@ -502,19 +726,35 @@ export fn readText(options: TextOptions = {}): Result<str, Error> {
 export fn readHtml(): Result<Html, Error> {
     let result = clipboard_ffi.haze_clipboard_read_html(CLIPBOARD);
     if result.status != 0 {
-        return errorOf(result.status, result.message);
+        return errorOf(result.status, messageOf(result.message, result.messageLength));
+    }
+    let decoded = textOf(bytesOf(result.markup, result.markupLength), result.encoding, { normalize: false });
+    if decoded is TextError {
+        return notText(decoded, "the HTML");
+    }
+    let markup = decoded as str;
+    let url = bytesOf(result.sourceUrl, result.sourceUrlLength).decodeText({ normalize: false });
+    if url is TextError {
+        return notText(url, "the HTML's source URL");
+    }
+    // Where the source marked no fragment in a header (CF_HTML), it is
+    // between the markers in the markup.
+    let start = result.fragmentStart;
+    let end = result.fragmentEnd;
+    if start < 0 {
+        let range = clipboard_ffi.haze_clipboard_html_fragment(markup);
+        start = range.start;
+        end = range.end;
     }
     // The fragment's offsets come from the source program: a pair that does
     // not cut the markup at character boundaries is not what CF_HTML says.
-    let markup = result.markup;
-    if result.fragmentStart > result.fragmentEnd
-        || !markup.isCharacterBoundary(result.fragmentStart) || !markup.isCharacterBoundary(result.fragmentEnd) {
+    if start > end || !markup.isCharacterBoundary(start) || !markup.isCharacterBoundary(end) {
         return Error { kind: ErrorKind.InvalidData, message: "the HTML fragment does not start and end between characters" };
     }
     let html = Html {
         markup: markup,
-        fragment: markup.slice(result.fragmentStart, result.fragmentEnd),
-        sourceUrl: result.sourceUrl,
+        fragment: markup.slice(start, end),
+        sourceUrl: url as str,
     };
     return html;
 }
@@ -531,7 +771,7 @@ export fn readSvg(options: TextOptions = {}): Result<str, Error> {
 export fn readPng(): Result<Bytes, Error> {
     let found = clipboard_ffi.haze_clipboard_read_image(CLIPBOARD);
     if found.status != 0 {
-        return errorOf(found.status, found.message);
+        return errorOf(found.status, messageOf(found.message, found.messageLength));
     }
     let data = bytesOf(found.data, found.length);
     if found.kind == IMAGE_PNG {
@@ -578,7 +818,7 @@ export ref struct PngRead {
 
     fn take(found: clipboard_ffi.haze_clipboard_image_t) {
         if found.status != 0 {
-            this.failure = errorOf(found.status, found.message);
+            this.failure = errorOf(found.status, messageOf(found.message, found.messageLength));
             return;
         }
         let data = bytesOf(found.data, found.length);
@@ -637,7 +877,7 @@ export fn readPngAsync(): PngRead {
 export fn readImage(): Result<image.Image, Error> {
     let found = clipboard_ffi.haze_clipboard_read_image(CLIPBOARD);
     if found.status != 0 {
-        return errorOf(found.status, found.message);
+        return errorOf(found.status, messageOf(found.message, found.messageLength));
     }
     return pictureOf(found, bytesOf(found.data, found.length));
 }
@@ -656,12 +896,15 @@ fn pictureOf(found: clipboard_ffi.haze_clipboard_image_t, data: Bytes): Result<i
 
 // Files a file manager copied or cut.
 export fn readFiles(): Result<Files, Error> {
-    let paths: []str = [];
-    let result = clipboard_ffi.haze_clipboard_read_files(CLIPBOARD, paths);
+    let result = clipboard_ffi.haze_clipboard_read_files(CLIPBOARD);
     if result.status != 0 {
-        return errorOf(result.status, result.message);
+        return errorOf(result.status, messageOf(result.message, result.messageLength));
     }
-    let files = Files { paths: paths, cut: result.cut };
+    let paths = pathsOf(bytesOf(result.data, result.length), result.encoding);
+    if paths is Error {
+        return paths;
+    }
+    let files = Files { paths: paths as []str, cut: result.cut };
     return files;
 }
 

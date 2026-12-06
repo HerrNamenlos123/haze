@@ -1046,6 +1046,191 @@ hzstd_text_decode_result_t hzstd_text_decode(hzstd_allocator_t allocator,
   return (hzstd_text_decode_result_t) { .text = HZSTD_STRING(buffer, written), .invalid_offset = -1 };
 }
 
+// ── Other encodings ──────────────────────────────────────────────────────────
+
+static inline uint32_t hzstd_text_utf16_unit(const unsigned char *p, hzstd_bool_t big_endian)
+{
+  return big_endian ? ((uint32_t)p[0] << 8) | p[1] : ((uint32_t)p[1] << 8) | p[0];
+}
+
+static hzstd_int_t hzstd_text_put_utf8(char *out, uint32_t codepoint)
+{
+  hzstd_int_t n = codepoint < 0x80 ? 1 : codepoint < 0x800 ? 2 : codepoint < 0x10000 ? 3 : 4;
+  hzstd_text_encode_code_point((hzstd_int_t)codepoint, out);
+  return n;
+}
+
+// UTF-16 to UTF-8, nothing else changed. Invalid units (a surrogate without
+// its pair, an odd byte at the end) become U+FFFD with `replace_invalid`,
+// else the result is the byte offset of the first one (-1 when none).
+static hzstd_int_t hzstd_text_utf16_to_utf8(const unsigned char *s,
+                                            hzstd_int_t length,
+                                            hzstd_bool_t big_endian,
+                                            hzstd_bool_t replace_invalid,
+                                            char *out,
+                                            hzstd_int_t *written)
+{
+  hzstd_int_t w = 0;
+  hzstd_int_t at = 0;
+  while (at < length) {
+    uint32_t codepoint = 0xFFFD;
+    hzstd_int_t size = at + 1 < length ? 2 : 1;
+    hzstd_bool_t valid = false;
+    if (size == 2) {
+      uint32_t unit = hzstd_text_utf16_unit(s + at, big_endian);
+      if (unit < 0xD800 || unit > 0xDFFF) {
+        codepoint = unit;
+        valid = true;
+      }
+      else if (unit <= 0xDBFF && at + 3 < length) {
+        uint32_t low = hzstd_text_utf16_unit(s + at + 2, big_endian);
+        if (low >= 0xDC00 && low <= 0xDFFF) {
+          codepoint = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00);
+          size = 4;
+          valid = true;
+        }
+      }
+    }
+    if (!valid && !replace_invalid) {
+      return at;
+    }
+    w += hzstd_text_put_utf8(out + w, codepoint);
+    at += size;
+  }
+  *written = w;
+  return -1;
+}
+
+hzstd_text_decode_result_t hzstd_text_decode_as(hzstd_allocator_t allocator,
+                                                const char *data,
+                                                hzstd_int_t length,
+                                                hzstd_int_t encoding,
+                                                hzstd_bool_t line_endings,
+                                                hzstd_bool_t drop_bom,
+                                                hzstd_bool_t replace_invalid)
+{
+  const unsigned char *s = (const unsigned char *)data;
+  char *utf8;
+  hzstd_int_t written = 0;
+  switch (encoding) {
+  case HZSTD_TEXT_ENCODING_UTF8:
+    return hzstd_text_decode(allocator, data, length, line_endings, drop_bom, replace_invalid);
+  case HZSTD_TEXT_ENCODING_UTF16LE:
+  case HZSTD_TEXT_ENCODING_UTF16BE: {
+    // A unit is at most 3 bytes of UTF-8 (a pair of two is 4); an odd byte
+    // at the end becomes 3.
+    utf8 = hzstd_text_allocate(allocator, hzstd_text_checked_add(hzstd_text_checked_multiply(length / 2, 3, "Bytes.decodeText"), 3, "Bytes.decodeText"));
+    hzstd_int_t invalid = hzstd_text_utf16_to_utf8(s, length, encoding == HZSTD_TEXT_ENCODING_UTF16BE, replace_invalid, utf8, &written);
+    if (invalid >= 0) {
+      return (hzstd_text_decode_result_t) { .text = HZSTD_STRING("", 0), .invalid_offset = invalid };
+    }
+    break;
+  }
+  case HZSTD_TEXT_ENCODING_LATIN1:
+    utf8 = hzstd_text_allocate(allocator, length > 0 ? hzstd_text_checked_multiply(length, 2, "Bytes.decodeText") : 1);
+    for (hzstd_int_t i = 0; i < length; i++) {
+      written += hzstd_text_put_utf8(utf8 + written, s[i]);
+    }
+    break;
+  default:
+    hzstd_panic_fmt("Bytes.decodeText: %" PRId64 " is not a TextEncoding", (int64_t)encoding);
+  }
+  // Valid UTF-8 now: the rest is decodeText()'s normalizing, which hands out
+  // a view of `utf8` when it changes nothing.
+  return hzstd_text_decode(allocator, utf8, written, line_endings, drop_bom, false);
+}
+
+hzstd_text_encode_result_t hzstd_text_encode(hzstd_allocator_t allocator,
+                                             hzstd_str_t text,
+                                             hzstd_int_t encoding,
+                                             hzstd_bool_t crlf_line_endings,
+                                             hzstd_bool_t replace_unencodable)
+{
+  if (encoding < HZSTD_TEXT_ENCODING_UTF8 || encoding > HZSTD_TEXT_ENCODING_LATIN1) {
+    hzstd_panic_fmt("Bytes.encodeText: %" PRId64 " is not a TextEncoding", (int64_t)encoding);
+  }
+  hzstd_int_t breaks = 0;
+  if (crlf_line_endings) {
+    for (hzstd_int_t i = 0; i < text.length; i++) {
+      breaks += text.data[i] == '\n' && (i == 0 || text.data[i - 1] != '\r');
+    }
+  }
+  // Per byte of UTF-8 at most one unit of UTF-16 (a 4-byte code point is two
+  // units), one byte of Latin-1; plus the CRs that come in.
+  hzstd_int_t unit = encoding == HZSTD_TEXT_ENCODING_UTF16LE || encoding == HZSTD_TEXT_ENCODING_UTF16BE ? 2 : 1;
+  hzstd_int_t capacity = hzstd_text_checked_multiply(hzstd_text_checked_add(text.length, breaks, "Bytes.encodeText"), unit, "Bytes.encodeText");
+  unsigned char *out = (unsigned char *)hzstd_text_allocate(allocator, capacity > 0 ? capacity : 1);
+  hzstd_int_t w = 0;
+  hzstd_int_t at = 0;
+  while (at < text.length) {
+    hzstd_int_t size = 0;
+    uint32_t codepoint = (uint32_t)hzstd_text_decode_at(text, at, &size);
+    if (crlf_line_endings && codepoint == '\n' && (at == 0 || text.data[at - 1] != '\r')) {
+      if (unit == 2) {
+        out[w++] = encoding == HZSTD_TEXT_ENCODING_UTF16BE ? 0 : '\r';
+        out[w++] = encoding == HZSTD_TEXT_ENCODING_UTF16BE ? '\r' : 0;
+      }
+      else {
+        out[w++] = '\r';
+      }
+    }
+    switch (encoding) {
+    case HZSTD_TEXT_ENCODING_UTF8:
+      memcpy(out + w, text.data + at, (size_t)size);
+      w += size;
+      break;
+    case HZSTD_TEXT_ENCODING_UTF16LE:
+    case HZSTD_TEXT_ENCODING_UTF16BE: {
+      uint32_t units[2] = { codepoint, 0 };
+      int count = 1;
+      if (codepoint >= 0x10000) {
+        units[0] = 0xD800 + ((codepoint - 0x10000) >> 10);
+        units[1] = 0xDC00 + ((codepoint - 0x10000) & 0x3FF);
+        count = 2;
+      }
+      for (int k = 0; k < count; k++) {
+        unsigned char high = (unsigned char)(units[k] >> 8);
+        unsigned char low = (unsigned char)(units[k] & 0xFF);
+        out[w++] = encoding == HZSTD_TEXT_ENCODING_UTF16BE ? high : low;
+        out[w++] = encoding == HZSTD_TEXT_ENCODING_UTF16BE ? low : high;
+      }
+      break;
+    }
+    default:
+      if (codepoint > 0xFF) {
+        if (!replace_unencodable) {
+          return (hzstd_text_encode_result_t) { .data = NULL, .length = 0, .unencodable_offset = at };
+        }
+        codepoint = '?';
+      }
+      out[w++] = (unsigned char)codepoint;
+      break;
+    }
+    at += size;
+  }
+  return (hzstd_text_encode_result_t) { .data = w > 0 ? out : NULL, .length = w, .unencodable_offset = -1 };
+}
+
+hzstd_int_t hzstd_text_guess_encoding(const char *data, hzstd_int_t length)
+{
+  const unsigned char *s = (const unsigned char *)data;
+  if (length >= 3 && s[0] == 0xEF && s[1] == 0xBB && s[2] == 0xBF) {
+    return HZSTD_TEXT_ENCODING_UTF8;
+  }
+  if (length >= 2 && s[0] == 0xFF && s[1] == 0xFE) {
+    return HZSTD_TEXT_ENCODING_UTF16LE;
+  }
+  if (length >= 2 && s[0] == 0xFE && s[1] == 0xFF) {
+    return HZSTD_TEXT_ENCODING_UTF16BE;
+  }
+  // UTF-8 and Latin-1 text never has a NUL as its second byte; UTF-16LE
+  // starting with two ASCII characters has one there and as the fourth.
+  if (length >= 4 && length % 2 == 0 && s[0] != 0 && s[1] == 0 && s[3] == 0) {
+    return HZSTD_TEXT_ENCODING_UTF16LE;
+  }
+  return hzstd_text_is_valid_utf8(data, length) ? HZSTD_TEXT_ENCODING_UTF8 : HZSTD_TEXT_ENCODING_LATIN1;
+}
+
 // The bytes at the end that start a sequence the next bytes can still
 // complete (valid so far, cut off); 0 when there is none.
 static hzstd_int_t hzstd_text_incomplete_tail_length(const char *data, hzstd_int_t length)

@@ -1,7 +1,9 @@
 // Text that comes from outside the program. A str holds valid UTF-8 and
 // nothing else (hzstd_text.h); bytes from a file, a pipe, the clipboard or
 // a network message become text only through Bytes.decodeText(), which
-// every text read in the standard library uses with these options.
+// every text read in the standard library uses with these options. Bytes
+// in another encoding (UTF-16, Latin-1) are read and written by
+// Bytes.decodeText(encoding) and Bytes.encodeText().
 
 /** How bytes from outside the program become text (Bytes.decodeText()). */
 export struct TextOptions {
@@ -13,10 +15,42 @@ export struct TextOptions {
     replaceInvalid: bool = false;
 }
 
-/** Why bytes are not text. */
+/** Why bytes are not text, or text cannot become bytes. */
 export enum TextError {
-    // Not valid UTF-8, the only encoding Haze reads.
+    // Not valid UTF-8.
     InvalidUtf8,
+    // Not valid UTF-16: a surrogate without its pair, or an odd byte at the
+    // end.
+    InvalidUtf16,
+    // The text holds a code point the encoding cannot write (Latin-1 holds
+    // only U+0000 to U+00FF).
+    Unencodable,
+}
+
+/**
+ * How text is written as bytes. A str is always UTF-8; the others are for
+ * bytes that come from or go to systems using them (Bytes.decodeText(),
+ * Bytes.encodeText()). Every app goes through these, never through its own
+ * conversion.
+ */
+export enum TextEncoding {
+    Utf8,
+    // UTF-16, the low byte of each 16-bit unit first: Windows' own text.
+    Utf16LE,
+    // UTF-16, the high byte first.
+    Utf16BE,
+    // ISO 8859-1: one byte per code point, U+0000 to U+00FF (old X11 text).
+    Latin1,
+}
+
+/** How text becomes bytes (Bytes.encodeText()). */
+export struct TextEncodeOptions {
+    // An LF that is not after a CR gets one: line ends as Windows writes
+    // them.
+    crlfLineEnds: bool = false;
+    // A code point the encoding cannot write becomes '?' instead of failing.
+    // Never the default: it loses data.
+    replaceUnencodable: bool = false;
 }
 
 /**

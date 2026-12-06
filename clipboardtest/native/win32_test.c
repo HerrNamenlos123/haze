@@ -43,10 +43,27 @@ static int raw(UINT format, hzcb_buf_t *out)
   return ok;
 }
 
+/* Plain ASCII text and its UTF-16 form, which the Haze side encodes with
+   CRLF line ends (hzcb_native_text_encoding); ASCII widens byte by byte. */
+static void add_ascii_text(hzcb_content_t *c, const char *text)
+{
+  hzcb_buf_t wide = { 0 };
+  for (const char *p = text; *p; p++) {
+    if (*p == '\n' && (p == text || p[-1] != '\r')) {
+      hzcb_buf_append(&wide, "\r\0", 2);
+    }
+    hzcb_buf_append_byte(&wide, (unsigned char)*p);
+    hzcb_buf_append_byte(&wide, 0);
+  }
+  hzcb_content_add(c, "text/plain", text, strlen(text));
+  hzcb_content_add_native(c, "text/plain", wide.data, wide.size);
+  hzcb_buf_free(&wide);
+}
+
 static hzcb_content_t *text_content(const char *text)
 {
   hzcb_content_t *c = hzcb_content_new();
-  hzcb_content_add(c, "text/plain", text, strlen(text));
+  add_ascii_text(c, text);
   return c;
 }
 
@@ -55,15 +72,25 @@ static void test_text(void)
   hzcb_error_t err = { 0 };
   hzcb_buf_t out = { 0 };
   printf("text\n");
-  CHECK(hzcb_write(HZCB_CLIPBOARD, text_content("a\nb\r\nc \xc3\xa9"), &err) == HZCB_OK, "write: %s", err.message);
-  CHECK(raw(CF_UNICODETEXT, &out), "CF_UNICODETEXT present");
   const WCHAR expected[] = L"a\r\nb\r\nc \x00e9";
+  hzcb_content_t *c = hzcb_content_new();
+  hzcb_content_add(c, "text/plain", "a\nb\r\nc \xc3\xa9", 9);
+  hzcb_content_add_native(c, "text/plain", expected, sizeof(expected) - sizeof(WCHAR));
+  CHECK(hzcb_write(HZCB_CLIPBOARD, c, &err) == HZCB_OK, "write: %s", err.message);
+  CHECK(raw(CF_UNICODETEXT, &out), "CF_UNICODETEXT present");
   CHECK(out.size >= sizeof(expected) && memcmp(out.data, expected, sizeof(expected)) == 0,
-        "stored as UTF-16 with CRLF and a terminator");
+        "stored as the given UTF-16 with a terminator");
   CHECK(IsClipboardFormatAvailable(CF_TEXT), "Windows synthesizes CF_TEXT");
   out.size = 0;
-  CHECK(hzcb_read(HZCB_CLIPBOARD, "text/plain", &out, &err) == HZCB_OK && buf_is(&out, "a\nb\nc \xc3\xa9"),
-        "read back with LF only");
+  int encoding = 0, paths = 0;
+  CHECK(hzcb_read(HZCB_CLIPBOARD, "text/plain", &out, &encoding, &paths, &err) == HZCB_OK &&
+            encoding == HZCB_ENC_UTF16LE && !paths && out.size == sizeof(expected) - sizeof(WCHAR) &&
+            memcmp(out.data, expected, out.size) == 0,
+        "read back as UTF-16 up to the terminator");
+  /* A text entry without its UTF-16 form is a broken writer: refused. */
+  c = hzcb_content_new();
+  hzcb_content_add(c, "text/plain", "x", 1);
+  CHECK(hzcb_write(HZCB_CLIPBOARD, c, &err) == HZCB_ERR_FAILED, "text without its native form");
   CHECK(hzcb_has(HZCB_CLIPBOARD, "text/plain"), "has text/plain");
   CHECK(hzcb_owns(HZCB_CLIPBOARD), "we own it");
   hzcb_buf_free(&out);
@@ -76,14 +103,16 @@ static void test_html(void)
   printf("html\n");
   hzcb_content_t *c = hzcb_content_new();
   hzcb_content_add(c, "text/html", "<b>x</b>", 8);
-  hzcb_content_add(c, "text/plain", "x", 1);
+  add_ascii_text(c, "x");
   CHECK(hzcb_write(HZCB_CLIPBOARD, c, &err) == HZCB_OK, "write: %s", err.message);
   UINT html = RegisterClipboardFormatW(L"HTML Format");
   CHECK(raw(html, &out) && out.size > 11 && memcmp(out.data, "Version:0.9", 11) == 0, "CF_HTML envelope");
   out.size = 0;
   size_t fs = 0, fe = 0;
   char *url = NULL;
-  CHECK(hzcb_read_html(HZCB_CLIPBOARD, &out, &fs, &fe, &url, &err) == HZCB_OK, "read html: %s", err.message);
+  int encoding = 0;
+  CHECK(hzcb_read_html(HZCB_CLIPBOARD, &out, &encoding, &fs, &fe, &url, &err) == HZCB_OK && encoding == HZCB_ENC_UTF8,
+        "read html: %s", err.message);
   CHECK(fe - fs == 8 && memcmp(out.data + fs, "<b>x</b>", 8) == 0, "fragment is what we wrote");
   CHECK(url && url[0] == 0, "no source url");
   free(url);
@@ -143,22 +172,31 @@ static void test_files(void)
   hzcb_buf_t out = { 0 };
   printf("files\n");
   hzcb_content_t *c = hzcb_content_new();
-  hzcb_content_add_file(c, "C:\\temp\\a b.txt");
-  hzcb_content_add_file(c, "D:/x.txt");
+  /* The paths in UTF-16 with their NUL units, as the Haze side encodes them. */
+  const WCHAR first[] = L"C:\\temp\\a b.txt";
+  const WCHAR second[] = L"D:/x.txt";
+  const WCHAR stored[] = L"C:\\temp\\a b.txt\0D:\\x.txt";
+  hzcb_content_add_file(c, "C:\\temp\\a b.txt", first, sizeof(first));
+  hzcb_content_add_file(c, "D:/x.txt", second, sizeof(second));
   c->cut = 1;
   CHECK(hzcb_write(HZCB_CLIPBOARD, c, &err) == HZCB_OK, "write: %s", err.message);
   CHECK(raw(CF_HDROP, &out), "CF_HDROP present");
-  hzcb_strlist_t paths = { 0 };
-  CHECK(hzcb_hdrop_parse(out.data, out.size, &paths) && paths.count == 2 && strcmp(paths.items[1], "D:\\x.txt") == 0,
+  hzcb_buf_t paths = { 0 };
+  int encoding = 0;
+  CHECK(hzcb_hdrop_parse(out.data, out.size, &paths, &encoding) && encoding == HZCB_ENC_UTF16LE &&
+            paths.size == sizeof(stored) && memcmp(paths.data, stored, sizeof(stored)) == 0,
         "drop list with backslashes");
-  hzcb_strlist_clear(&paths);
+  paths.size = 0;
   int cut = 0;
-  CHECK(hzcb_read_files(HZCB_CLIPBOARD, &paths, &cut, &err) == HZCB_OK && paths.count == 2 && cut, "files and cut");
+  CHECK(hzcb_read_files(HZCB_CLIPBOARD, &paths, &encoding, &cut, &err) == HZCB_OK && encoding == HZCB_ENC_UTF16LE &&
+            paths.size == sizeof(stored) && cut,
+        "files and cut");
   out.size = 0;
-  CHECK(hzcb_read(HZCB_CLIPBOARD, "text/uri-list", &out, &err) == HZCB_OK &&
-            buf_is(&out, "file:///C:/temp/a%20b.txt\r\nfile:///D:/x.txt\r\n"),
-        "as a uri-list");
-  hzcb_strlist_free(&paths);
+  int is_paths = 0;
+  CHECK(hzcb_read(HZCB_CLIPBOARD, "text/uri-list", &out, &encoding, &is_paths, &err) == HZCB_OK && is_paths &&
+            encoding == HZCB_ENC_UTF16LE && out.size == sizeof(stored) && memcmp(out.data, stored, out.size) == 0,
+        "the file list a uri-list is made from");
+  hzcb_buf_free(&paths);
   hzcb_buf_free(&out);
 }
 
@@ -170,12 +208,14 @@ static void test_custom_and_state(void)
   long long before = hzcb_change_count(HZCB_CLIPBOARD);
   hzcb_content_t *c = hzcb_content_new();
   hzcb_content_add(c, "application/x-haze-test", "a\0b", 3);
-  hzcb_content_add(c, "text/plain", "pw", 2);
+  add_ascii_text(c, "pw");
   c->sensitive = 1;
   CHECK(hzcb_write(HZCB_CLIPBOARD, c, &err) == HZCB_OK, "write: %s", err.message);
   CHECK(hzcb_change_count(HZCB_CLIPBOARD) != before, "change count moved");
   CHECK(IsClipboardFormatAvailable(RegisterClipboardFormatW(L"application/x-haze-test")), "registered under its MIME name");
-  CHECK(hzcb_read(HZCB_CLIPBOARD, "application/x-haze-test", &out, &err) == HZCB_OK && out.size == 3 &&
+  int encoding = 0, paths = 0;
+  CHECK(hzcb_read(HZCB_CLIPBOARD, "application/x-haze-test", &out, &encoding, &paths, &err) == HZCB_OK &&
+            encoding == HZCB_ENC_NONE && out.size == 3 &&
             memcmp(out.data, "a\0b", 3) == 0,
         "custom round trip");
   CHECK(IsClipboardFormatAvailable(RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing")) &&
@@ -188,7 +228,8 @@ static void test_custom_and_state(void)
 
   CHECK(hzcb_clear(HZCB_CLIPBOARD, &err) == HZCB_OK, "clear");
   CHECK(!hzcb_has(HZCB_CLIPBOARD, "text/plain"), "empty after clear");
-  CHECK(hzcb_read(HZCB_CLIPBOARD, "text/plain", &out, &err) == HZCB_ERR_NOT_FOUND, "reading empty is NotFound");
+  CHECK(hzcb_read(HZCB_CLIPBOARD, "text/plain", &out, &encoding, &paths, &err) == HZCB_ERR_NOT_FOUND,
+        "reading empty is NotFound");
   CHECK(hzcb_write(HZCB_PRIMARY, text_content("x"), &err) == HZCB_ERR_UNSUPPORTED, "no primary selection");
   hzcb_buf_free(&out);
 }

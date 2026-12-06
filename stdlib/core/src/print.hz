@@ -262,7 +262,35 @@ namespace fmt {
             format_to(writer, "InvalidUtf8", args);
             return;
         }
+        if value == TextError.InvalidUtf16 {
+            format_to(writer, "InvalidUtf16", args);
+            return;
+        }
+        if value == TextError.Unencodable {
+            format_to(writer, "Unencodable", args);
+            return;
+        }
         sys.panic("format_to: a TextError without a name");
+    }
+
+    export fn format_to(writer: mut stackref ByteBuffer, value: TextEncoding, args: FormatArgs) {
+        if value == TextEncoding.Utf8 {
+            format_to(writer, "Utf8", args);
+            return;
+        }
+        if value == TextEncoding.Utf16LE {
+            format_to(writer, "Utf16LE", args);
+            return;
+        }
+        if value == TextEncoding.Utf16BE {
+            format_to(writer, "Utf16BE", args);
+            return;
+        }
+        if value == TextEncoding.Latin1 {
+            format_to(writer, "Latin1", args);
+            return;
+        }
+        sys.panic("format_to: a TextEncoding without a name");
     }
 
     export fn format_to(writer: mut stackref ByteBuffer, value: none, args: FormatArgs) {

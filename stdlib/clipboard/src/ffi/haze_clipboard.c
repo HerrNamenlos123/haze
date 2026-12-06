@@ -3,16 +3,17 @@
 // runtime -- everything it includes is testable without one (tests/native).
 //
 // Data coming back to Haze is copied into GC-owned memory (unscanned: it holds
-// no pointers), so it is an ordinary str / Bytes with no free obligation.
-// Data going out is copied into malloc'd memory by the core, because the
-// platform keeps it long after the Haze values may have been collected.
+// no pointers), so it is an ordinary Bytes with no free obligation. Text goes
+// up as bytes with its encoding and is decoded by clipboard.hz with the
+// standard library; nothing here looks at what text says. Data going out is
+// copied into malloc'd memory by the core, because the platform keeps it long
+// after the Haze values may have been collected.
 
 #include <hzstd/hzstd_types.h>
 #include <hzstd/include/hzstd_array.h>
 #include <hzstd/include/hzstd_memory.h>
 #include <hzstd/include/hzstd_platform.h>
 #include <hzstd/include/hzstd_string.h>
-#include <hzstd/include/hzstd_text.h>
 
 #include <stdatomic.h>
 
@@ -29,33 +30,24 @@
 
 #include "public/haze_clipboard.h"
 
-static hzstd_str_t haze_clipboard_str(const void *data, size_t length)
+// A GC-owned copy of `length` bytes, NULL when there are none.
+static hzstd_cptr_t haze_clipboard_copy(const void *data, size_t length)
 {
   if (length == 0) {
-    return (hzstd_str_t){ .data = 0, .length = 0 };
+    return NULL;
   }
   char *copy = hzstd_heap_allocate_unscanned(length, NULL);
   memcpy(copy, data, length);
-  return HZSTD_STRING(copy, (int64_t)length);
+  return copy;
 }
 
-// A message can quote what the system said (an SDL error, a file name). It
-// is only shown, so what is not UTF-8 in it becomes U+FFFD.
-static hzstd_str_t haze_clipboard_message(const hzcb_error_t *err)
-{
-  size_t length = strlen(err->message);
-  if (hzstd_text_is_valid_utf8(err->message, (hzstd_int_t)length)) {
-    return haze_clipboard_str(err->message, length);
-  }
-  return hzstd_text_decode(hzstd_make_heap_allocator(), err->message, (hzstd_int_t)length, false, false, true).text;
-}
-
-// Whether `length` bytes are UTF-8 text, which a name or a path must be to
-// become a str.
-static bool haze_clipboard_is_text(const char *data, size_t length)
-{
-  return hzstd_text_is_valid_utf8(data, (hzstd_int_t)length);
-}
+// A message can quote what the system said (an SDL error, a file name): the
+// Haze side decodes it for showing.
+#define HAZE_CLIPBOARD_SET_MESSAGE(result, err)                                                                        \
+  do {                                                                                                                 \
+    (result).messageLength = (hzstd_int_t)strlen((err)->message);                                                      \
+    (result).message = haze_clipboard_copy((err)->message, strlen((err)->message));                                    \
+  } while (0)
 
 // A NUL-terminated copy of a Haze str for the C core. Short strings -- every
 // MIME type in practice -- go into the caller's stack buffer, so the per-frame
@@ -86,7 +78,7 @@ static haze_clipboard_status_t haze_clipboard_status(int status, const hzcb_erro
   haze_clipboard_status_t result = { 0 };
   result.status = status;
   if (status != HZCB_OK) {
-    result.message = haze_clipboard_message(err);
+    HAZE_CLIPBOARD_SET_MESSAGE(result, err);
   }
   return result;
 }
@@ -112,11 +104,22 @@ hzstd_bool_t haze_clipboard_content_add_str(hzstd_cptr_t content, hzstd_str_t ty
   return haze_clipboard_content_add(content, type, (hzstd_cptr_t)value.data, value.length);
 }
 
-hzstd_bool_t haze_clipboard_content_add_file(hzstd_cptr_t content, hzstd_str_t path)
+hzstd_bool_t haze_clipboard_content_add_native(hzstd_cptr_t content, hzstd_str_t type, hzstd_cptr_t data, hzstd_int_t length)
+{
+  char stack[256];
+  char *t = haze_clipboard_cstr(type, stack, sizeof(stack));
+  int ok = t && hzcb_content_add_native((hzcb_content_t *)content, t, data, (size_t)length);
+  haze_clipboard_release_cstr(t, stack);
+  return ok;
+}
+
+// `native`: the path in hzcb_native_path_encoding() with its NUL terminator,
+// or NULL when no other encoding is needed.
+hzstd_bool_t haze_clipboard_content_add_file(hzstd_cptr_t content, hzstd_str_t path, hzstd_cptr_t native, hzstd_int_t nativeLength)
 {
   char stack[512];
   char *p = haze_clipboard_cstr(path, stack, sizeof(stack));
-  int ok = p && hzcb_content_add_file((hzcb_content_t *)content, p);
+  int ok = p && hzcb_content_add_file((hzcb_content_t *)content, p, native, (size_t)nativeLength);
   haze_clipboard_release_cstr(p, stack);
   return ok;
 }
@@ -160,22 +163,30 @@ haze_clipboard_status_t haze_clipboard_clear(hzstd_i32_t selection)
 
 // ---------- reading ----------
 
-haze_clipboard_status_t haze_clipboard_types(hzstd_i32_t selection, hzstd_dynamic_array_t *out)
+// The type names, each with a NUL after it: the Haze side decodes each and
+// leaves out a name that is not text (a read could not name it).
+haze_clipboard_bytes_t haze_clipboard_types(hzstd_i32_t selection)
 {
+  haze_clipboard_bytes_t result = { 0 };
   hzcb_error_t err = { 0 };
   hzcb_strlist_t types = { 0 };
-  int status = hzcb_types(selection, &types, &err);
-  for (size_t i = 0; status == HZCB_OK && i < types.count; i++) {
-    // A type whose name is not text cannot be named by a read: left out.
-    size_t length = strlen(types.items[i]);
-    if (!haze_clipboard_is_text(types.items[i], length)) {
-      continue;
+  hzcb_buf_t names = { 0 };
+  result.status = hzcb_types(selection, &types, &err);
+  for (size_t i = 0; result.status == HZCB_OK && i < types.count; i++) {
+    if (!hzcb_buf_append(&names, types.items[i], strlen(types.items[i]) + 1)) {
+      result.status = hzcb_fail(&err, HZCB_ERR_FAILED, "out of memory");
     }
-    hzstd_str_t type = haze_clipboard_str(types.items[i], length);
-    HZSTD_DYNAMIC_ARRAY_PUSH(out, type);
   }
+  if (result.status == HZCB_OK) {
+    result.data = haze_clipboard_copy(names.data, names.size);
+    result.length = (hzstd_int_t)names.size;
+  }
+  else {
+    HAZE_CLIPBOARD_SET_MESSAGE(result, &err);
+  }
+  hzcb_buf_free(&names);
   hzcb_strlist_free(&types);
-  return haze_clipboard_status(status, &err);
+  return result;
 }
 
 hzstd_bool_t haze_clipboard_has(hzstd_i32_t selection, hzstd_str_t type)
@@ -194,15 +205,19 @@ haze_clipboard_bytes_t haze_clipboard_read(hzstd_i32_t selection, hzstd_str_t ty
   hzcb_buf_t data = { 0 };
   char stack[256];
   char *t = haze_clipboard_cstr(type, stack, sizeof(stack));
-  result.status = t ? hzcb_read(selection, t, &data, &err) : hzcb_fail(&err, HZCB_ERR_FAILED, "out of memory");
+  int encoding = HZCB_ENC_NONE;
+  int paths = 0;
+  result.status = t ? hzcb_read(selection, t, &data, &encoding, &paths, &err)
+                    : hzcb_fail(&err, HZCB_ERR_FAILED, "out of memory");
   haze_clipboard_release_cstr(t, stack);
   if (result.status == HZCB_OK) {
-    hzstd_str_t copy = haze_clipboard_str(data.data, data.size);
-    result.data = (hzstd_cptr_t)copy.data;
-    result.length = copy.length;
+    result.data = haze_clipboard_copy(data.data, data.size);
+    result.length = (hzstd_int_t)data.size;
+    result.encoding = encoding;
+    result.paths = paths != 0;
   }
   else {
-    result.message = haze_clipboard_message(&err);
+    HAZE_CLIPBOARD_SET_MESSAGE(result, &err);
   }
   hzcb_buf_free(&data);
   return result;
@@ -214,49 +229,80 @@ haze_clipboard_html_t haze_clipboard_read_html(hzstd_i32_t selection)
   hzcb_error_t err = { 0 };
   hzcb_buf_t markup = { 0 };
   size_t start = 0, end = 0;
+  int encoding = HZCB_ENC_NONE;
   char *url = NULL;
-  result.status = hzcb_read_html(selection, &markup, &start, &end, &url, &err);
-  if (result.status == HZCB_OK
-      && (!haze_clipboard_is_text((const char *)markup.data, markup.size) || (url && !haze_clipboard_is_text(url, strlen(url))))) {
-    result.status = hzcb_fail(&err, HZCB_ERR_INVALID, "the HTML is not UTF-8 text");
-  }
+  result.status = hzcb_read_html(selection, &markup, &encoding, &start, &end, &url, &err);
   if (result.status == HZCB_OK) {
-    result.markup = haze_clipboard_str(markup.data, markup.size);
-    result.fragmentStart = (hzstd_int_t)start;
-    result.fragmentEnd = (hzstd_int_t)end;
-    result.sourceUrl = haze_clipboard_str(url, url ? strlen(url) : 0);
+    result.markup = haze_clipboard_copy(markup.data, markup.size);
+    result.markupLength = (hzstd_int_t)markup.size;
+    result.encoding = encoding;
+    result.fragmentStart = start == SIZE_MAX ? -1 : (hzstd_int_t)start;
+    result.fragmentEnd = end == SIZE_MAX ? -1 : (hzstd_int_t)end;
+    result.sourceUrl = haze_clipboard_copy(url, url ? strlen(url) : 0);
+    result.sourceUrlLength = url ? (hzstd_int_t)strlen(url) : 0;
   }
   else {
-    result.message = haze_clipboard_message(&err);
+    HAZE_CLIPBOARD_SET_MESSAGE(result, &err);
   }
   free(url);
   hzcb_buf_free(&markup);
   return result;
 }
 
-haze_clipboard_files_t haze_clipboard_read_files(hzstd_i32_t selection, hzstd_dynamic_array_t *outPaths)
+// Where the fragment the source selected is in `markup` (UTF-8), by its
+// markers: the whole markup without them.
+haze_clipboard_range_t haze_clipboard_html_fragment(hzstd_str_t markup)
+{
+  size_t start = 0, end = 0;
+  hzcb_html_fragment((const unsigned char *)markup.data, (size_t)markup.length, &start, &end);
+  return (haze_clipboard_range_t){ .start = (hzstd_int_t)start, .end = (hzstd_int_t)end };
+}
+
+haze_clipboard_files_t haze_clipboard_read_files(hzstd_i32_t selection)
 {
   haze_clipboard_files_t result = { 0 };
   hzcb_error_t err = { 0 };
-  hzcb_strlist_t paths = { 0 };
+  hzcb_buf_t paths = { 0 };
+  int encoding = HZCB_ENC_NONE;
   int cut = 0;
-  result.status = hzcb_read_files(selection, &paths, &cut, &err);
-  for (size_t i = 0; result.status == HZCB_OK && i < paths.count; i++) {
-    if (!haze_clipboard_is_text(paths.items[i], strlen(paths.items[i]))) {
-      result.status = hzcb_fail(&err, HZCB_ERR_INVALID, "a file's path is not UTF-8 text");
-    }
-  }
+  result.status = hzcb_read_files(selection, &paths, &encoding, &cut, &err);
   if (result.status == HZCB_OK) {
+    result.data = haze_clipboard_copy(paths.data, paths.size);
+    result.length = (hzstd_int_t)paths.size;
+    result.encoding = encoding;
     result.cut = cut != 0;
-    for (size_t i = 0; i < paths.count; i++) {
-      hzstd_str_t path = haze_clipboard_str(paths.items[i], strlen(paths.items[i]));
-      HZSTD_DYNAMIC_ARRAY_PUSH(outPaths, path);
-    }
   }
   else {
-    result.message = haze_clipboard_message(&err);
+    HAZE_CLIPBOARD_SET_MESSAGE(result, &err);
   }
-  hzcb_strlist_free(&paths);
+  hzcb_buf_free(&paths);
+  return result;
+}
+
+// The file: URI of an absolute path, as ASCII bytes; status INVALID for a
+// path that is not absolute.
+haze_clipboard_bytes_t haze_clipboard_file_uri(hzstd_str_t path)
+{
+  haze_clipboard_bytes_t result = { 0 };
+  hzcb_error_t err = { 0 };
+  hzcb_buf_t uri = { 0 };
+  char stack[512];
+  char *p = haze_clipboard_cstr(path, stack, sizeof(stack));
+  if (!p) {
+    result.status = hzcb_fail(&err, HZCB_ERR_FAILED, "out of memory");
+  }
+  else if (!hzcb_path_to_file_uri(p, &uri)) {
+    result.status = hzcb_fail(&err, HZCB_ERR_INVALID, "not an absolute path: %s", p);
+  }
+  haze_clipboard_release_cstr(p, stack);
+  if (result.status == HZCB_OK) {
+    result.data = haze_clipboard_copy(uri.data, uri.size);
+    result.length = (hzstd_int_t)uri.size;
+  }
+  else {
+    HAZE_CLIPBOARD_SET_MESSAGE(result, &err);
+  }
+  hzcb_buf_free(&uri);
   return result;
 }
 
@@ -272,21 +318,19 @@ haze_clipboard_image_t haze_clipboard_read_image(hzstd_i32_t selection)
     result.kind = kind;
     if (kind == HZCB_IMAGE_PIXELS) {
       size_t size = (size_t)pixels.width * (size_t)pixels.height * (size_t)pixels.channels;
-      hzstd_str_t copy = haze_clipboard_str(pixels.pixels, size);
-      result.data = (hzstd_cptr_t)copy.data;
-      result.length = copy.length;
+      result.data = haze_clipboard_copy(pixels.pixels, size);
+      result.length = (hzstd_int_t)size;
       result.width = pixels.width;
       result.height = pixels.height;
       result.channels = pixels.channels;
     }
     else {
-      hzstd_str_t copy = haze_clipboard_str(encoded.data, encoded.size);
-      result.data = (hzstd_cptr_t)copy.data;
-      result.length = copy.length;
+      result.data = haze_clipboard_copy(encoded.data, encoded.size);
+      result.length = (hzstd_int_t)encoded.size;
     }
   }
   else {
-    result.message = haze_clipboard_message(&err);
+    HAZE_CLIPBOARD_SET_MESSAGE(result, &err);
   }
   hzcb_buf_free(&encoded);
   hzcb_image_free(&pixels);
@@ -309,13 +353,12 @@ static void haze_clipboard_image_job_run(void *job_)
   int kind = 0;
   job->result.status = hzcb_read_image_finish(job->transfer, &kind, &encoded, &err);
   if (job->result.status == HZCB_OK) {
-    hzstd_str_t copy = haze_clipboard_str(encoded.data, encoded.size);
     job->result.kind = kind;
-    job->result.data = (hzstd_cptr_t)copy.data;
-    job->result.length = copy.length;
+    job->result.data = haze_clipboard_copy(encoded.data, encoded.size);
+    job->result.length = (hzstd_int_t)encoded.size;
   }
   else {
-    job->result.message = haze_clipboard_message(&err);
+    HAZE_CLIPBOARD_SET_MESSAGE(job->result, &err);
   }
   hzcb_buf_free(&encoded);
   atomic_store_explicit(&job->done, 1, memory_order_release);
@@ -373,6 +416,38 @@ hzstd_bool_t haze_clipboard_available(hzstd_i32_t selection)
 hzstd_bool_t haze_clipboard_needs_pixels(void)
 {
   return hzcb_needs_pixels() != 0;
+}
+
+hzstd_i32_t haze_clipboard_native_text_encoding(void)
+{
+  int crlf = 0;
+  return hzcb_native_text_encoding(&crlf);
+}
+
+hzstd_bool_t haze_clipboard_native_text_crlf(void)
+{
+  int crlf = 0;
+  hzcb_native_text_encoding(&crlf);
+  return crlf != 0;
+}
+
+hzstd_i32_t haze_clipboard_native_path_encoding(void)
+{
+  return hzcb_native_path_encoding();
+}
+
+hzstd_bool_t haze_clipboard_files_as_text(void)
+{
+  return hzcb_files_as_text() != 0;
+}
+
+hzstd_bool_t haze_clipboard_is_plain_text(hzstd_str_t type)
+{
+  char stack[256];
+  char *t = haze_clipboard_cstr(type, stack, sizeof(stack));
+  int plain = t && hzcb_is_plain_text(t);
+  haze_clipboard_release_cstr(t, stack);
+  return plain;
 }
 
 hzstd_str_t haze_clipboard_backend_name(void)

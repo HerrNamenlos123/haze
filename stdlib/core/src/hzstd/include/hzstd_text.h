@@ -86,6 +86,50 @@ hzstd_text_decode_result_t hzstd_text_decode(hzstd_allocator_t allocator,
                                              hzstd_bool_t drop_bom,
                                              hzstd_bool_t replace_invalid);
 
+// ── Other encodings (TextEncoding in text.hz) ────────────────────────────────
+
+// The values of TextEncoding.
+#define HZSTD_TEXT_ENCODING_UTF8 0
+#define HZSTD_TEXT_ENCODING_UTF16LE 1
+#define HZSTD_TEXT_ENCODING_UTF16BE 2
+#define HZSTD_TEXT_ENCODING_LATIN1 3
+
+// hzstd_text_decode() for bytes in `encoding`. UTF-16 is invalid at a
+// surrogate without its pair or an odd byte at the end (invalid_offset is the
+// byte offset of that unit); Latin-1 never is. A byte order mark is U+FEFF in
+// every encoding, dropped with `drop_bom`.
+hzstd_text_decode_result_t hzstd_text_decode_as(hzstd_allocator_t allocator,
+                                                const char *data,
+                                                hzstd_int_t length,
+                                                hzstd_int_t encoding,
+                                                hzstd_bool_t line_endings,
+                                                hzstd_bool_t drop_bom,
+                                                hzstd_bool_t replace_invalid);
+
+typedef struct hzstd_text_encode_result_t {
+  // A new unscanned allocation from the allocator; NULL when empty.
+  void *data;
+  hzstd_int_t length;
+  // -1, else the offset in the text of the first code point the encoding
+  // cannot hold (only without replace_unencodable).
+  hzstd_int_t unencodable_offset;
+} hzstd_text_encode_result_t;
+
+// Text to bytes in `encoding`, code point by code point, without a byte
+// order mark. `crlf_line_endings`: an LF not after a CR gets one.
+// `replace_unencodable`: a code point Latin-1 cannot hold (above U+00FF)
+// becomes '?' instead of failing.
+hzstd_text_encode_result_t hzstd_text_encode(hzstd_allocator_t allocator,
+                                             hzstd_str_t text,
+                                             hzstd_int_t encoding,
+                                             hzstd_bool_t crlf_line_endings,
+                                             hzstd_bool_t replace_unencodable);
+
+// The likely encoding of text of unknown origin: the byte order mark's;
+// UTF-16LE when the second and fourth bytes are NUL (an even length of 4 or
+// more, a non-NUL first byte); UTF-8 when valid; else Latin-1.
+hzstd_int_t hzstd_text_guess_encoding(const char *data, hzstd_int_t length);
+
 // One step of a text stream (TextStream in text.hz): the text that can go out
 // now from `data`, the bytes not handed out yet. Every complete code point
 // goes out; only a code point cut off at the end waits, unless `at_end`.

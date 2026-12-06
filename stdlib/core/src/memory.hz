@@ -1164,6 +1164,99 @@ export opaque struct Bytes {
         return Result<str, TextError>.Ok(text);
     }
 
+    /**
+     * decodeText() for bytes in `encoding`: UTF-16 (either byte order) and
+     * Latin-1 become a str, with `options` as for UTF-8. UTF-16 that is not
+     * valid (a surrogate without its pair, an odd byte at the end) is
+     * `TextError.InvalidUtf16`, or U+FFFD with `replaceInvalid`; Latin-1 is
+     * always valid. A byte order mark is U+FEFF in every encoding.
+     *
+     * @example
+     * let text = windowsBytes.decodeText(TextEncoding.Utf16LE);
+     */
+    fn decodeText(encoding: TextEncoding, options: TextOptions = {}): Result<str, TextError> {
+        if encoding == TextEncoding.Utf8 {
+            return this._decodeText(options, options.normalize);
+        }
+        let normalize = options.normalize;
+        let replaceInvalid = options.replaceInvalid;
+        let text = "";
+        let invalidAt = -1;
+        let single: u8 = 0;
+        let isSingle = false;
+        if let byte = this.singleByte {
+            single = byte;
+            isSingle = true;
+        }
+        __c__("""
+            const char* data = isSingle ? (const char*)&single : (const char*)this->basePtr + this->offset;
+            hzstd_text_decode_result_t decoded = hzstd_text_decode_as(hzstd_make_heap_allocator(), data, this->length, encoding, normalize, normalize, replaceInvalid);
+            text = decoded.text;
+            invalidAt = decoded.invalid_offset;
+        """);
+        if invalidAt >= 0 {
+            return Result<str, TextError>.Err(TextError.InvalidUtf16);
+        }
+        return Result<str, TextError>.Ok(text);
+    }
+
+    /**
+     * The likely encoding of text of unknown origin (another program's
+     * clipboard, an old file): the one its byte order mark names; UTF-16LE
+     * when its second and fourth bytes are NUL, as for UTF-16 starting with
+     * two ASCII characters; else UTF-8 when the bytes are valid UTF-8, and
+     * Latin-1 when not. A guess: when the source says its encoding, use that.
+     */
+    fn guessTextEncoding(): TextEncoding {
+        let encoding = TextEncoding.Utf8;
+        let single: u8 = 0;
+        let isSingle = false;
+        if let byte = this.singleByte {
+            single = byte;
+            isSingle = true;
+        }
+        __c__("""
+            const char* data = isSingle ? (const char*)&single : (const char*)this->basePtr + this->offset;
+            encoding = hzstd_text_guess_encoding(data, this->length);
+        """);
+        return encoding;
+    }
+
+    /**
+     * `text` as bytes in `encoding`, code point by code point, without a
+     * byte order mark. `TextError.Unencodable` when the encoding cannot hold
+     * one of its code points (Latin-1 holds U+0000 to U+00FF), unless
+     * `options.replaceUnencodable`. UTF-8 without CRLF line ends is
+     * Bytes(text) itself.
+     *
+     * @example
+     * let forWindows = Bytes.encodeText(text, TextEncoding.Utf16LE, { crlfLineEnds: true });
+     */
+    static fn encodeText(text: str, encoding: TextEncoding, options: TextEncodeOptions = {}): Result<Bytes, TextError> {
+        let crlf = options.crlfLineEnds;
+        let replace = options.replaceUnencodable;
+        let data = none as cptr;
+        let length = 0;
+        let unencodableAt = -1;
+        __c__("""
+            hzstd_text_encode_result_t encoded = hzstd_text_encode(hzstd_make_heap_allocator(), text, encoding, crlf, replace);
+            data = encoded.data;
+            length = encoded.length;
+            unencodableAt = encoded.unencodable_offset;
+        """);
+        if unencodableAt >= 0 {
+            return Result<Bytes, TextError>.Err(TextError.Unencodable);
+        }
+        let bytes = Bytes();
+        if length > 0 {
+            __c__("""
+                bytes.basePtr = data;
+                bytes.length = length;
+            """);
+        }
+        return Result<Bytes, TextError>.Ok(bytes);
+    }
+
     // Whether two slices name the exact same memory -- same base object, same
     // offset, same length -- WITHOUT reading a single byte of it.
     //

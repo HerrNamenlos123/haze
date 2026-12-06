@@ -142,6 +142,7 @@ fn main(): int {
     cases_string_text.register(suite);
     cases_array_search.register(suite);
     cases_text_decoding.register(suite);
+    cases_text_encodings.register(suite);
     cases_fs_read_text.register(suite);
     cases_fixed_array_deduction.register(suite);
     cases_process_text.register(suite);
