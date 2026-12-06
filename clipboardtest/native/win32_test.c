@@ -26,11 +26,6 @@ static int checks = 0;
     }                                                                                                                  \
   } while (0)
 
-static int buf_is(const hzcb_buf_t *b, const char *s)
-{
-  return b->size == strlen(s) && memcmp(b->data, s, b->size) == 0;
-}
-
 /* The raw bytes of a format, straight from Win32. */
 static int raw(UINT format, hzcb_buf_t *out)
 {
