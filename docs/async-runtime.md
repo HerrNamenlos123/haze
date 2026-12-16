@@ -634,7 +634,7 @@ need it. User direction 2026-11-16: probably a background thread.
 ### 11.1 How wgpu waits for vsync [Fact]
 
 Verified 2026-10-18 in the wgpu-core/wgpu-hal sources of 27.0.3/27.0.4 (Haze's wgpu-native pin
-`768f15f6`), 29.0.3, 30.0.1 and trunk, in Mesa's `wsi_common_wayland.c`, and on this machine (Mesa
+then, `768f15f6`; since 2026-12-16 it is PR #630, wgpu trunk past 30), 29.0.3, 30.0.1 and trunk, in Mesa's `wsi_common_wayland.c`, and on this machine (Mesa
 25.1.9, Mutter 48). Nothing was built or run.
 
 * The wait is in `wgpuSurfaceGetCurrentTexture` (hal `acquire_texture`), not in present. Vulkan does

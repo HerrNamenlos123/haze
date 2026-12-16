@@ -79,7 +79,7 @@ and against which commit it was verified; re-check a note against the code befor
 - [Vault tree order](vault-tree-order-tsk-rules.md) - folders, dates, numeric German collation, byte-order ties
 - [Wayland hide needs sync](wayland-hide-needs-sync.md) - SDL_HideWindow only queues; SyncWindow after
 - [Never present unmapped](wayland-never-present-unmapped.md) - framework rule; on Wayland show first
-- [wgpu vsync and locks](wgpu-vsync-blocking-and-threading.md) - acquire blocks; v27/v29 couple submits to it; v30: present blocks submits, poll(wait) and configure stall everything, surface-texture release locks the surface
+- [wgpu vsync and locks](wgpu-vsync-blocking-and-threading.md) - pin: wgpu-native PR #630 (8322fe1a) since 2026-12-16, what the move changed, one Rust toolchain for every Rust lib; acquire blocks; v27/v29 couple submits to it; v30: present blocks submits, poll(wait) and configure stall everything, surface-texture release locks the surface
 - [Remembered window state](window-state-remembering.md) - storage, placement rule, SDL patch, gaps
 - [Windows apps: console program, detached console](windows-gui-subsystem-no-console.md) - every [app] links console + detached manifest; why not /SUBSYSTEM:WINDOWS
 - [Windows command-line limit](windows-command-line-limit.md) - compile/link args go through a response file (cmd.exe caps 8191 chars); --rsp-quoting=windows
@@ -89,7 +89,7 @@ and against which commit it was verified; re-check a note against the code befor
 - [Profiling and Node runs](profiling-and-node-runs.md) - profile/debug scripts; Node-hosted runs need Node 22+; Bun profiler drops big profiles
 - [Dev compiler paths](dev-compiler-paths.md) - run from the repo root (parser found via cwd); embed paths resolve against haze.toml's dir
 - [Language server](language-server.md) - haze lsp: worker thread, every module from source in memory, FrontendIO seam, index from Semantic, what is not indexed, the compiled-worker trap
-- [wgpu-native fatal errors](wgpu-native-fatal-errors.md) - which calls abort the app; NULL error callbacks; lost panic message; crash offset to function via relink map
+- [wgpu-native fatal errors](wgpu-native-fatal-errors.md) - which calls abort the app; a NULL error callback panics on every validation error; lost panic message; crash offset to function via relink map
 - [.hznote format](hznote-format.md) - haze-notes' file format: a binfile, chunks per page, read by name, plain copies, errors
 - [binfile and CacheFile](binfile-and-cachefile.md) - stdlib typed container; CacheFile: deep tracking per field, merge under a lock, views; traps: no consts in import.hz, zero-field struct
 - [File locks](file-locks.md) - fs.tryLockFile/lockFile: flock/LockFileEx, dropped at process death, O_CLOEXEC, never delete the lock file

@@ -52,7 +52,12 @@ export struct Device {
             let dPtr: ref ffi.WGPUBufferDescriptor = uninitialized;
             let dRaw = ffi.extractRawUnsafeStackrefPointer(d);
             __c__("dPtr = dRaw;");
-            return fromFFI(ffi.wgpuDeviceCreateBuffer(this.handle, dPtr));
+            // webgpu.h allows NULL (a failed mappedAtCreation); wgpu-native
+            // never returns it: errors go to the error sink, the handle is
+            // always there.
+            let buffer = ffi.wgpuDeviceCreateBuffer(this.handle, dPtr);
+            assert(buffer, "wgpu: wgpuDeviceCreateBuffer returned NULL");
+            return fromFFI(buffer);
         };
     }
 

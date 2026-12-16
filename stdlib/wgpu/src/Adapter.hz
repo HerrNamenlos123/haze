@@ -7,7 +7,7 @@ export struct Adapter {
         return haze_wgpu_adapter_is_software(this.handle);
     }
 
-    fn requestDeviceAsync(descriptor: DeviceDescriptor | none, callbackInfo: RequestDeviceCallbackInfo) {
+    fn requestDeviceAsync(descriptor: DeviceDescriptor, callbackInfo: RequestDeviceCallbackInfo) {
       do unsafe {
         // Both the descriptor and the WGPULimits it points at have to stay alive
         // until wgpuAdapterRequestDevice below returns, so their storage is
@@ -18,12 +18,10 @@ export struct Adapter {
         // wgpu-core values on entry, so nothing survives the call.
         let limitsValue: ffi.WGPULimits = uninitialized;
         let hasLimits = false;
-        if descriptor {
-            let requiredLimits = descriptor.requiredLimits;
-            if requiredLimits {
-                limitsValue = requiredLimits.toFFI();
-                hasLimits = true;
-            }
+        let requiredLimits = descriptor.requiredLimits;
+        if requiredLimits {
+            limitsValue = requiredLimits.toFFI();
+            hasLimits = true;
         }
 
         // Filled in above BEFORE the stackref is created: `let stackref x = v`
@@ -36,48 +34,44 @@ export struct Adapter {
             __c__("limitsPtr = limitsRaw;");
         }
 
-        let descriptorValue: ffi.WGPUDeviceDescriptor = uninitialized;
-        if descriptor {
-            let requiredFeatureCount = 0 as usize;
-            let requiredFeatures = none as cptr;
-            let features = descriptor.requiredFeatures;
-            __c__("requiredFeatureCount = hzstd_dynamic_array_size(features);");
-            __c__("requiredFeatures = hzstd_dynamic_array_raw_buffer(features);");
+        let requiredFeatureCount = 0 as usize;
+        let requiredFeatures = none as cptr;
+        let features = descriptor.requiredFeatures;
+        __c__("requiredFeatureCount = hzstd_dynamic_array_size(features);");
+        __c__("requiredFeatures = hzstd_dynamic_array_raw_buffer(features);");
 
-            let a: ffi.WGPUDeviceLostCallbackInfo = uninitialized;
-            a.nextInChain = none;
-            __c__("a.callback = NULL;");
-            a.mode = ffi.WGPUCallbackMode_WaitAnyOnly;
-            a.userdata1 = none;
-            a.userdata2 = none;
+        let a: ffi.WGPUDeviceLostCallbackInfo = uninitialized;
+        a.nextInChain = none;
+        __c__("a.callback = NULL;");
+        a.mode = ffi.WGPUCallbackMode_WaitAnyOnly;
+        a.userdata1 = none;
+        a.userdata2 = none;
 
-            let b: ffi.WGPUUncapturedErrorCallbackInfo = uninitialized;
-            b.nextInChain = none;
-            __c__("b.callback = NULL;");
-            b.userdata1 = none;
-            b.userdata2 = none;
+        let b: ffi.WGPUUncapturedErrorCallbackInfo = uninitialized;
+        b.nextInChain = none;
+        __c__("b.callback = NULL;");
+        b.userdata1 = none;
+        b.userdata2 = none;
 
-            descriptorValue = ffi.WGPUDeviceDescriptor {
+        let stackref descriptorStorage = ffi.WGPUDeviceDescriptor {
+            nextInChain: none,
+            label: toOptionalFFI(descriptor.debugLabel),
+            requiredFeatureCount: requiredFeatureCount,
+            requiredFeatures: requiredFeatures,
+            requiredLimits: limitsPtr,
+            defaultQueue: {
                 nextInChain: none,
-                label: toOptionalFFI(descriptor.debugLabel),
-                requiredFeatureCount: requiredFeatureCount,
-                requiredFeatures: requiredFeatures,
-                requiredLimits: limitsPtr,
-                defaultQueue: {
-                    nextInChain: none,
-                    label: toOptionalFFI(descriptor.defaultQueue.debugLabel),
-                },
-                deviceLostCallbackInfo: a,
-                uncapturedErrorCallbackInfo: b,
-            };
-        }
-
-        let stackref descriptorStorage = descriptorValue;
-        let ffiDescriptor = none as ref ffi.WGPUDeviceDescriptor | none;
-        if descriptor {
-            let descriptorRaw = ffi.extractRawUnsafeStackrefPointer(descriptorStorage);
-            __c__("ffiDescriptor = descriptorRaw;");
-        }
+                label: toOptionalFFI(descriptor.defaultQueue.debugLabel),
+            },
+            deviceLostCallbackInfo: a,
+            uncapturedErrorCallbackInfo: b,
+        };
+        let ffiDescriptor: ref ffi.WGPUDeviceDescriptor = uninitialized;
+        let descriptorRaw = ffi.extractRawUnsafeStackrefPointer(descriptorStorage);
+        __c__("ffiDescriptor = descriptorRaw;");
+        let memoryHints: u32 = 0;
+        let hints = descriptor.memoryHints;
+        __c__("memoryHints = (uint32_t)hints;");
 
         let callback: ref Box<RequestDeviceCallback> = { value: callbackInfo.callback };
         // The callback runs under this call's context: wgpu calls back from C,
@@ -97,12 +91,12 @@ export struct Adapter {
         } as ffi.WGPURequestDeviceCallbackInfo;
 
         return fromFFI(
-            ffi.wgpuAdapterRequestDevice(this.handle, ffiDescriptor, ffiCallbackInfo)
+            haze_wgpu_adapter_request_device(this.handle, ffiDescriptor, memoryHints, ffiCallbackInfo)
         );
       };
     }
 
-    fn requestDeviceSync(descriptor: DeviceDescriptor | none): Result<Device, str> {
+    fn requestDeviceSync(descriptor: DeviceDescriptor = {}): Result<Device, str> {
         // Shared with the callback through stack references: the closure
         // captures the references, the cells themselves live in this frame.
         let stackref device = Box<Device | none>(none);

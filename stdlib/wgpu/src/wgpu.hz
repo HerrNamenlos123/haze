@@ -102,6 +102,7 @@ export struct Limits {
     maxComputeWorkgroupSizeY: u32 = 0;
     maxComputeWorkgroupSizeZ: u32 = 0;
     maxComputeWorkgroupsPerDimension: u32 = 0;
+    maxImmediateSize: u32 = 0;
 
     fn toFFI(): ffi.WGPULimits {
         return ffi.WGPULimits {
@@ -137,6 +138,7 @@ export struct Limits {
             maxComputeWorkgroupSizeY: this.maxComputeWorkgroupSizeY,
             maxComputeWorkgroupSizeZ: this.maxComputeWorkgroupSizeZ,
             maxComputeWorkgroupsPerDimension: this.maxComputeWorkgroupsPerDimension,
+            maxImmediateSize: this.maxImmediateSize,
         };
     }
 }
@@ -150,8 +152,20 @@ export struct DeviceDescriptor {
     requiredFeatures: []FeatureName = [];
     requiredLimits: Limits | none = none;
     defaultQueue: QueueDescriptor = default;
+    // wgpu's default, Performance, makes its Vulkan backend reserve device
+    // memory in 128 MiB blocks: an empty window held 236 MiB, all of it system
+    // RAM on an integrated GPU. MemoryUsage starts at 8 MiB and grows with what
+    // the application allocates.
+    memoryHints: MemoryHints = MemoryHints.MemoryUsage;
     // deviceLostCallbackInfo: DeviceLostCallbackInfo | none;
     // uncapturedErrorCallbackInfo: WGPUUncapturedErrorCallbackInfo;
+}
+
+// How a device's allocator trades memory for speed (wgpu-native's
+// WGPUMemoryHints, wgpu.h; its Manual block sizes are not offered here).
+export enum MemoryHints {
+    Performance = 1,
+    MemoryUsage = 2,
 }
 
 export type RequestDeviceCallback = (status: RequestDeviceStatus, device: Device, message: str) => void :: final;
@@ -176,6 +190,7 @@ extern C fn haze_wgpu_request_device_proxy(status: ffi.WGPURequestDeviceStatus, 
 
 extern C fn haze_wgpu_create_instance(backends: u32): mut ffi.WGPUInstanceImpl | none :: final;
 extern C fn haze_wgpu_adapter_is_software(adapter: mut ffi.WGPUAdapterImpl): bool :: final;
+extern C fn haze_wgpu_adapter_request_device(adapter: mut ffi.WGPUAdapterImpl, descriptor: ref ffi.WGPUDeviceDescriptor, memoryHints: u32, callbackInfo: ffi.WGPURequestDeviceCallbackInfo): ffi.WGPUFuture :: final;
 
 // The graphics APIs an Instance may bring up (wgpu-native's
 // WGPUInstanceBackend). Every one it is allowed is initialized when the
