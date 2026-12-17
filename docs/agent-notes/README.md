@@ -79,7 +79,7 @@ and against which commit it was verified; re-check a note against the code befor
 - [Vault tree order](vault-tree-order-tsk-rules.md) - folders, dates, numeric German collation, byte-order ties
 - [Wayland hide needs sync](wayland-hide-needs-sync.md) - SDL_HideWindow only queues; SyncWindow after
 - [Never present unmapped](wayland-never-present-unmapped.md) - framework rule; on Wayland show first
-- [wgpu vsync and locks](wgpu-vsync-blocking-and-threading.md) - pin: wgpu-native PR #630 (8322fe1a) since 2026-12-16, what the move changed, one Rust toolchain for every Rust lib; acquire blocks; v27/v29 couple submits to it; v30: present blocks submits, poll(wait) and configure stall everything, surface-texture release locks the surface
+- [wgpu vsync and locks](wgpu-vsync-blocking-and-threading.md) - pin: wgpu-native PR #630 (8322fe1a) since 2026-12-16, what the move changed, one Rust toolchain for every Rust lib; acquire blocks; v27/v29 couple submits to it; v30: present blocks submits, poll(wait) and configure stall everything, surface-texture release locks the surface; measured 2026-12-17: configure aborts on a concurrent submit, callbacks fire inside submit, discard keeps the image, latency 1 = 2 on Mesa
 - [Remembered window state](window-state-remembering.md) - storage, placement rule, SDL patch, gaps
 - [Windows apps: console program, detached console](windows-gui-subsystem-no-console.md) - every [app] links console + detached manifest; why not /SUBSYSTEM:WINDOWS
 - [Windows command-line limit](windows-command-line-limit.md) - compile/link args go through a response file (cmd.exe caps 8191 chars); --rsp-quoting=windows
