@@ -176,3 +176,86 @@ test("hover and definition answer across edits made after the analysis", async (
     await client.shutdown();
   }
 }, 60_000);
+
+test("completion after a dot answers with the receiver's members", async () => {
+  const client = new TestLspClient();
+  try {
+    await client.initialize(root);
+    const uri = uriOf("outer/src/main.hz");
+    const text = MAIN.replace(
+      "    return value;",
+      '    let name = "x";\n    name.\n    return value;'
+    );
+    client.notify("textDocument/didOpen", {
+      textDocument: { uri: uri, languageId: "haze", version: 1, text: text },
+    });
+    const list = await client.request<{
+      isIncomplete: boolean;
+      items: { label: string; kind: number; detail?: string }[];
+    } | null>("textDocument/completion", {
+      textDocument: { uri: uri },
+      position: { line: 5, character: "    name.".length },
+    });
+    expect(list).not.toBeNull();
+    // LSP CompletionItemKind: Field 5, Method 2.
+    expect(list!.items.find((i) => i.label === "length")).toEqual({
+      label: "length",
+      kind: 5,
+      detail: "int",
+    });
+    expect(list!.items.find((i) => i.label === "contains")?.kind).toBe(2);
+    expect(list!.isIncomplete).toBe(false);
+  } finally {
+    await client.shutdown();
+  }
+}, 60_000);
+
+/** A haze/status notification's params, or null for any other message. */
+function statusOf(m: {
+  method?: string;
+  params?: unknown;
+}): { state: string; message: string } | null {
+  if (m.method !== "haze/status" || typeof m.params !== "object" || !m.params) {
+    return null;
+  }
+  const state = "state" in m.params ? m.params.state : undefined;
+  const message = "message" in m.params ? m.params.message : undefined;
+  if (typeof state !== "string" || typeof message !== "string") {
+    throw new Error(`malformed haze/status: ${JSON.stringify(m.params)}`);
+  }
+  return { state: state, message: message };
+}
+
+test("haze/status reports the module being analyzed, then ready", async () => {
+  const client = new TestLspClient();
+  try {
+    await client.initialize(root);
+    client.notify("textDocument/didOpen", {
+      textDocument: {
+        uri: uriOf("outer/src/main.hz"),
+        languageId: "haze",
+        version: 1,
+        text: MAIN,
+      },
+    });
+    const analyzing = await client.waitForNotification(
+      (m) => statusOf(m)?.message.startsWith("outer ") ?? false,
+      30_000
+    );
+    expect(statusOf(analyzing)?.state).toBe("analyzing");
+    await client.waitForNotification(
+      (m) =>
+        statusOf(m)?.state === "ready" &&
+        client.notifications.indexOf(m) >
+          client.notifications.indexOf(analyzing),
+      30_000
+    );
+    const states = client.notifications.flatMap((m) => {
+      const status = statusOf(m);
+      return status ? [status.state] : [];
+    });
+    expect(states).not.toContain("failed");
+  } finally {
+    await client.shutdown();
+  }
+}, 60_000);

@@ -810,8 +810,8 @@ export class SemanticBuilder {
       null
     );
 
-    // Elaborate the namespace, so it can be found in the cache immediately after
-    this.sr.e.elaborateNamespace(fmtNsDef.typeDef);
+    // The namespace's identity, so its cache entry exists right after.
+    this.sr.e.namespaceIdentity(fmtNsDef.typeDef);
 
     let elaboratedNsContext = null as Semantic.ElaborationContext | null;
     for (const cache of this.sr.elaboratedNamespaceSymbols) {

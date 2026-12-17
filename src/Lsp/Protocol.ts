@@ -9,6 +9,7 @@
 // line and character for a file nobody has open.
 
 import { createHash } from "node:crypto";
+import type { CompletionItem } from "../Semantic/Completion";
 import type { LineChar } from "./EditLog";
 
 export type TextVersion = {
@@ -74,7 +75,27 @@ export type ToWorker =
   | { type: "open"; path: string; text: string; version: number }
   | { type: "change"; path: string; text: string; version: number }
   | { type: "close"; path: string }
-  | { type: "diskChanged"; paths: string[] };
+  | { type: "diskChanged"; paths: string[] }
+  /**
+   * Completion at a UTF-16 offset of an open document's `version`; answered
+   * by a "completion" message with the same id, null when cancelled or when
+   * the text moved on.
+   */
+  | {
+      type: "complete";
+      id: number;
+      path: string;
+      offset: number;
+      version: number;
+    }
+  /** The editor no longer wants the answer to completion `id`. */
+  | { type: "cancelCompletion"; id: number };
+
+export type CompletionList = {
+  items: CompletionItem[];
+  /** More candidates exist than were listed: ask again as the user types. */
+  incomplete: boolean;
+};
 
 export type FromWorker =
   | {
@@ -84,6 +105,7 @@ export type FromWorker =
       /** Diagnostics replace their owner's earlier ones for their file. */
       diagnostics: FileDiagnostics[];
     }
+  | { type: "completion"; id: number; list: CompletionList | null }
   | { type: "log"; message: string }
   | { type: "progress"; state: "begin" | "report" | "end"; message: string }
   /** Nothing is dirty and nothing is running (tests wait for it). */

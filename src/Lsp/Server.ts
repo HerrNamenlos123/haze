@@ -12,6 +12,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import {
+  type CompletionItem as LspCompletionItem,
+  CompletionItemKind,
+  type CompletionList as LspCompletionList,
   createConnection,
   type Diagnostic,
   DiagnosticSeverity,
@@ -28,7 +31,9 @@ import { URI } from "vscode-uri";
 import { getSourceRoot, isInstalledBuild } from "../shared/InstallPaths";
 import type { WorkerData } from "./AnalysisWorker";
 import { EditLog, LineTable } from "./EditLog";
+import type { CompletionItemKind as HazeCompletionKind } from "../Semantic/Completion";
 import {
+  type CompletionList,
   type FileDiagnostic,
   type FileDiagnostics,
   type FileIndex,
@@ -71,6 +76,25 @@ function analysisWorkerEntry(): URL | string {
   return existsSync(fileURLToPath(source)) ? source : "./Lsp/AnalysisWorker.ts";
 }
 
+/** Server-to-client notification with the analysis state, see sendStatus. */
+const STATUS_NOTIFICATION = "haze/status";
+
+const LSP_COMPLETION_KINDS: Record<HazeCompletionKind, CompletionItemKind> = {
+  field: CompletionItemKind.Field,
+  method: CompletionItemKind.Method,
+  function: CompletionItemKind.Function,
+  variable: CompletionItemKind.Variable,
+  constant: CompletionItemKind.Constant,
+  struct: CompletionItemKind.Struct,
+  enum: CompletionItemKind.Enum,
+  enumMember: CompletionItemKind.EnumMember,
+  typeAlias: CompletionItemKind.Interface,
+  namespace: CompletionItemKind.Module,
+  typeParameter: CompletionItemKind.TypeParameter,
+  primitive: CompletionItemKind.Keyword,
+  keyword: CompletionItemKind.Keyword,
+};
+
 function uriToPath(uri: string): string {
   return path.resolve(URI.parse(uri).fsPath);
 }
@@ -98,10 +122,34 @@ export function startLsp(): Promise<never> {
   });
   const toWorker = (message: ToWorker | { type: "shutdown" }) =>
     worker.postMessage(message);
+  // The editor's status display (the VS Code extension's status bar item).
+  // "analyzing" while a pass works through modules, "ready" once the worker
+  // is idle, "failed" once the worker is gone and nothing will be analyzed.
+  // Clients that do not know the notification ignore it.
+  const sendStatus = (status: {
+    state: "analyzing" | "ready" | "failed";
+    message: string;
+  }) => {
+    void connection.sendNotification(STATUS_NOTIFICATION, status);
+  };
+  let shuttingDown = false;
   worker.on("error", (error) => {
     connection.console.error(
       `analysis worker failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`
     );
+  });
+  worker.on("exit", (code) => {
+    if (!shuttingDown) {
+      sendStatus({
+        state: "failed",
+        message: `analysis worker exited (code ${code})`,
+      });
+    }
+    // No answer will come: let the editor stop waiting.
+    for (const answer of pendingCompletions.values()) {
+      answer(null);
+    }
+    pendingCompletions.clear();
   });
 
   // -------------------------------------------------------------------------
@@ -205,6 +253,13 @@ export function startLsp(): Promise<never> {
     };
   };
 
+  /** Completion requests the worker has not answered yet, by id. */
+  const pendingCompletions = new Map<
+    number,
+    (list: CompletionList | null) => void
+  >();
+  let nextCompletionId = 0;
+
   let progress: Promise<WorkDoneProgressServerReporter | null> =
     Promise.resolve(null);
   let clientShowsProgress = false;
@@ -261,6 +316,9 @@ export function startLsp(): Promise<never> {
         connection.console.log(message.message);
         break;
       case "progress":
+        if (message.state !== "end") {
+          sendStatus({ state: "analyzing", message: message.message });
+        }
         if (!clientShowsProgress) {
           break;
         }
@@ -279,7 +337,14 @@ export function startLsp(): Promise<never> {
           progress = Promise.resolve(null);
         }
         break;
+      case "completion": {
+        const pending = pendingCompletions.get(message.id);
+        pendingCompletions.delete(message.id);
+        pending?.(message.list);
+        break;
+      }
       case "idle":
+        sendStatus({ state: "ready", message: "" });
         break;
       default:
         connection.console.error(
@@ -355,6 +420,48 @@ export function startLsp(): Promise<never> {
     });
   });
 
+  connection.onCompletion(
+    (params, token): Promise<LspCompletionList | null> | null => {
+      const filepath = uriToPath(params.textDocument.uri);
+      const doc = documents.get(filepath);
+      if (!doc) {
+        return null;
+      }
+      const offset = doc.lines.offsetAt(params.position);
+      if (offset === null) {
+        return null;
+      }
+      const id = nextCompletionId++;
+      const answer = new Promise<CompletionList | null>((resolve) => {
+        pendingCompletions.set(id, resolve);
+      });
+      token.onCancellationRequested(() =>
+        toWorker({ type: "cancelCompletion", id: id })
+      );
+      toWorker({
+        type: "complete",
+        id: id,
+        path: filepath,
+        offset: offset,
+        version: doc.version,
+      });
+      return answer.then((list) =>
+        list === null
+          ? null
+          : {
+              isIncomplete: list.incomplete,
+              items: list.items.map(
+                (item): LspCompletionItem => ({
+                  label: item.label,
+                  kind: LSP_COMPLETION_KINDS[item.kind],
+                  detail: item.detail ?? undefined,
+                })
+              ),
+            }
+      );
+    }
+  );
+
   // -------------------------------------------------------------------------
   // Documents.
   // -------------------------------------------------------------------------
@@ -372,6 +479,7 @@ export function startLsp(): Promise<never> {
         },
         hoverProvider: true,
         definitionProvider: true,
+        completionProvider: { triggerCharacters: ["."] },
       },
     };
   });
@@ -465,6 +573,7 @@ export function startLsp(): Promise<never> {
   });
 
   connection.onShutdown(async () => {
+    shuttingDown = true;
     toWorker({ type: "shutdown" });
     await new Promise((resolve) => setTimeout(resolve, 200));
     await worker.terminate();

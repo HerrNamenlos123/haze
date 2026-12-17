@@ -1301,6 +1301,8 @@ export namespace Semantic {
       originalSharedInstance: Collect.NSSharedInstanceId;
       substitutionContext: Semantic.ElaborationContext;
       result: Semantic.TypeDefId;
+      /** Set once elaborateNamespaceMembers ran (or runs) for it. */
+      membersElaborated: boolean;
     }[];
     elaboratedEnumSymbols: EnumDefCache;
     elaboratedTypeAliasSymbols: AliasDefCache;
@@ -1481,6 +1483,175 @@ export namespace Semantic {
     return index.byName.get(name) ?? NO_SYMBOLS;
   }
 
+  /**
+   * One place a name lookup looks (walkLookupScopes): the variables a
+   * synthetic function's scope binds, or the symbols of one scope.
+   */
+  export type LookupSource =
+    | { kind: "synthetic"; variables: Map<string, Semantic.SymbolId> }
+    | { kind: "symbols"; symbols: Set<Collect.SymbolId> };
+
+  /**
+   * The scopes a lookup from `start` sees, innermost first, in the order
+   * lookup tries them: a scope's synthetic variables, then its symbols; every
+   * block of a namespace; a file, then the other files of its unit; and
+   * nothing above the module scope. `crossedLambdaScope` is the innermost
+   * lambda scope crossed before the source (a lambda's own symbols are not
+   * behind it). Stops at the first value `visit` returns. Name lookup
+   * (tryLookupSymbol) and completion (Elaborate.ts completeScope) both walk this,
+   * so they see the same names in the same order.
+   */
+  export function walkLookupScopes<T>(
+    sr: Semantic.Context,
+    start: Collect.ScopeId,
+    visit: (
+      source: LookupSource,
+      crossedLambdaScope: Collect.ScopeId | null
+    ) => T | undefined
+  ): T | undefined {
+    const cc = sr.cc;
+    let scopeId = start;
+    let crossedLambdaScope: Collect.ScopeId | null = null;
+    for (;;) {
+      const variables = sr.syntheticScopeToVariableMap.get(scopeId);
+      if (variables) {
+        const found = visit(
+          { kind: "synthetic", variables },
+          crossedLambdaScope
+        );
+        if (found !== undefined) {
+          return found;
+        }
+      }
+
+      const scope = cc.scopeNodes.get(scopeId);
+      switch (scope.variant) {
+        case Collect.ENode.NamespaceScope: {
+          const ns = cc.symbolNodes.get(scope.owningSymbol);
+          assert(ns.variant === Collect.ENode.TypeDefSymbol);
+          const nsTd = cc.typeDefNodes.get(ns.typeDef);
+          assert(nsTd.variant === Collect.ENode.NamespaceTypeDef);
+          const instance = cc.nsSharedInstances.get(nsTd.sharedInstance);
+          assert(instance.variant === Collect.ENode.NamespaceSharedInstance);
+          for (const nsScope of instance.namespaceScopes) {
+            const sc = cc.scopeNodes.get(nsScope);
+            assert(sc.variant === Collect.ENode.NamespaceScope);
+            const found = visit(
+              { kind: "symbols", symbols: sc.symbols },
+              crossedLambdaScope
+            );
+            if (found !== undefined) {
+              return found;
+            }
+          }
+          scopeId = scope.parentScope;
+          continue;
+        }
+
+        case Collect.ENode.LambdaScope:
+        case Collect.ENode.ModuleScope:
+        case Collect.ENode.UnitScope:
+        case Collect.ENode.FileScope:
+        case Collect.ENode.BlockScope:
+        case Collect.ENode.TypeDefScope:
+        case Collect.ENode.StructLexicalScope:
+        case Collect.ENode.FunctionScope: {
+          const found = visit(
+            { kind: "symbols", symbols: scope.symbols },
+            crossedLambdaScope
+          );
+          if (found !== undefined) {
+            return found;
+          }
+
+          if (scope.variant === Collect.ENode.ModuleScope) {
+            return undefined;
+          }
+
+          if (scope.variant === Collect.ENode.FileScope) {
+            // File Scope -> Don't go higher but look in adjacent files in the same unit, then go higher
+            const unitScope = cc.scopeNodes.get(scope.parentScope);
+            assert(unitScope.variant === Collect.ENode.UnitScope);
+
+            for (const file of unitScope.scopes) {
+              if (file === scopeId) {
+                continue; // Prevent infinite recursion with itself
+              }
+
+              const fileScope = cc.scopeNodes.get(file);
+              assert(fileScope.variant === Collect.ENode.FileScope);
+
+              const found = visit(
+                { kind: "symbols", symbols: fileScope.symbols },
+                crossedLambdaScope
+              );
+              if (found !== undefined) {
+                return found;
+              }
+            }
+          }
+
+          if (
+            scope.variant === Collect.ENode.LambdaScope &&
+            crossedLambdaScope === null
+          ) {
+            crossedLambdaScope = scopeId;
+          }
+          scopeId = scope.parentScope;
+          continue;
+        }
+
+        default:
+          assert(false, "Unknown scope type: " + (scope as any).variant);
+      }
+    }
+  }
+
+  /**
+   * Whether a symbol a lookup meets can be named: what tryLookupSymbol
+   * accepts once the name matched. `pubRequired` keeps only `pub` functions,
+   * structs and namespaces.
+   */
+  export function isNameableSymbol(
+    cc: Semantic.Context["cc"],
+    s: Collect.Symbols,
+    pubRequired: boolean
+  ): boolean {
+    if (s.variant === Collect.ENode.FunctionOverloadGroupSymbol) {
+      return [...s.overloads].some((o) => {
+        const func = cc.symbolNodes.get(o);
+        assert(func.variant === Collect.ENode.FunctionSymbol);
+        return !pubRequired || func.pub;
+      });
+    }
+    if (s.variant === Collect.ENode.TypeDefSymbol) {
+      const typedef = cc.typeDefNodes.get(s.typeDef);
+      if (typedef.name !== s.name) {
+        return false;
+      }
+      switch (typedef.variant) {
+        case Collect.ENode.StructTypeDef:
+        case Collect.ENode.NamespaceTypeDef:
+          // Caution: a namespace lookup returns the actual namespace definition and NOT the shared instance.
+          // Because the lookup must also resolve generics and to do that, it needs to know the correct scopes
+          // and the parent scope stack must be valid, which is not the case with the shared instance as it has multiple.
+          return !pubRequired || typedef.pub;
+        case Collect.ENode.AliasDef:
+        case Collect.ENode.EnumTypeDef:
+          return true;
+        default:
+          return false;
+      }
+    }
+    if (s.variant === Collect.ENode.GenericTypeParameterSymbol) {
+      return true;
+    }
+    if (s.variant === Collect.ENode.VariableSymbol) {
+      return !pubRequired;
+    }
+    return false;
+  }
+
   export function tryLookupSymbol(
     sr: Semantic.Context,
     name: string,
@@ -1502,180 +1673,47 @@ export namespace Semantic {
       }
     | undefined {
     const cc = sr.cc;
-    const scope = cc.scopeNodes.get(args.startLookupInScope);
-
-    if (sr.syntheticScopeToVariableMap.has(args.startLookupInScope)) {
-      const map = sr.syntheticScopeToVariableMap.get(args.startLookupInScope)!;
-      if (map.has(name)) {
-        const symbolId = map.get(name)!;
-        const symbol = sr.symbolNodes.get(symbolId);
-        assert(symbol.variant === Semantic.ENode.VariableSymbol);
-        assert(symbol.type);
-        return {
-          id: sr.b.symbolValue(symbolId, args.sourceloc)[1],
-          type: "semantic",
-          crossedLambdaScope: null,
-        };
-      }
-    }
-
-    const lookupDirect = (symbols: Set<Collect.SymbolId>) => {
-      for (const id of symbolsNamed(cc, symbols, name)) {
-        const s = cc.symbolNodes.get(id);
-        if (
-          s.variant === Collect.ENode.FunctionOverloadGroupSymbol &&
-          s.name === name
-        ) {
-          if (
-            [...s.overloads].some((o) => {
-              const func = cc.symbolNodes.get(o);
-              assert(func.variant === Collect.ENode.FunctionSymbol);
-              return !args.pubRequired || func.pub;
-            })
-          ) {
-            return id;
+    const pubRequired = args.pubRequired ?? false;
+    return walkLookupScopes(
+      sr,
+      args.startLookupInScope,
+      (
+        source,
+        crossedLambdaScope
+      ):
+        | {
+            type: "semantic";
+            id: Semantic.ExprId;
+            crossedLambdaScope: Collect.ScopeId | null;
           }
-        } else if (
-          s.variant === Collect.ENode.TypeDefSymbol &&
-          s.name === name
-        ) {
-          const typedef = sr.cc.typeDefNodes.get(s.typeDef);
-          if (
-            typedef.variant === Collect.ENode.StructTypeDef &&
-            typedef.name === name
-          ) {
-            if (!args.pubRequired || typedef.pub) {
-              return id;
-            }
-          } else if (
-            typedef.variant === Collect.ENode.NamespaceTypeDef &&
-            typedef.name === name
-          ) {
-            if (!args.pubRequired || typedef.pub) {
-              // Caution: This lookup needs to return the actual namespace definition and NOT the shared instance.
-              // Because the lookup must also resolve generics and to do that, it needs to know the correct scopes
-              // and the parent scope stack must be valid, which is not the case with the shared instance as it has multiple.
-              return id;
-            }
-          } else if (
-            typedef.variant === Collect.ENode.AliasDef &&
-            typedef.name === name
-          ) {
-            return id;
-          } else if (
-            typedef.variant === Collect.ENode.EnumTypeDef &&
-            typedef.name === name
-          ) {
-            return id;
+        | {
+            type: "collect";
+            id: Collect.SymbolId;
+            crossedLambdaScope: Collect.ScopeId | null;
           }
-        } else if (
-          s.variant === Collect.ENode.GenericTypeParameterSymbol &&
-          s.name === name
-        ) {
-          return id;
-        } else if (
-          s.variant === Collect.ENode.VariableSymbol &&
-          s.name === name &&
-          !args.pubRequired
-        ) {
-          return id;
-        }
-      }
-    };
-
-    switch (scope.variant) {
-      case Collect.ENode.NamespaceScope: {
-        const ns = cc.symbolNodes.get(scope.owningSymbol);
-        assert(ns.variant === Collect.ENode.TypeDefSymbol);
-        const nsTd = cc.typeDefNodes.get(ns.typeDef);
-        assert(nsTd.variant === Collect.ENode.NamespaceTypeDef);
-        const instance = cc.nsSharedInstances.get(nsTd.sharedInstance);
-        assert(instance.variant === Collect.ENode.NamespaceSharedInstance);
-        for (const nsScope of instance.namespaceScopes) {
-          const sc = cc.scopeNodes.get(nsScope);
-          assert(sc.variant === Collect.ENode.NamespaceScope);
-          const found = lookupDirect(sc.symbols);
-          if (found) {
-            return {
-              id: found,
-              type: "collect",
-              crossedLambdaScope: null,
-            };
+        | undefined => {
+        if (source.kind === "synthetic") {
+          const symbolId = source.variables.get(name);
+          if (symbolId === undefined) {
+            return undefined;
           }
-        }
-        return tryLookupSymbol(sr, name, {
-          startLookupInScope: scope.parentScope,
-          sourceloc: args.sourceloc,
-        });
-      }
-
-      case Collect.ENode.LambdaScope:
-      case Collect.ENode.ModuleScope:
-      case Collect.ENode.UnitScope:
-      case Collect.ENode.FileScope:
-      case Collect.ENode.BlockScope:
-      case Collect.ENode.TypeDefScope:
-      case Collect.ENode.StructLexicalScope:
-      case Collect.ENode.FunctionScope: {
-        const found = lookupDirect(scope.symbols);
-        if (found) {
+          const symbol = sr.symbolNodes.get(symbolId);
+          assert(symbol.variant === Semantic.ENode.VariableSymbol);
+          assert(symbol.type);
           return {
-            id: found,
-            type: "collect",
-            crossedLambdaScope: null, // Lambda scope doesn't have symbols
+            id: sr.b.symbolValue(symbolId, args.sourceloc)[1],
+            type: "semantic",
+            crossedLambdaScope,
           };
         }
-
-        if (scope.variant === Collect.ENode.ModuleScope) {
-          return;
-        }
-
-        if (scope.variant === Collect.ENode.FileScope) {
-          // File Scope -> Don't go higher but look in adjacent files in the same unit, then go higher
-          const unitScope = cc.scopeNodes.get(scope.parentScope);
-          assert(unitScope.variant === Collect.ENode.UnitScope);
-
-          for (const file of unitScope.scopes) {
-            if (file === args.startLookupInScope) {
-              continue; // Prevent infinite recursion with itself
-            }
-
-            const fileScope = cc.scopeNodes.get(file);
-            assert(fileScope.variant === Collect.ENode.FileScope);
-
-            const found = lookupDirect(fileScope.symbols);
-            if (found) {
-              return {
-                id: found,
-                type: "collect",
-                crossedLambdaScope: null,
-              };
-            }
+        for (const id of symbolsNamed(cc, source.symbols, name)) {
+          if (isNameableSymbol(cc, cc.symbolNodes.get(id), pubRequired)) {
+            return { id, type: "collect", crossedLambdaScope };
           }
-
-          return tryLookupSymbol(sr, name, {
-            startLookupInScope: scope.parentScope,
-            sourceloc: args.sourceloc,
-          });
         }
-        // Not a file scope -> Can go higher
-        const result = tryLookupSymbol(sr, name, {
-          startLookupInScope: scope.parentScope,
-          sourceloc: args.sourceloc,
-        });
-
-        if (scope.variant === Collect.ENode.LambdaScope && result) {
-          // Intentionally overwrite because it is written on exit of recursion and we want
-          // the first match, which will be the last one to be applied
-          result.crossedLambdaScope = args.startLookupInScope;
-        }
-
-        return result;
+        return undefined;
       }
-
-      default:
-        assert(false, "Unknown scope type: " + (scope as any).variant);
-    }
+    );
   }
 
   export function lookupSymbol(

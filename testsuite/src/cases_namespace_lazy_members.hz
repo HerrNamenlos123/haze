@@ -1,0 +1,202 @@
+// ============================================================================
+// REGRESSION TEST: namespace members are elaborated when they are used, in the
+// scope they are declared in.
+//
+// Reaching a namespace (a function's parent, a name that resolves to it) used
+// to elaborate every member of it on the spot, in the middle of whatever was
+// being elaborated. Now only the namespace itself is made there; a member is
+// elaborated when a lookup finds it, and the build's top-level driver still
+// elaborates every member. A member reached that way, from another namespace
+// or while its own namespace is in progress, must come out exactly as if the
+// driver had reached it: names in it resolve from where it is declared, not
+// from where it was reached.
+//
+// Each namespace that is reached lazily comes later in the source than the
+// code that reaches it, so the driver gets to the reaching code first. With
+// the namespace change but without declaration scopes, the first two cases
+// resolved `ffi` and `BASE` from the reaching namespace (H7105 on core's
+// meta.TypeCategory was how it showed).
+// ============================================================================
+
+namespace cases_namespace_lazy_members {
+
+    export fn register(s: mut testsuite.Suite) {
+
+        s.run(
+            "lazy namespace members: an enum reached from another namespace resolves its values where it is declared",
+            """
+namespace pb {
+    namespace ffi {
+        export enum unscoped Other {
+            pb_x = 7,
+        }
+    }
+
+    export fn reach(): bool {
+        return pa.Kind.Two == pa.Kind.Two;
+    }
+}
+
+namespace pa {
+    namespace ffi {
+        export enum unscoped Code {
+            pa_one = 1,
+            pa_two = 2,
+        }
+    }
+
+    export enum Kind {
+        One = ffi.pa_one,
+        Two = ffi.pa_two,
+    }
+}
+
+fn main(): int {
+    fmt.println(f"{pb.reach()}");
+    return 0;
+}
+""",
+            "true\n");
+
+        s.run(
+            "lazy namespace members: a global reached from another namespace resolves its initializer where it is declared",
+            """
+namespace qb {
+    export const comptime BASE: int = 100;
+
+    export fn reach(): int {
+        return qa.LIMIT;
+    }
+}
+
+namespace qa {
+    export const comptime BASE: int = 2;
+
+    export const comptime LIMIT: int = BASE;
+}
+
+fn main(): int {
+    fmt.println(f"{qb.reach()} {qa.LIMIT}");
+    return 0;
+}
+""",
+            "2 2\n");
+
+        // The user's case: inside one namespace's elaboration, a member reaches
+        // members of the same namespace that are declared after it and not
+        // elaborated yet. They are elaborated right then.
+        s.run(
+            "lazy namespace members: members of the namespace in progress, declared later",
+            """
+namespace n {
+    export fn a(): int {
+        return b() + c + Shape { v: 10 }.twice();
+    }
+
+    export fn b(): int {
+        return Shape { v: 1 }.v;
+    }
+
+    export struct Shape {
+        v: int;
+
+        fn twice(): int {
+            return this.v * 2 + d();
+        }
+    }
+
+    export const c: int = 4;
+
+    export fn d(): int {
+        return 1000;
+    }
+}
+
+fn main(): int {
+    fmt.println(f"{n.a()}");
+    return 0;
+}
+""",
+            "1025\n");
+
+        // Two namespaces that reach into each other before either is
+        // elaborated, through function bodies, struct fields and methods.
+        s.run(
+            "lazy namespace members: two namespaces reaching into each other",
+            """
+namespace x {
+    export struct Box {
+        inner: y.Item;
+
+        fn total(): int {
+            return this.inner.value + y.bonus();
+        }
+    }
+
+    export fn base(): int {
+        return 5;
+    }
+}
+
+namespace y {
+    export struct Item {
+        value: int;
+    }
+
+    export fn bonus(): int {
+        return x.base() * 2;
+    }
+
+    export fn make(): x.Box {
+        return x.Box { inner: Item { value: 7 } };
+    }
+}
+
+fn main(): int {
+    fmt.println(f"{y.make().total()}");
+    return 0;
+}
+""",
+            "17\n");
+
+        // The driver still elaborates every member: an error in a member nobody
+        // calls is reported, in a namespace other code reaches into...
+        s.compileFails(
+            "lazy namespace members: an uncalled member of a reached namespace is still checked",
+            """
+namespace used {
+    export fn called(): int {
+        return 1;
+    }
+
+    export fn neverCalled(): int {
+        static_assert(false, "elaborated");
+        return 2;
+    }
+}
+
+fn main(): int {
+    fmt.println(f"{used.called()}");
+    return 0;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.StaticAssertFailedWithMessage)]);
+
+        // ...and in a namespace nothing reaches.
+        s.compileFails(
+            "lazy namespace members: a member of a namespace nothing reaches is still checked",
+            """
+namespace unused {
+    export fn neverCalled(): int {
+        static_assert(false, "elaborated");
+        return 2;
+    }
+}
+
+fn main(): int {
+    return 0;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.StaticAssertFailedWithMessage)]);
+    }
+}

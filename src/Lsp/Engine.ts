@@ -53,9 +53,15 @@ import {
   normalizeLineEndings,
 } from "../shared/Text";
 import { ExportCollectedSymbols } from "../SymbolCollection/Export";
+import {
+  CompletionProbe,
+  CompletionResult,
+} from "../Semantic/Completion";
+import { COMPLETION_LIMIT, placeholderEdit } from "./Completion";
 import { LineTable } from "./EditLog";
 import { IndexBuilder, offsetOfLoc, type SourceText, spanOf } from "./Index";
 import {
+  type CompletionList,
   type FileDiagnostic,
   type FileDiagnostics,
   type FileIndex,
@@ -88,7 +94,10 @@ function makeSourceText(
   };
 }
 
-class SourceTexts {
+/** Where a module's front end reads each file's text. */
+type TextSource = { get(filepath: string): SourceText | undefined };
+
+class SourceTexts implements TextSource {
   private readonly open = new Map<string, SourceText>();
   private readonly disk = new Map<
     string,
@@ -197,7 +206,7 @@ class MemoryFrontendIO implements FrontendIO {
   private readonly generated = new Map<string, string>();
 
   constructor(
-    private readonly texts: SourceTexts,
+    private readonly texts: TextSource,
     private readonly parser: ParseCache,
     private readonly autogen: string | null,
     /** Every module this one imports, directly or not, by name. */
@@ -305,6 +314,15 @@ export class Engine {
   private running = false;
   /** Analyses run so far (tests read it). */
   analyses = 0;
+  /** The newest completion request; an older one still waiting is dropped. */
+  private latestCompletion = -1;
+  private readonly cancelledCompletions = new Set<number>();
+  /**
+   * One front end at a time: a pass takes it per module and a completion
+   * request between two of them, so a request waits for at most the module
+   * running when it came in.
+   */
+  private frontEnd: Promise<void> = Promise.resolve();
 
   constructor(options: EngineOptions) {
     this.send = options.send;
@@ -313,6 +331,12 @@ export class Engine {
 
   handle(message: ToWorker) {
     switch (message.type) {
+      case "complete":
+        void this.complete(message);
+        return;
+      case "cancelCompletion":
+        this.cancelledCompletions.add(message.id);
+        return;
       case "open":
       case "change":
         this.texts.setOpen(message.path, message.text, message.version);
@@ -388,7 +412,7 @@ export class Engine {
           state: "report",
           message: `${module.config.name} (${i + 1}/${order.length})`,
         });
-        await this.analyze(module, plan, work);
+        await this.exclusive(() => this.analyze(module, plan, work));
         // Let new edits in before the next module.
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
@@ -413,7 +437,16 @@ export class Engine {
   // Which modules, in which order.
   // -------------------------------------------------------------------------
 
-  private async plan() {
+  private exclusive<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.frontEnd.then(run);
+    this.frontEnd = result.then(
+      () => undefined,
+      () => undefined
+    );
+    return result;
+  }
+
+  private async plan(options: { reportConfigErrors: boolean } = { reportConfigErrors: true }) {
     const modules = new Map<string, PassModule>();
     /** Modules owning an open file, with the open files they own. */
     const openOwners = new Map<string, string[]>();
@@ -464,7 +497,7 @@ export class Engine {
         });
       }
     }
-    if (configErrors.length > 0) {
+    if (configErrors.length > 0 && options.reportConfigErrors) {
       this.send({ type: "results", indexes: [], diagnostics: configErrors });
     }
 
@@ -554,7 +587,8 @@ export class Engine {
 
   private compilerFor(
     config: ModuleConfig,
-    dependencies: Map<string, ModuleInterface> | null
+    dependencies: Map<string, ModuleInterface> | null,
+    texts: TextSource = this.texts
   ) {
     const autogen = this.autogenDirOf(config);
     const root = config.configFilePath
@@ -574,7 +608,7 @@ export class Engine {
       false,
       DEFAULT_BUILD_SETTINGS,
       new MemoryFrontendIO(
-        this.texts,
+        texts,
         this.parser,
         autogen,
         dependencies ?? new Map()
@@ -787,6 +821,120 @@ export class Engine {
         `${module.config.name}: ${thrown instanceof Error ? (thrown.stack ?? thrown.message) : String(thrown)}`
       );
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Completion.
+  // -------------------------------------------------------------------------
+
+  private async complete(request: Extract<ToWorker, { type: "complete" }>) {
+    this.latestCompletion = request.id;
+    let list: CompletionList | null = null;
+    try {
+      list = await this.exclusive(async () =>
+        request.id === this.latestCompletion &&
+        !this.cancelledCompletions.has(request.id)
+          ? this.completeAt(request)
+          : null
+      );
+    } catch (error) {
+      this.log(
+        `completion failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`
+      );
+    }
+    this.cancelledCompletions.delete(request.id);
+    this.send({ type: "completion", id: request.id, list: list });
+  }
+
+  /**
+   * Runs the front end of the file's module on its text with the completion
+   * placeholder at the cursor, until the elaborator meets the placeholder and
+   * lists what fits there (src/Semantic/Completion.ts).
+   */
+  private async completeAt(
+    request: Extract<ToWorker, { type: "complete" }>
+  ): Promise<CompletionList | null> {
+    const source = this.texts.get(request.path);
+    if (!source || source.version !== request.version) {
+      return null;
+    }
+    const edit = placeholderEdit(request.path, source.text, request.offset);
+    if (edit === null) {
+      return null;
+    }
+    const plan = await this.plan({ reportConfigErrors: false });
+    let module: PassModule | undefined;
+    for (const [key, files] of plan.openOwners) {
+      if (files.includes(request.path)) {
+        module = plan.modules.get(key);
+      }
+    }
+    if (!module) {
+      return null;
+    }
+    // Its dependencies as a pass would bring them up to date, first: a
+    // request can come before the pass that gives them their interfaces.
+    const closure = this.dependencyClosure(module, plan.modules);
+    const closureKeys = new Set([...closure.values()].map((d) => d.key));
+    for (const key of plan.order) {
+      if (!closureKeys.has(key)) {
+        continue;
+      }
+      const dep = plan.modules.get(key)!;
+      const work = await this.needsAnalysis(dep, plan);
+      if (work) {
+        await this.analyze(dep, plan, work);
+      }
+    }
+    const interfaces = new Map<string, ModuleInterface>();
+    for (const [name, dep] of closure) {
+      const iface = this.state(dep.key).iface;
+      if (iface) {
+        interfaces.set(name, iface);
+      }
+    }
+    const edited = makeSourceText(request.path, edit.text, source.version, null);
+    const compiler = this.compilerFor(module.config, interfaces, {
+      get: (filepath) =>
+        filepath === request.path ? edited : this.texts.get(filepath),
+    });
+    const isLibrary = module.config.moduleType === ModuleType.Library;
+    const probe = new CompletionProbe(edit.prefix, COMPLETION_LIMIT, edit.at);
+    const started = performance.now();
+    let found: CompletionResult | null = null;
+    /** Why the placeholder was not reached, for the log. */
+    let stoppedAt: string | null = null;
+    setDiagnosticSink(() => {});
+    try {
+      await withTempIdCounter(new TempIdCounter(), async () => {
+        await compiler.addInternalBuiltinSources();
+        await compiler.collectImports();
+        await compiler.addProjectSourceFiles();
+        const context = Semantic.makeContext(compiler, compiler.cc);
+        context.e.completionProbe = probe;
+        context.e.elaborateDeclarationAt(edit.at);
+        Semantic.analyzeInto(context, isLibrary, module.config.name);
+        // The placeholder can sit in a method no code calls, which a build
+        // never elaborates.
+        context.e.finalizeAllStructMethods(true);
+      });
+    } catch (error) {
+      if (error instanceof CompletionResult) {
+        found = error;
+      } else if (error instanceof CompilerError) {
+        stoppedAt = withoutColors(error.message);
+      } else {
+        throw error;
+      }
+    } finally {
+      setDiagnosticSink(null);
+    }
+    this.log(
+      `completion in ${path.basename(request.path)}: ${found === null ? `not reached${stoppedAt === null ? "" : ` (stopped at: ${stoppedAt})`}` : `${found.items.length} items${found.incomplete ? "+" : ""}`} in ${Math.round(performance.now() - started)} ms`
+    );
+    return found === null
+      ? null
+      : { items: found.items, incomplete: found.incomplete };
   }
 
   // -------------------------------------------------------------------------
