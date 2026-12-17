@@ -264,13 +264,21 @@ export struct WindowGeometry {
     maximized: bool;
 }
 
-fn pickSurfaceFormat(caps: wgpu.SurfaceCapabilities): wgpu.TextureFormat {
-    for format in caps.formats {
-        if format != wgpu.TextureFormat.BGRA8UnormSrgb && format != wgpu.TextureFormat.RGBA8UnormSrgb {
-            return format;
+// The renderer writes sRGB-encoded 8-bit colors and blends them as they are,
+// so the surface must be an 8-bit UNORM format that stores them unchanged.
+// Not "the first non-sRGB format": wgpu lists RGBA16Float too (since the
+// PR #630 pin, before BGRA8Unorm), and shows it as linear scRGB, which washes
+// every color out. Neither format available is an error, never another one.
+fn pickSurfaceFormat(caps: wgpu.SurfaceCapabilities): wgpu.TextureFormat | none {
+    let preferred: []wgpu.TextureFormat = [wgpu.TextureFormat.BGRA8Unorm, wgpu.TextureFormat.RGBA8Unorm];
+    for wanted in preferred {
+        for format in caps.formats {
+            if format == wanted {
+                return format;
+            }
         }
     }
-    return caps.formats[0];
+    return none;
 }
 
 // The window's surface and the adapter that will draw to it.
@@ -760,7 +768,9 @@ export opaque ref struct App {
         let caps = surface.getCapabilities(adapter);
         if !caps { return "Failed to get surface capabilities"; }
 
-        let surfaceFormat = pickSurfaceFormat(caps);
+        let picked = pickSurfaceFormat(caps);
+        if picked is none { return "The window surface offers neither BGRA8Unorm nor RGBA8Unorm"; }
+        let surfaceFormat: wgpu.TextureFormat = picked;
         let windowState = getWindowState(window);
         let presentMode = pickPresentMode(caps, options.presentMode);
 

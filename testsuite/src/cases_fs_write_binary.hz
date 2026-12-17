@@ -7,7 +7,7 @@
 // was null. Both are ordinary data. Hit writing an empty fixture in
 // haze-notes/tests/document-load-tests.hz.
 //
-// Fix: hzstd_write_file_binary (stdlib/core/src/hzstd/src/hzstd_filesystem.c)
+// Fix: hzstd_write_file (stdlib/core/src/hzstd/src/hzstd_filesystem.c)
 // takes a length of 0, and fs.writeBinary (stdlib/core/src/filesystem.hz)
 // hands C the inline byte.
 // ============================================================================
