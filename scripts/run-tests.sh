@@ -7,6 +7,23 @@
 # the packages in stdlib/ it tests.
 set -euo pipefail
 
+# One gate at a time on this machine, from any session, checkout or worktree:
+# parallel runs fight over RAM and CPU and fail each other's timing-sensitive
+# tests. The script re-runs itself under flock, which holds the lock in its
+# own process (-o: the tests do not inherit it), so the kernel drops it when
+# the run ends in any way, crash and kill included. A second run waits.
+if [ -z "${HAZE_TEST_GATE_LOCKED:-}" ]; then
+  gate_lock="${XDG_RUNTIME_DIR:-/tmp}/haze-test-gate.lock"
+  export HAZE_TEST_GATE_LOCKED=1
+  status=0
+  flock -n -o -E 75 "$gate_lock" "${BASH_SOURCE[0]}" "$@" || status=$?
+  if [ "$status" -ne 75 ]; then
+    exit "$status"
+  fi
+  echo "==> Another test gate is running on this machine ($gate_lock); waiting for it to end"
+  exec flock -o "$gate_lock" "${BASH_SOURCE[0]}" "$@"
+fi
+
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 REPO_ROOT="$(pwd)"
 

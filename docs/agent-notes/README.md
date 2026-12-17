@@ -7,7 +7,7 @@ and against which commit it was verified; re-check a note against the code befor
 - [Args and UTF-8](feedback-args-global-utf8.md) - sys.args() is Result<[]str, TextError>; env.get likewise; main takes no args
 - [Text model traps](text-model-traps.md) - str is UTF-8 text, a character is a grapheme cluster (CRLF too), offsets panic only inside a code point: byte loops that slice panic; s[i], findIndex, ByteBuffer; code point functions for experts; regex works on code points; other encodings only through decodeText(encoding)/encodeText/guessTextEncoding
 - [Never freeze](feedback-never-freeze.md) - standing requirement: bounded per-frame work
-- [Compiler regression suite](feedback-tdd-loop-for-compiler-bugs.md) - testsuite/src/cases_*.hz via scripts/run-tests.sh
+- [Compiler regression suite](feedback-tdd-loop-for-compiler-bugs.md) - testsuite/src/cases_*.hz via scripts/run-tests.sh; one gate per machine (flock lock)
 - [Value vs shared state](feedback_value_vs_shared_state.md) - never mix value fields and handles in one copied struct
 - [Zero allocation per frame](feedback_zero_allocation_rule.md) - standing requirement and coding rules
 - [Editor click vs drag](reference_editor_mouse_drag_detection.md) - detect drags in pixels; pass the font to measureText

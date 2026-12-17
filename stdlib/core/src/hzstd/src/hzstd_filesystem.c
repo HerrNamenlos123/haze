@@ -403,53 +403,7 @@ static hzstd_str_t hzstd_fs_parent_dir(const char* path)
   return (hzstd_str_t) { .data = (char*)path, .length = (size_t)last_sep };
 }
 
-hzstd_fs_error_t hzstd_write_file_text(hzstd_allocator_t allocator, hzstd_str_t path, hzstd_str_t input)
-{
-  HZSTD_SCRATCH_CSTR(nullTermPath, path);
-  if (!nullTermPath) {
-    return (hzstd_fs_error_t) {
-      .code = hzstd_fs_error_code_out_of_memory,
-      .message = HZSTD_STRING("out of memory", 13),
-    };
-  }
-
-  // Create parent directory, not the file path itself
-  hzstd_str_t parent = hzstd_fs_parent_dir(nullTermPath);
-  hzstd_mkdir_recursive(parent);
-
-  hzstd_fs_error_t openError;
-  FILE* f = hzstd_fs_open_for_writing(nullTermPath, &openError);
-  if (!f) {
-    return openError;
-  }
-
-  if (input.length > 0) {
-    size_t written = fwrite(input.data, 1, input.length, f);
-    if (written < input.length) {
-      int err = errno;
-      fclose(f);
-      return (hzstd_fs_error_t) {
-        .code = hzstd_fs_error_code_io_error,
-        .message = hzstd_fs_errno_message(err),
-      };
-    }
-  }
-
-  if (fclose(f) != 0) {
-    int err = errno;
-    return (hzstd_fs_error_t) {
-      .code = hzstd_fs_error_from_errno(err),
-      .message = hzstd_fs_errno_message(err),
-    };
-  }
-
-  return (hzstd_fs_error_t) {
-    .code = hzstd_fs_error_code_none,
-    .message = HZSTD_STRING(NULL, 0),
-  };
-}
-
-// Replaces the file at `path` with `input` so that, whatever happens -- a
+// Replaces the file at `path` with the `length` bytes at `data` so that, whatever happens -- a
 // crash, a full disk, a power cut -- it holds either all of its old content or
 // all of the new. The new content goes to `<path>.saving`, is flushed to the
 // disk (a rename can otherwise reach the disk before the data it renames, and
@@ -462,8 +416,11 @@ hzstd_fs_error_t hzstd_write_file_text(hzstd_allocator_t allocator, hzstd_str_t 
 // bits of the file it replaces (not setuid, setgid or sticky: the content is
 // new); a new file gets the default ones, and with `privateFile` it is 0600
 // either way. On Windows a file has its folder's permissions.
-hzstd_fs_error_t hzstd_replace_file_text(hzstd_str_t path, hzstd_str_t input, hzstd_bool_t privateFile)
+hzstd_fs_error_t hzstd_replace_file(hzstd_str_t path, void* data, hzstd_int_t length, hzstd_bool_t privateFile)
 {
+  if (length < 0 || (length > 0 && !data)) {
+    return (hzstd_fs_error_t) { .code = hzstd_fs_error_code_io_error, .message = HZSTD_STRING("invalid buffer or length", 24) };
+  }
   HZSTD_SCRATCH_CSTR(target, path);
   size_t targetLength = target ? strlen(target) : 0;
   char* partial = target ? malloc(targetLength + sizeof(".saving")) : NULL;
@@ -523,7 +480,7 @@ hzstd_fs_error_t hzstd_replace_file_text(hzstd_str_t path, hzstd_str_t input, hz
 #endif
   int failed = 0;
   int err = 0;
-  if (input.length > 0 && fwrite(input.data, 1, input.length, f) < input.length) {
+  if (length > 0 && fwrite(data, 1, (size_t)length, f) < (size_t)length) {
     failed = 1;
     err = errno;
   }
@@ -640,13 +597,16 @@ hzstd_fs_error_t hzstd_replace_file_text(hzstd_str_t path, hzstd_str_t input, hz
   return (hzstd_fs_error_t) { .code = hzstd_fs_error_code_none, .message = HZSTD_STRING(NULL, 0) };
 }
 
-// hzstd_write_file_text for a file that must not exist yet. The file is
+// hzstd_write_file for a file that must not exist yet. The file is
 // created by the same call that checks for it (O_EXCL), so nothing at `path`,
 // a file or a folder, is ever replaced, and no other program can create the
 // file between a check and the write. Anything there is already_exists. A
 // write that fails part way removes the file it created.
-hzstd_fs_error_t hzstd_create_file_text(hzstd_allocator_t allocator, hzstd_str_t path, hzstd_str_t input)
+hzstd_fs_error_t hzstd_create_file(hzstd_allocator_t allocator, hzstd_str_t path, void* buffer, hzstd_int_t length)
 {
+  if (length < 0 || (length > 0 && !buffer)) {
+    return (hzstd_fs_error_t) { .code = hzstd_fs_error_code_io_error, .message = HZSTD_STRING("invalid buffer or length", 24) };
+  }
   // A NUL inside the path would cut it short and name a different file.
   if (path.length > 0 && memchr(path.data, '\0', (size_t)path.length)) {
     return (hzstd_fs_error_t) {
@@ -682,8 +642,8 @@ hzstd_fs_error_t hzstd_create_file_text(hzstd_allocator_t allocator, hzstd_str_t
     return taken ? (hzstd_fs_error_t) { .code = hzstd_fs_error_code_already_exists, .message = hzstd_fs_errno_message(EEXIST) }
                  : hzstd_fs_windows_failure(err);
   }
-  const char* data = input.data;
-  hzstd_int_t left = input.length;
+  const char* data = buffer;
+  hzstd_int_t left = length;
   while (left > 0) {
     DWORD chunk = left > (hzstd_int_t)0x40000000 ? 0x40000000 : (DWORD)left;
     DWORD written = 0;
@@ -716,8 +676,8 @@ hzstd_fs_error_t hzstd_create_file_text(hzstd_allocator_t allocator, hzstd_str_t
     };
   }
 
-  const char* data = input.data;
-  hzstd_int_t left = input.length;
+  const char* data = buffer;
+  hzstd_int_t left = length;
   while (left > 0) {
     ssize_t written = write(fd, data, (size_t)left);
     if (written < 0 && errno == EINTR) {
@@ -1329,7 +1289,7 @@ hzstd_fs_error_t hzstd_move_to_trash(hzstd_str_t path)
 // ── Streaming writes ────────────────────────────────────────────────────────
 //
 // See the block comment on these in hzstd_filesystem.h for why they exist.
-// Same fopen/mkdir-parent/errno-mapping behavior as hzstd_write_file_text, just
+// Same fopen/mkdir-parent/errno-mapping behavior as hzstd_write_file, just
 // split across three calls so the caller never has to hold the whole file.
 
 hzstd_fs_error_t hzstd_file_open_write(hzstd_allocator_t allocator, hzstd_str_t path, void* out_handle_raw)
@@ -1352,7 +1312,7 @@ hzstd_fs_error_t hzstd_file_open_write(hzstd_allocator_t allocator, hzstd_str_t 
   }
 
   // Create parent directory, not the file path itself -- same as
-  // hzstd_write_file_text, so a streamed write can target a fresh directory.
+  // hzstd_write_file, so a streamed write can target a fresh directory.
   hzstd_str_t parent = hzstd_fs_parent_dir(nullTermPath);
   hzstd_mkdir_recursive(parent);
 
@@ -1376,7 +1336,7 @@ hzstd_fs_error_t hzstd_file_open_write(hzstd_allocator_t allocator, hzstd_str_t 
   };
 }
 
-hzstd_fs_error_t hzstd_file_append_text(hzstd_allocator_t allocator, void* handle, hzstd_str_t input)
+hzstd_fs_error_t hzstd_file_append(hzstd_allocator_t allocator, void* handle, void* data, hzstd_int_t length)
 {
   if (!handle) {
     return (hzstd_fs_error_t) {
@@ -1385,7 +1345,14 @@ hzstd_fs_error_t hzstd_file_append_text(hzstd_allocator_t allocator, void* handl
     };
   }
 
-  if (input.length <= 0) {
+  if (length < 0 || (length > 0 && !data)) {
+    return (hzstd_fs_error_t) {
+      .code = hzstd_fs_error_code_io_error,
+      .message = HZSTD_STRING("invalid buffer or length", 24),
+    };
+  }
+
+  if (length == 0) {
     return (hzstd_fs_error_t) {
       .code = hzstd_fs_error_code_none,
       .message = HZSTD_STRING(NULL, 0),
@@ -1393,8 +1360,8 @@ hzstd_fs_error_t hzstd_file_append_text(hzstd_allocator_t allocator, void* handl
   }
 
   FILE* f = (FILE*)handle;
-  size_t written = fwrite(input.data, 1, (size_t)input.length, f);
-  if (written < (size_t)input.length) {
+  size_t written = fwrite(data, 1, (size_t)length, f);
+  if (written < (size_t)length) {
     int err = errno;
     return (hzstd_fs_error_t) {
       .code = hzstd_fs_error_code_io_error,
@@ -1554,8 +1521,7 @@ hzstd_fs_error_t hzstd_file_close(hzstd_allocator_t allocator, void* handle)
   };
 }
 
-hzstd_fs_error_t
-hzstd_write_file_binary(hzstd_allocator_t allocator, hzstd_str_t path, void* buffer, hzstd_int_t length)
+hzstd_fs_error_t hzstd_write_file(hzstd_allocator_t allocator, hzstd_str_t path, void* buffer, hzstd_int_t length)
 {
   // An empty file is written as one: no buffer is needed for no bytes.
   if (length < 0 || (length > 0 && !buffer)) {

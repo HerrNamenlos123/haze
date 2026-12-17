@@ -1,0 +1,124 @@
+// ============================================================================
+// REGRESSION TEST -- this is a real, load-bearing test, not a placeholder.
+//
+// Bug: fs.replaceBinary, fs.createBinary and FileWriter.write(Bytes) handed
+// their bytes to C through a str (Bytes.string()), and since str is always
+// UTF-8 that panics on any byte that is no text. Every binary format hit it:
+// haze-notes died at its first CacheFile save, whose header starts with 0x89.
+//
+// Fix: every C writer (stdlib/core/src/hzstd/src/hzstd_filesystem.c) takes a
+// pointer and a length; the binary functions in stdlib/core/src/filesystem.hz
+// hand their bytes over as they are, and the text functions hand over their
+// str's bytes. Nothing passes from bytes to a str.
+// ============================================================================
+
+namespace cases_fs_binary_writers {
+
+    export fn register(s: mut testsuite.Suite) {
+
+        s.run(
+            "fs binary writers: bytes that are no text, empty and one byte, each read back exactly",
+            """
+fn workPath(name: str): str {
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
+    if dir is str {
+        return f"{dir}/{name}";
+    }
+    return f"/tmp/{name}";
+}
+
+// 0x89 as a lead byte, 0xFF, an overlong NUL (C0 80), a lone continuation
+// byte, a real NUL, a cut-off 3-byte sequence at the end.
+fn notText(): Bytes {
+    let b = ByteBuffer(16);
+    let raw: []u8 = [0x89 as u8, 0x48 as u8, 0xFF as u8, 0xC0 as u8, 0x80 as u8, 0x80 as u8, 0x00 as u8, 0x41 as u8, 0xE2 as u8, 0x82 as u8];
+    for v in raw {
+        b.push(v);
+    }
+    b.commit();
+    return b.bytes();
+}
+
+fn readBack(path: str): Bytes | none {
+    let back = fs.readBinary(path);
+    fs.removeFile(path);
+    if !back {
+        return none;
+    }
+    let bytes: Bytes = back;
+    return bytes;
+}
+
+fn sameAs(path: str, data: Bytes): bool {
+    let back = readBack(path);
+    if back is Bytes {
+        return back == data;
+    }
+    return false;
+}
+
+fn viaWrite(name: str, data: Bytes): bool {
+    let path = workPath(name);
+    if !fs.writeBinary(path, data) { return false; }
+    return sameAs(path, data);
+}
+
+fn viaReplace(name: str, data: Bytes): bool {
+    let path = workPath(name);
+    fs.writeBinary(path, Bytes("old contents"));
+    if !fs.replaceBinary(path, data) { return false; }
+    return sameAs(path, data);
+}
+
+fn viaCreate(name: str, data: Bytes): bool {
+    let path = workPath(name);
+    fs.removeFile(path);
+    if !fs.createBinary(path, data) { return false; }
+    return sameAs(path, data);
+}
+
+fn viaWriter(name: str, data: Bytes): bool {
+    let path = workPath(name);
+    let opened = fs.openWrite(path);
+    if opened is fs.Error { return false; }
+    let writer: mut fs.FileWriter = opened;
+    if writer.write(data) != fs.Error.None { return false; }
+    if writer.close() != fs.Error.None { return false; }
+    return sameAs(path, data);
+}
+
+fn all(name: str, data: Bytes): str {
+    return f"{viaWrite(name, data)} {viaReplace(name, data)} {viaCreate(name, data)} {viaWriter(name, data)}";
+}
+
+fn main(): int {
+    fmt.println(all("fs-binary-not-text.bin", notText()));
+    fmt.println(all("fs-binary-empty.bin", Bytes()));
+    fmt.println(all("fs-binary-one-ff.bin", Bytes(0xFF as u8)));
+    fmt.println(all("fs-binary-one-89.bin", Bytes(0x89 as u8)));
+
+    // The text writers hand over their str's bytes, unchanged.
+    let text = "Grüße, 漢字 und 🙂\\r\\n";
+    let path = workPath("fs-text-writers.txt");
+    fs.writeText(path, text);
+    let a = sameAs(path, Bytes(text));
+    fs.writeText(path, "old");
+    fs.replaceText(path, text);
+    let b = sameAs(path, Bytes(text));
+    fs.replacePrivateText(path, text);
+    let c = sameAs(path, Bytes(text));
+    fs.createText(path, text);
+    let d = sameAs(path, Bytes(text));
+    fmt.println(f"{a} {b} {c} {d}");
+    return 0;
+}
+""",
+            """
+true true true true
+true true true true
+true true true true
+true true true true
+true true true true
+""");
+    }
+}

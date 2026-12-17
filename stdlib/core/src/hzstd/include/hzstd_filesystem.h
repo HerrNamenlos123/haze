@@ -9,21 +9,24 @@
 // hzstd_fs_exists_result_t, hzstd_file_stat_t, hzstd_open_dir_result_t,
 // hzstd_dir_entry_t are defined in hzstd_types.h.
 
-hzstd_fs_error_t hzstd_write_file_text(hzstd_allocator_t allocator, hzstd_str_t path, hzstd_str_t input);
-// hzstd_write_file_text for a file that must not exist yet: already_exists when
+// Every writer takes the `length` bytes at `buffer` and writes them as they
+// are: a file's content is bytes, text or not. Haze's text functions hand over
+// a str's bytes. A negative length, or a NULL buffer with a positive one, is
+// an error.
+hzstd_fs_error_t hzstd_write_file(hzstd_allocator_t allocator, hzstd_str_t path, void* buffer, hzstd_int_t length);
+// hzstd_write_file for a file that must not exist yet: already_exists when
 // anything is at `path`, which is never replaced.
-hzstd_fs_error_t hzstd_create_file_text(hzstd_allocator_t allocator, hzstd_str_t path, hzstd_str_t input);
+hzstd_fs_error_t hzstd_create_file(hzstd_allocator_t allocator, hzstd_str_t path, void* buffer, hzstd_int_t length);
 // Removes a file (never a folder: not_a_file).
 hzstd_fs_error_t hzstd_remove_file(hzstd_str_t path);
-// Replaces the file at `path` with `input` in one step that survives a crash or
-// a power cut: old content or new, never neither. See its definition.
-hzstd_fs_error_t hzstd_replace_file_text(hzstd_str_t path, hzstd_str_t input, hzstd_bool_t privateFile);
+// Replaces the file at `path` with the `length` bytes at `data` in one step
+// that survives a crash or a power cut: old content or new, never neither. See
+// its definition.
+hzstd_fs_error_t hzstd_replace_file(hzstd_str_t path, void* data, hzstd_int_t length, hzstd_bool_t privateFile);
 // Moves a file or folder to the desktop's trash (the freedesktop.org trash on
 // Linux, the Recycle Bin on Windows). Never deletes it: when no trash can take
 // it, an error, and it stays where it is.
 hzstd_fs_error_t hzstd_move_to_trash(hzstd_str_t path);
-hzstd_fs_error_t
-hzstd_write_file_binary(hzstd_allocator_t allocator, hzstd_str_t path, void* buffer, hzstd_int_t length);
 
 // ── File locks ──────────────────────────────────────────────────────────────
 //
@@ -40,8 +43,8 @@ void hzstd_file_unlock(int64_t handle);
 
 // ── Streaming writes ────────────────────────────────────────────────────────
 //
-// hzstd_write_file_text above takes the ENTIRE file contents as one already-
-// built string, which means the caller must materialize the whole thing in
+// hzstd_write_file above takes the ENTIRE file contents as one already-
+// built buffer, which means the caller must materialize the whole thing in
 // memory first. That is fine for a config file and ruinous for anything
 // generated: the profiler's trace writer had to hold a ~1 GB JSON string
 // (plus the intermediate representations it was built from) live at once,
@@ -59,7 +62,7 @@ void hzstd_file_unlock(int64_t handle);
 // void* to match what Haze's `cptr` lowers to at the FFI boundary.
 hzstd_fs_error_t
 hzstd_file_open_write(hzstd_allocator_t allocator, hzstd_str_t path, void* out_handle);
-hzstd_fs_error_t hzstd_file_append_text(hzstd_allocator_t allocator, void* handle, hzstd_str_t input);
+hzstd_fs_error_t hzstd_file_append(hzstd_allocator_t allocator, void* handle, void* data, hzstd_int_t length);
 hzstd_fs_error_t hzstd_file_close(hzstd_allocator_t allocator, void* handle);
 
 // The reading counterpart: open, read in pieces of any size, close with

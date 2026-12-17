@@ -107,6 +107,7 @@ fn main(): int {
     cases_literal_string_compare.register(suite);
     cases_literal_union_conversion.register(suite);
     cases_fs_write_binary.register(suite);
+    cases_fs_binary_writers.register(suite);
     cases_json_negative_zero.register(suite);
     cases_computed_narrowing.register(suite);
     cases_narrowed_recheck.register(suite);

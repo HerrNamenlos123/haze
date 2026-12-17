@@ -24,15 +24,16 @@ namespace ffi {
         message: str;
     };
 
-    extern C fn hzstd_write_file_text(allocator: Allocator, path: str, input: str): hzstd_fs_error_t :: final;
-    extern C fn hzstd_create_file_text(allocator: Allocator, path: str, input: str): hzstd_fs_error_t :: final;
+    // Every writer takes bytes (a pointer and a length) and never text: text
+    // is handed over as its bytes, and bytes never pass through a str.
+    extern C fn hzstd_write_file(allocator: Allocator, path: str, buffer: cptr, length: int): hzstd_fs_error_t :: final;
+    extern C fn hzstd_create_file(allocator: Allocator, path: str, buffer: cptr, length: int): hzstd_fs_error_t :: final;
     extern C fn hzstd_remove_file(path: str): hzstd_fs_error_t :: final;
-    extern C fn hzstd_replace_file_text(path: str, input: str, privateFile: bool): hzstd_fs_error_t :: final;
+    extern C fn hzstd_replace_file(path: str, data: cptr, length: int, privateFile: bool): hzstd_fs_error_t :: final;
     extern C fn hzstd_move_to_trash(path: str): hzstd_fs_error_t :: final;
-    extern C fn hzstd_write_file_binary(allocator: Allocator, path: str, buffer: cptr, length: int): hzstd_fs_error_t :: final;
 
     extern C fn hzstd_file_open_write(allocator: Allocator, path: str, out_handle: cptr): hzstd_fs_error_t :: final;
-    extern C fn hzstd_file_append_text(allocator: Allocator, handle: cptr, input: str): hzstd_fs_error_t :: final;
+    extern C fn hzstd_file_append(allocator: Allocator, handle: cptr, data: cptr, length: int): hzstd_fs_error_t :: final;
     extern C fn hzstd_file_close(allocator: Allocator, handle: cptr): hzstd_fs_error_t :: final;
     extern C fn hzstd_file_open_read(allocator: Allocator, path: str, out_handle: cptr, out_size: cptr): hzstd_fs_error_t :: final;
     extern C fn hzstd_file_read_some(allocator: Allocator, handle: cptr, dest: cptr, max_bytes: int, out_read: cptr): hzstd_fs_error_t :: final;
@@ -261,7 +262,7 @@ export namespace fs {
         } else {
             __c__("ptr = data.basePtr + data.offset;");
         }
-        let result = ffi.hzstd_write_file_binary(allocator, path, ptr, data.length);
+        let result = ffi.hzstd_write_file(allocator, path, ptr, data.length);
         if result.code == ffi.hzstd_fs_error_code_none {
             return Result<none, Error>.Ok(none);
         }
@@ -275,13 +276,7 @@ export namespace fs {
     }
 
     export fn writeText(allocator: Allocator, path: str, text: str): Result<none, Error> {
-        let result = ffi.hzstd_write_file_text(allocator, path, text);
-        if result.code == ffi.hzstd_fs_error_code_none {
-            return Result<none, Error>.Ok(none);
-        }
-        else {
-            return Result<none, Error>.Err(mapErrorEnum(result.code));
-        }
+        return writeBinary(allocator, path, Bytes(text));
     }
 
     // Replaces the file at `path` with `text` as one step: afterwards it holds
@@ -297,11 +292,7 @@ export namespace fs {
     // setgid and sticky aside), and a new file gets the default ones; on
     // Windows a file has its folder's.
     export fn replaceText(path: str, text: str): Result<none, Error> {
-        let result = ffi.hzstd_replace_file_text(path, text, false);
-        if result.code == ffi.hzstd_fs_error_code_none {
-            return Result<none, Error>.Ok(none);
-        }
-        return Result<none, Error>.Err(mapErrorEnum(result.code));
+        return replaceBytes(path, Bytes(text), false);
     }
 
     // replaceText for a file nobody but this user may read, such as a token:
@@ -309,19 +300,27 @@ export namespace fs {
     // folder's permissions, as with replaceText (in the user's own folders,
     // other users have none).
     export fn replacePrivateText(path: str, text: str): Result<none, Error> {
-        let result = ffi.hzstd_replace_file_text(path, text, true);
-        if result.code == ffi.hzstd_fs_error_code_none {
-            return Result<none, Error>.Ok(none);
-        }
-        return Result<none, Error>.Err(mapErrorEnum(result.code));
+        return replaceBytes(path, Bytes(text), true);
     }
 
     // replaceText for bytes: the same single step that leaves the old
-    // content or the new, never neither, with the same permissions. (A str
-    // is bytes to the C side; the bytes are handed over as one, without a
-    // copy.)
+    // content or the new, never neither, with the same permissions. The
+    // bytes are handed over as they are, without a copy, whatever they hold.
     export fn replaceBinary(path: str, data: Bytes): Result<none, Error> {
-        let result = ffi.hzstd_replace_file_text(path, data.string(), false);
+        return replaceBytes(path, data, false);
+    }
+
+    fn replaceBytes(path: str, data: Bytes, privateFile: bool): Result<none, Error> {
+        let ptr = none as cptr;
+        // A single byte is held inline, with no buffer of its own.
+        let single: u8 = 0;
+        if let byte = data.singleByte {
+            single = byte;
+            __c__("ptr = &single;");
+        } else {
+            __c__("ptr = data.basePtr + data.offset;");
+        }
+        let result = ffi.hzstd_replace_file(path, ptr, data.length, privateFile);
         if result.code == ffi.hzstd_fs_error_code_none {
             return Result<none, Error>.Ok(none);
         }
@@ -330,7 +329,20 @@ export namespace fs {
 
     // createText for bytes: a NEW file, never replacing anything at `path`.
     export fn createBinary(path: str, data: Bytes): Result<none, Error> {
-        let result = ffi.hzstd_create_file_text(Alloc.heap(), path, data.string());
+        return createBinary(Alloc.heap(), path, data);
+    }
+
+    export fn createBinary(allocator: Allocator, path: str, data: Bytes): Result<none, Error> {
+        let ptr = none as cptr;
+        // A single byte is held inline, with no buffer of its own.
+        let single: u8 = 0;
+        if let byte = data.singleByte {
+            single = byte;
+            __c__("ptr = &single;");
+        } else {
+            __c__("ptr = data.basePtr + data.offset;");
+        }
+        let result = ffi.hzstd_create_file(allocator, path, ptr, data.length);
         if result.code == ffi.hzstd_fs_error_code_none {
             return Result<none, Error>.Ok(none);
         }
@@ -347,13 +359,7 @@ export namespace fs {
     }
 
     export fn createText(allocator: Allocator, path: str, text: str): Result<none, Error> {
-        let result = ffi.hzstd_create_file_text(allocator, path, text);
-        if result.code == ffi.hzstd_fs_error_code_none {
-            return Result<none, Error>.Ok(none);
-        }
-        else {
-            return Result<none, Error>.Err(mapErrorEnum(result.code));
-        }
+        return createBinary(allocator, path, Bytes(text));
     }
 
     // Removes the file at `path`, for good. A folder there is NotAFile and is
@@ -661,7 +667,18 @@ export namespace fs {
                 return Error.None;
             }
             this.pending.commit();
-            let err = ffi.hzstd_file_append_text(Alloc.heap(), this.handle, this.pending.string());
+            // As bytes: a binary format written through write(Bytes) is no
+            // text, and must never pass through a str.
+            let data = this.pending.bytes();
+            let ptr = none as cptr;
+            let single: u8 = 0;
+            if let byte = data.singleByte {
+                single = byte;
+                __c__("ptr = &single;");
+            } else {
+                __c__("ptr = data.basePtr + data.offset;");
+            }
+            let err = ffi.hzstd_file_append(Alloc.heap(), this.handle, ptr, data.length);
             // Reset to a FRESH buffer rather than reusing this one: a buffer
             // that has grown to the flush threshold keeps that capacity, and
             // the whole point here is to not hold large buffers alive.
