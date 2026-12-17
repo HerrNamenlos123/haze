@@ -329,7 +329,7 @@ fn child(name: str): int {
     }
     if name == "watchGetter" {
         let n = rx.reactive<int>(1);
-        let sync: rx.WatchOptions = { scheduler: (job: rx.WatchJob): none => { job.run(); } };
+        let sync: rx.WatchOptions = { scheduler: (job: mut rx.WatchJob): none => { job.run(); } };
         let h = rx.watch(() => m.lock(() => 1) + n, (v, old) => {}, sync);
     }
     if name == "condition" {

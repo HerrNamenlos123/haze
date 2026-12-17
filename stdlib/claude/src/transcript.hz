@@ -83,7 +83,7 @@ export fn projectDirectory(configDir: str, cwd: str): str {
 // plus any sibling whose name starts with the truncated 200-character prefix
 // (older CLI versions hashed long paths differently).
 export fn projectDirectories(configDir: str, cwd: str): []str {
-    let directories: []str = [];
+    let directories: mut []str = [];
     let key = projectKeyFor(cwd);
     let root = projectsRoot(configDir);
     directories.push(joinPath(root, key));
@@ -145,7 +145,7 @@ export ref struct ListOptions {
 // The cost is one stat plus two 64 KiB reads per transcript, and no full file
 // read at all.
 export fn listSessions(configDir: str, cwd: str, options: ListOptions): []SessionSummary {
-    let summaries: []SessionSummary = [];
+    let summaries: mut []SessionSummary = [];
     let resolvedCwd = realpath(cwd);
 
     for directory in projectDirectories(configDir, cwd) {
@@ -181,7 +181,7 @@ export fn listSessions(configDir: str, cwd: str, options: ListOptions): []Sessio
     sortByLastModified(summaries);
 
     if options.limit > 0 && summaries.length > options.limit {
-        let trimmed: []SessionSummary = [];
+        let trimmed: mut []SessionSummary = [];
         for (let i = 0; i < options.limit; i++) {
             trimmed.push(summaries[i]);
         }
@@ -192,7 +192,7 @@ export fn listSessions(configDir: str, cwd: str, options: ListOptions): []Sessio
 
 // Newest first. Insertion sort: a project has tens of sessions, not thousands,
 // and this keeps the comparison in one obvious place.
-fn sortByLastModified(summaries: []SessionSummary) {
+fn sortByLastModified(summaries: mut []SessionSummary) {
     for (let i = 1; i < summaries.length; i++) {
         let current = summaries[i];
         let j = i - 1;
@@ -467,7 +467,7 @@ export fn readRecords(path: str): Result<[]json.Node, TranscriptError> {
     if !text {
         return TranscriptError { message: "cannot read " + path };
     }
-    let records: []json.Node = [];
+    let records: mut []json.Node = [];
     for line in splitLines(text) {
         if line.length == 0 {
             continue;
@@ -546,9 +546,9 @@ export fn forkSession(configDir: str, cwd: str, sourceSessionId: str,
     }
 
     // Index the conversation records by uuid so the chain can be walked.
-    let uuids: []str = [];
-    let parents: []str = [];
-    let indices: []int = [];
+    let uuids: mut []str = [];
+    let parents: mut []str = [];
+    let indices: mut []int = [];
     for (let i = 0; i < records.length; i++) {
         let uuid = getStringOr(records[i], "uuid", "");
         if uuid.length == 0 {
@@ -576,7 +576,7 @@ export fn forkSession(configDir: str, cwd: str, sourceSessionId: str,
     }
 
     // Walk parents from the leaf back to the root, collecting the chain.
-    let chain: []int = [];
+    let chain: mut []int = [];
     let cursor = leaf;
     let guard = 0;
     while cursor.length > 0 && guard < records.length + 1 {
@@ -603,8 +603,8 @@ export fn forkSession(configDir: str, cwd: str, sourceSessionId: str,
 
     // Fresh uuids for every copied record, with parent links remapped. Reusing
     // the originals would make two transcripts claim the same message ids.
-    let oldIds: []str = [];
-    let newIds: []str = [];
+    let oldIds: mut []str = [];
+    let newIds: mut []str = [];
     for (let i = chain.length - 1; i >= 0; i--) {
         oldIds.push(getStringOr(records[chain[i]], "uuid", ""));
         newIds.push(uuid());
@@ -678,7 +678,7 @@ export ref struct RunningSession {
 }
 
 export fn listRunningSessions(configDir: str): []RunningSession {
-    let running: []RunningSession = [];
+    let running: mut []RunningSession = [];
     let listed = fs.listDir(joinPath(configDir, "sessions"));
     if !listed {
         return running;

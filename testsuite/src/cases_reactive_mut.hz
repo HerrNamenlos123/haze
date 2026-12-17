@@ -178,7 +178,7 @@ fn main(): int {
     --c;
     set(c, c + 1);
     let seen: mut ref Box<int> = { value: 0 };
-    let sync: rx.WatchOptions = { scheduler: (job: rx.WatchJob): none => { job.run(); } };
+    let sync: rx.WatchOptions = { scheduler: (job: mut rx.WatchJob): none => { job.run(); } };
     let w = rx.watch(() => c, (v, old) => { seen.value = v; }, sync);
     c := 40;
     let closure = () => { c := c + 2; }; // a captured mut cell

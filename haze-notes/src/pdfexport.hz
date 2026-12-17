@@ -90,7 +90,7 @@ fn parseRgba(text: str): ExportColor | none {
         return none;
     }
     let pos = prefix.length;
-    let channels: []real = [];
+    let channels: mut []real = [];
     for (let k = 0; k < 3; k++) {
         while pos < text.length && colorIsSpace(text[pos]) { pos += 1; }
         let start = pos;
@@ -229,16 +229,16 @@ ref struct PdfExport {
     pageWidth: real;
     pageHeight: real;
     gridColor: ExportColor;
-    pages: [][]Shape;
+    pages: [][]mut Shape;
     totalShapes: int = 0;
     doneShapes: int = 0;
 
     writer?: mut pdf.Writer;
     texture: pdf.Image | none = none;
     // Images by their PNG bytes, embedded once however often pasted.
-    images: LinearMap<Bytes, pdf.Image> = {};
+    images: mut LinearMap<Bytes, pdf.Image> = {};
     // Images that could not be embedded, which are left out.
-    skipped: LinearMap<Bytes, bool> = {};
+    skipped: mut LinearMap<Bytes, bool> = {};
     // The image being embedded, which the page waits for.
     decoding: image.ImageDecode | none = none;
     encoder?: mut pdf.ImageEncoder;
@@ -256,10 +256,10 @@ ref struct PdfExport {
     failed: bool = false;
 
     fn constructor(path: str, doc: DocumentFile): mut PdfExport {
-        let pages: [][]Shape = [];
+        let pages: mut [][]mut Shape = [];
         let total = 0;
         for page in doc.data.pages {
-            let shapes: []Shape = [];
+            let shapes: mut []mut Shape = [];
             shapes.reserve(page.shapes.length);
             for shape in page.shapes {
                 shapes.push(shape);
@@ -270,7 +270,7 @@ ref struct PdfExport {
         // A note without a page is shown with one blank page to draw on
         // (controls.hz), and exported as that page.
         if pages.length == 0 {
-            let blank: []Shape = [];
+            let blank: []mut Shape = [];
             pages.push(blank);
         }
         let grid = parseExportColor(doc.data.gridColor);
@@ -364,12 +364,12 @@ ref struct PdfExport {
             assert(page);
             while this.shape < shapes.length {
                 let shape = shapes[this.shape];
-                if shape is LineShape {
+                if shape is mut LineShape {
                     if !this.drawStroke(page, shape, deadline) {
                         return false;
                     }
                 }
-                else if shape is ImageShape {
+                else if shape is mut ImageShape {
                     // Waits, over as many steps as it takes, for the image
                     // to be embedded.
                     if !this.embedImage(writer, shape, deadline) {
@@ -442,7 +442,7 @@ ref struct PdfExport {
     // flip is the transform, as pdf-lib's drawSvgPath did it. Draws until
     // `deadline`; false if the stroke is not finished yet -- call again, it
     // goes on where it stopped.
-    mut fn drawStroke(page: mut pdf.Page, shape: LineShape, deadline: real): bool {
+    mut fn drawStroke(page: mut pdf.Page, shape: mut LineShape, deadline: real): bool {
         if this.strokePoint == 0 {
             let outline = shape.getOutline();
             if outline.length == 0 {

@@ -120,9 +120,9 @@ export ref struct Writer {
     position: int = 0;
     // Where each object starts, by object number - 1; -1 until it is
     // written. 1 is the catalog and 2 the page tree, written last.
-    offsets: []int = [];
+    offsets: mut []int = [];
     // The finished pages, in order.
-    pages: []int = [];
+    pages: mut []int = [];
     failure: str | none = none;
     finished: bool = false;
 
@@ -375,8 +375,8 @@ export ref struct Page {
     compressor: mut zlib.Compressor;
     // What the content refers to by name: /Im<i> is images[i], /GS<i> the
     // graphics state with the entries states[i].
-    images: []int = [];
-    states: []str = [];
+    images: mut []int = [];
+    states: mut []str = [];
     written: bool = false;
 
     fn constructor(writer: mut Writer, width: real, height: real): mut Page {

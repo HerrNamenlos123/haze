@@ -123,10 +123,10 @@ export fn convertCharacterToByteOffset(lineText: str, character: int, serverUses
 
 export ref struct Context<TInitializationOptions> {
     _args: ContextArgs;
-    _serverProcess: process.Process;
+    _serverProcess: mut process.Process;
     _running: bool;
 
-    initResponse: rx.ShallowReactive<LSPInitResponse | none>;
+    initResponse: mut rx.ShallowReactive<LSPInitResponse | none>;
     _inputBuffer: str = "";
 
     _logAllRequests: bool = true;
@@ -142,10 +142,10 @@ export ref struct Context<TInitializationOptions> {
         successCallback: (response: json.Node) => none;
         errorCallback: (error: LSPError) => none;
     }
-    _pendingRequests: []PendingRequest = [];
+    _pendingRequests: mut []PendingRequest = [];
     _nextId: int = 0;
 
-    fn constructor(_args: ContextArgs, init: InitializeOptions<TInitializationOptions>): Result<Context<TInitializationOptions>, Error> {
+    fn constructor(_args: ContextArgs, init: InitializeOptions<TInitializationOptions>): Result<mut Context<TInitializationOptions>, Error> {
         let _serverProcess = process.spawn(_args.exe, _args.args);
         if !_serverProcess {
             return Error {
@@ -176,7 +176,7 @@ export ref struct Context<TInitializationOptions> {
         return lspContext;
     }
 
-    fn loop() {
+    mut fn loop() {
         let stderr = this._serverProcess.readStderr();
         if stderr.length > 0 {
             fmt.println("LSP Error: ", stderr);
@@ -193,7 +193,7 @@ export ref struct Context<TInitializationOptions> {
         return info.committed;
     }
 
-    fn sendRequest<TParams, TResponse>(method: str, params: TParams, onReceive: (value: Result<TResponse, LSPError>) => none) {
+    mut fn sendRequest<TParams, TResponse>(method: str, params: TParams, onReceive: (value: Result<TResponse, LSPError>) => none) {
         assert(this._running);
         let id = this._nextId++;
         let request = json.stringify(LSPRequest<TParams> {
@@ -274,7 +274,7 @@ export ref struct Context<TInitializationOptions> {
     //
     // `character` must already be in the server's encoding -- run an editor
     // byte offset through characterFromByteOffset() first.
-    fn sendDocumentHoverRequest(filepath: str, line: int, character: int, callback: (response: Result<LSPDocumentHoverResponse | null, LSPError>) => none) {
+    mut fn sendDocumentHoverRequest(filepath: str, line: int, character: int, callback: (response: Result<LSPDocumentHoverResponse | null, LSPError>) => none) {
         this.sendRequest<LSPDocumentHoverRequestParams, LSPDocumentHoverResponse | null>("textDocument/hover", {
             textDocument: {
                 uri: f"file://{filepath}",
@@ -340,7 +340,7 @@ export ref struct Context<TInitializationOptions> {
         });
     }
 
-    fn _processStdout(stdout: str) {
+    mut fn _processStdout(stdout: str) {
         this._inputBuffer = this._inputBuffer + stdout;
 
         // Drain every complete message already sitting in the buffer, not just one per call --
@@ -364,7 +364,7 @@ export ref struct Context<TInitializationOptions> {
         }
     }
 
-    fn _dispatchResponse(requestId: int, response: json.Node | LSPError) {
+    mut fn _dispatchResponse(requestId: int, response: json.Node | LSPError) {
         let found = false;
         for entry in this._pendingRequests {
             if entry.requestId == requestId {
@@ -376,7 +376,7 @@ export ref struct Context<TInitializationOptions> {
         // Doing the loop twice because otherwise we would reconstruct the pending array every frame while
         // nothing changed which is incredibly wasteful
         if found {
-            let remainingRequests: []PendingRequest = [];
+            let remainingRequests: mut []PendingRequest = [];
             for entry in this._pendingRequests {
                 if entry.requestId == requestId {
                     if response is json.Node {
@@ -394,7 +394,7 @@ export ref struct Context<TInitializationOptions> {
         }
     }
 
-    fn _processResponse(response: str) {
+    mut fn _processResponse(response: str) {
         let result = json.parse<LSPResponse>(response);
         if !result {
             fmt.println(f"Json response failed to parse: {result.error()}");
@@ -436,7 +436,7 @@ export ref struct Context<TInitializationOptions> {
         this._dispatchResponse(result.id, result.result);
     }
 
-    fn stop() {
+    mut fn stop() {
         assert(this._running);
         this._serverProcess.join();
         this._running = false;
@@ -458,7 +458,7 @@ export ref struct Context<TInitializationOptions> {
     //
     // The context must not be used afterwards: `_running` is cleared, so
     // every send asserts.
-    fn detach(): process.Process {
+    mut fn detach(): mut process.Process {
         assert(this._running);
         // Ask the server to leave the way the protocol says to, BEFORE
         // taking its stdin away. Closing stdin alone is not reliable: a

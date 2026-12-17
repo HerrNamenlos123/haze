@@ -25,7 +25,7 @@ export ref struct DivElement {
     // Created with the first child: most divs have none, and an empty array
     // is an allocation of its own. Mutable elements: whoever builds the tree
     // finds a child here again to update it (ui_components.getOrCreateDiv).
-    children?: []mut Element;
+    children?: mut []mut Element;
     style: ui_styling.ComputedDivStyle = {};
     _runtimeData?: TypeErasedBox;
 }

@@ -42,7 +42,7 @@ let placement = reactive<HoverPlacement | none>(none);
 ui.watch(() => props.revision, (value, previous) => { placement := none; });
 
 let rows = computed((): []HoverRow => {
-    let out: []HoverRow = [];
+    let out: mut []HoverRow = [];
     let blocks = props.blocks;
     if !blocks { return out; }
     // Code blocks share one line space with the engine's reply, so this counter

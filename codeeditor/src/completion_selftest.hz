@@ -56,7 +56,7 @@ fn runCompletionSelfTest(run: mut KeyTestRun): void {
     run.check("nothing to highlight for no match", joinInts(completionMatchPositions("zz", "helper")), "");
 
     // ── Ranking: score, then sortText, then name ─────────────────────────
-    let entries: []CompletionEntry = [];
+    let entries: mut []CompletionEntry = [];
     entries.push(completionTestEntry("useState", "16"));
     entries.push(completionTestEntry("stack", "16"));
     entries.push(completionTestEntry("string", "15"));

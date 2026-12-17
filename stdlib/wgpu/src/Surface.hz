@@ -87,7 +87,7 @@ export struct SurfaceConfiguration {
     usage: TextureUsage = TextureUsage.None;
     width: int = 0;
     height: int = 0;
-    viewFormats: []TextureFormat = [];
+    viewFormats: mut []TextureFormat = [];
     alphaMode: CompositeAlphaMode = CompositeAlphaMode.Auto;
     presentMode: PresentMode = PresentMode.Undefined;
     device: Device;
@@ -136,9 +136,9 @@ fn toFFI(v: SurfaceConfiguration): ffi.WGPUSurfaceConfiguration :: final {
 
 export struct SurfaceCapabilities {
     usages: TextureUsage = TextureUsage.None;
-    formats: []TextureFormat = [];
-    presentModes: []PresentMode = [];
-    alphaModes: []CompositeAlphaMode = [];
+    formats: mut []TextureFormat = [];
+    presentModes: mut []PresentMode = [];
+    alphaModes: mut []CompositeAlphaMode = [];
 }
 
 fn fromFFI(v: ffi.WGPUSurfaceCapabilities): SurfaceCapabilities :: final {

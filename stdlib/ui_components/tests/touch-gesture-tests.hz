@@ -61,30 +61,30 @@ fn buttonName(b: ui_components.PointerButton): str {
 fn main(): int {
     let state = State {};
 
-    let rootRef: ui_components.ElementRef<ui_elements.DivElement> =
+    let rootRef: mut ui_components.ElementRef<ui_elements.DivElement> =
         rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
-    let outerRef: ui_components.ElementRef<ui_elements.DivElement> =
+    let outerRef: mut ui_components.ElementRef<ui_elements.DivElement> =
         rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
-    let innerRef: ui_components.ElementRef<ui_elements.DivElement> =
+    let innerRef: mut ui_components.ElementRef<ui_elements.DivElement> =
         rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
-    let canvasRef: ui_components.ElementRef<ui_elements.DivElement> =
+    let canvasRef: mut ui_components.ElementRef<ui_elements.DivElement> =
         rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
-    let sliderRef: ui_components.ElementRef<ui_elements.DivElement> =
+    let sliderRef: mut ui_components.ElementRef<ui_elements.DivElement> =
         rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
-    let popupRef: ui_components.ElementRef<ui_elements.DivElement> =
+    let popupRef: mut ui_components.ElementRef<ui_elements.DivElement> =
         rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
-    let plainRef: ui_components.ElementRef<ui_elements.DivElement> =
+    let plainRef: mut ui_components.ElementRef<ui_elements.DivElement> =
         rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
 
     // Two scrollers, one inside the other, as real ScrollStates.
     let outerScroll = ui_components.ScrollState();
     let innerScroll = ui_components.ScrollState();
 
-    let edges: []ui_components.PointerEdge = [];
+    let edges: mut []ui_components.PointerEdge = [];
     // What the host hands over each frame -- reused, as a real host's
     // buffers are, so the zero-allocation checks measure the framework and
     // not this harness.
-    let frameEdges: []ui_components.PointerEdge = [];
+    let frameEdges: mut []ui_components.PointerEdge = [];
     let noKeys: []ui_components.KeyEdge = [];
     let noText: []str = [];
 
@@ -102,7 +102,7 @@ fn main(): int {
     //     popup   (300,0)-(400,50)  a dismissable layer
     //     plain   (300,100)-(400,150) focusable, takes no text
     let ui = ui_components.UIContext({
-        ui: (ctx: ui_components.UIContext) => {
+        ui: (ctx: mut ui_components.UIContext) => {
             ctx.defineComponent(0, {} as TestArgs, (instance: ui_components.InstanceData<TestArgs>) => {
                 return (): ui_components.DivProps => {
                     ctx.div({ id: 1, elementRef: rootRef }, () => {

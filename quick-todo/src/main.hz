@@ -162,7 +162,7 @@ fn main(): int {
                     a.commitWindowRegions();
                 },
             },
-            ui: (ui: ui_components.UIContext) => { quick_todo_ui.QuickTodoComponent(ui, { id: 0, activation: activation, onQuit: () => { quitApp(); } }); },
+            ui: (ui: mut ui_components.UIContext) => { quick_todo_ui.QuickTodoComponent(ui, { id: 0, activation: activation, onQuit: () => { quitApp(); } }); },
         });
 
         let show = () => {

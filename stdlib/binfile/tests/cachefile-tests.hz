@@ -38,7 +38,7 @@ struct State {
     label: str = "";
     width: real = 1.5;
     inner: Inner = {};
-    list: []str = [];
+    list: mut []str = [];
     blob: Blob | none = none;
 }
 
@@ -98,7 +98,7 @@ fn testDeepWrites(dir: str) {
     check("a nested array replaced is written", generationOf(path) == 3);
 
     // An element's own cell (the backing array of a deep reactive array).
-    let elements: []rx.Reactive<str> = cache.data.inner.names;
+    let elements = cache.data.inner.names;
     let second = elements[1];
     second := "z";
     cache.flush();
@@ -123,12 +123,12 @@ fn testDeepWrites(dir: str) {
     let back = CacheFile<State>(path, now());
     check("read back: top", rx.get(back.data.count) == 3);
     check("read back: nested", rx.get(back.data.inner.a) == 7);
-    let names: []str = [];
+    let names: mut []str = [];
     for n in back.data.inner.names {
         names.push(n);
     }
     check("read back: nested array", names.length == 2 && names[0] == "x" && names[1] == "z");
-    let list: []str = [];
+    let list: mut []str = [];
     for n in back.data.list {
         list.push(n);
     }
@@ -185,10 +185,10 @@ fn testMerge(dir: str) {
 fn testOwnWriteNotReadBack(dir: str) {
     let path = f"{dir}/own.hzcache";
     let cache = CacheFile<State>(path, now());
-    let fired: ref Box<int> = { value: 0 };
+    let fired: mut ref Box<int> = { value: 0 };
     let watcher = rx.watch(() => rx.get(cache.data.blob), (value, old) => {
         fired.value = fired.value + 1;
-    }, { scheduler: (job: rx.WatchJob) => { job.run(); } });
+    }, { scheduler: (job: mut rx.WatchJob) => { job.run(); } });
     cache.data.count := 5;
     cache.flush();
     letWatchesSee();
@@ -283,7 +283,7 @@ fn testOtherProcess(dir: str) {
 }
 
 fn cleanUp(dir: str) {
-    let names: []str = ["deep", "merge", "own", "settle", "busy", "damaged", "process"];
+    let names: mut []str = ["deep", "merge", "own", "settle", "busy", "damaged", "process"];
     for name in names {
         fs.removeFile(f"{dir}/{name}.hzcache");
         fs.removeFile(f"{dir}/{name}.hzcache.lock");

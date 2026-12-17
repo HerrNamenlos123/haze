@@ -58,8 +58,8 @@ ref struct Sim {
     clip: ui_layout.ResolvedClip = {};
     textDraws: []TextDraw = [];
     rectDraws: []RectDraw = [];
-    drawingTexts: []TextDraw = [];
-    drawingRects: []RectDraw = [];
+    drawingTexts: mut []TextDraw = [];
+    drawingRects: mut []RectDraw = [];
     autostartCalls: int = 0;
     // The platform clipboard, as the real host provides one.
     clipboard: str = "";
@@ -97,7 +97,7 @@ ref struct Sim {
 // a time exactly as ui_runtime.Runtime.render does, minus the GPU.
 ref struct Window {
     sim: mut Sim;
-    ui: ui_components.UIContext;
+    ui: mut ui_components.UIContext;
     layout: ui_layout.LayoutContext;
 
     mut fn frame() {
@@ -120,7 +120,7 @@ ref struct Window {
                     w: element.size.x, h: element.size.y, clip: sim.clip,
                 });
             },
-            onBoundingBox: (element: ui_elements.Element, pos: Vec2, size: Vec2): void => {
+            onBoundingBox: (element: mut ui_elements.Element, pos: Vec2, size: Vec2): void => {
                 ui_components.applyRenderFeedback(element, pos, size, sim.pass);
             },
             renderCanvas: (element: ui_elements.CanvasElement): void => {},
@@ -199,7 +199,7 @@ fn openWindow(sim: mut Sim): mut Window {
     layout.setLayoutSize(WIDTH, HEIGHT);
     let activation = rx.reactive<int>(0);
     let ui = ui_components.UIContext({
-        ui: (ui: ui_components.UIContext) => {
+        ui: (ui: mut ui_components.UIContext) => {
             quick_todo_ui.QuickTodoComponent(ui, { id: 0, activation: activation });
         },
         mousePos: () => sim.mouse,

@@ -87,9 +87,9 @@ fn takeCommands(harness: mut VimHarness): str {
 ref struct FakeDoc {
     saves: int = 0;
     checks: int = 0;
-    dirty: rx.Reactive<bool>;
-    diverged: rx.Reactive<bool>;
-    conflict: rx.Reactive<bool>;
+    dirty: mut rx.Reactive<bool>;
+    diverged: mut rx.Reactive<bool>;
+    conflict: mut rx.Reactive<bool>;
 
     fn constructor(isDirty: bool, hasDiverged: bool): mut FakeDoc {
         let fake = FakeDoc {

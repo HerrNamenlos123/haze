@@ -562,7 +562,7 @@ export struct DivStyle {
     letterSpacing?: real;
     textColor?: Color;
 
-    fn operator:=(other: DivStyle) {
+    mut fn operator:=(other: DivStyle) {
         this.width = other.width;
         this.height = other.height;
         this.padding = other.padding;
@@ -636,7 +636,7 @@ export struct TextStyle {
     textColor?: Color;
     textWrap?: TextWrap;
 
-    fn operator:=(other: TextStyle) {
+    mut fn operator:=(other: TextStyle) {
         this.fontFamily = other.fontFamily;
         this.fontSize = other.fontSize;
         this.fontWeight = other.fontWeight;
@@ -728,7 +728,7 @@ export struct ComputedDivStyle {
     letterSpacing?: real;
     textColor?: Color;
 
-    fn operator:=(other: ComputedDivStyle) {
+    mut fn operator:=(other: ComputedDivStyle) {
         this.width = other.width;
         this.height = other.height;
         this.padding = other.padding;
@@ -773,7 +773,7 @@ export struct ComputedTextStyle {
     textColor?: Color;
     textWrap?: TextWrap;
 
-    fn operator:=(other: ComputedTextStyle) {
+    mut fn operator:=(other: ComputedTextStyle) {
         this.fontFamily = other.fontFamily;
         this.fontSize = other.fontSize;
         this.fontWeight = other.fontWeight;

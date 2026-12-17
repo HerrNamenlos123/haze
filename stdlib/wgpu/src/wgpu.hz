@@ -53,18 +53,19 @@ export struct RequestAdapterCallbackInfo {
     mode: CallbackMode = CallbackMode.WaitAnyOnly;
 }
 
-// What wgpu calls back, from C: `extern C`, and with no context of its own, so
-// the callback runs under the requester's, which travels as userdata2 (see
-// Instance.requestAdapterAsync).
+// What wgpu calls back is haze_wgpu_request_adapter_entry (wgpu_impl.c): wgpu's
+// signature has no room for a context, so that C function makes the running
+// task's and calls this proxy with it. The callback runs with the requester's
+// settings, which travel as userdata2 (see Instance.requestAdapterAsync).
+extern C fn haze_wgpu_request_adapter_entry(status: ffi.WGPURequestAdapterStatus, adapter: mut ffi.WGPUAdapterImpl, message: ffi.WGPUStringView, userdata1: cptr, userdata2: cptr): void :: final;
 extern C fn haze_wgpu_request_adapter_proxy(status: ffi.WGPURequestAdapterStatus, adapter: mut ffi.WGPUAdapterImpl, message: ffi.WGPUStringView, userdata1: cptr, userdata2: cptr): void :: final {
     do unsafe {
         let callback: ref Box<RequestAdapterCallback> = uninitialized;
         __c__("callback = (void*)userdata1;");
         let requester: ref Box<Context> = uninitialized;
         __c__("requester = (void*)userdata2;");
-        Context.init(requester.value, () => {
-            callback.value(fromFFI(status), fromFFI(adapter), fromFFI(message));
-        });
+        context = requester.value;
+        callback.value(fromFFI(status), fromFFI(adapter), fromFFI(message));
     };
 }
 
@@ -161,15 +162,15 @@ export struct RequestDeviceCallbackInfo {
 }
 
 // Same as haze_wgpu_request_adapter_proxy, for Adapter.requestDeviceAsync.
+extern C fn haze_wgpu_request_device_entry(status: ffi.WGPURequestDeviceStatus, device: mut ffi.WGPUDeviceImpl, message: ffi.WGPUStringView, userdata1: cptr, userdata2: cptr): void :: final;
 extern C fn haze_wgpu_request_device_proxy(status: ffi.WGPURequestDeviceStatus, device: mut ffi.WGPUDeviceImpl, message: ffi.WGPUStringView, userdata1: cptr, userdata2: cptr): void :: final {
     do unsafe {
         let callback: ref Box<RequestDeviceCallback> = uninitialized;
         __c__("callback = (void*)userdata1;");
         let requester: ref Box<Context> = uninitialized;
         __c__("requester = (void*)userdata2;");
-        Context.init(requester.value, () => {
-            callback.value(fromFFI(status), Device { handle: device }, fromFFI(message));
-        });
+        context = requester.value;
+        callback.value(fromFFI(status), Device { handle: device }, fromFFI(message));
     };
 }
 

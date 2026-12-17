@@ -470,7 +470,7 @@ export fn hasSemanticModifier(modifiers: int, index: int): bool {
 // Division and modulo stand in for the shift and mask the encoding is
 // really made of; see hasSemanticModifier for why.
 fn decodeSemanticSpans(body: json.Node | none): []SemanticSpan {
-    let spans: []SemanticSpan = [];
+    let spans: mut []SemanticSpan = [];
     if !body {
         return spans;
     }
@@ -614,10 +614,10 @@ export struct VueLspBridgeArgs {
 // one C statement, which an empty dynamic-array literal does. This is the
 // same shape g_state uses in codeui.hz, for the same reason.
 ref struct RetiredProcesses {
-    items: []process.Process = [];
+    items: mut []mut process.Process = [];
 }
 
-extern C let g_retiredProcesses: RetiredProcesses | none = none;
+extern C let g_retiredProcesses: mut RetiredProcesses | none = none;
 
 fn retiredProcesses(): RetiredProcesses {
     let existing = g_retiredProcesses;
@@ -629,7 +629,7 @@ fn retiredProcesses(): RetiredProcesses {
     return created;
 }
 
-fn retireProcess(retired: process.Process) {
+fn retireProcess(retired: mut process.Process) {
     retiredProcesses().items.push(retired);
 }
 
@@ -655,7 +655,7 @@ export fn reapRetiredProcesses() {
     if registry.items.length == 0 {
         return;
     }
-    let stillRunning: []process.Process = [];
+    let stillRunning: mut []mut process.Process = [];
     for retired in registry.items {
         if retired.isAlive() {
             stillRunning.push(retired);
@@ -669,8 +669,8 @@ export fn reapRetiredProcesses() {
 }
 
 export opaque ref struct VueLspBridge {
-    _lsp: language_server_protocol.Context<VueInitializationOptions>;
-    _tsserverProcess: process.Process;
+    _lsp: mut language_server_protocol.Context<VueInitializationOptions>;
+    _tsserverProcess: mut process.Process;
     _tsserverInputBuffer: str = "";
     _tsserverNextSeq: int = 0;
     _logAllRequests: bool = false;
@@ -679,7 +679,7 @@ export opaque ref struct VueLspBridge {
         seq: int;
         vueRequestId: int;
     }
-    _tsserverPendingRequests: []PendingTsRequest = [];
+    _tsserverPendingRequests: mut []PendingTsRequest = [];
 
     // Requests *we* initiated directly against tsserver (as opposed to
     // PendingTsRequest above, which are relayed on vue-language-server's
@@ -688,19 +688,19 @@ export opaque ref struct VueLspBridge {
         seq: int;
         callback: (body: QuickInfoBody | none) => none;
     }
-    _quickInfoPendingRequests: []PendingQuickInfoRequest = [];
+    _quickInfoPendingRequests: mut []PendingQuickInfoRequest = [];
 
     ref struct PendingSemanticTokensRequest {
         seq: int;
         callback: (spans: []SemanticSpan) => none;
     }
-    _semanticTokensPendingRequests: []PendingSemanticTokensRequest = [];
+    _semanticTokensPendingRequests: mut []PendingSemanticTokensRequest = [];
 
     ref struct PendingDefinitionRequest {
         seq: int;
         callback: (targets: []DefinitionTarget) => none;
     }
-    _definitionPendingRequests: []PendingDefinitionRequest = [];
+    _definitionPendingRequests: mut []PendingDefinitionRequest = [];
 
     // Requests that decode their own reply. One list for any number of
     // commands, rather than one list and one matching loop per command.
@@ -708,7 +708,7 @@ export opaque ref struct VueLspBridge {
         seq: int;
         callback: (response: TsServerResponseMessage) => none;
     }
-    _tsCallbacks: []PendingTsCallback = [];
+    _tsCallbacks: mut []PendingTsCallback = [];
 
     // One geterr in flight, collecting its events until requestCompleted.
     ref struct PendingDiagnostics {
@@ -716,10 +716,10 @@ export opaque ref struct VueLspBridge {
         filepath: str;
         sawSyntax: bool = false;
         sawSemantic: bool = false;
-        diagnostics: []ServerDiagnostic = [];
+        diagnostics: mut []ServerDiagnostic = [];
         callback: (diagnostics: []ServerDiagnostic, complete: bool) => none;
     }
-    _diagnosticsPending: []PendingDiagnostics = [];
+    _diagnosticsPending: mut []mut PendingDiagnostics = [];
 
     // vue-language-server's latest publishDiagnostics, per file. It pushes
     // them whenever it likes, so they are kept here for the editor to poll.
@@ -727,7 +727,7 @@ export opaque ref struct VueLspBridge {
         filepath: str;
         diagnostics: []ServerDiagnostic;
     }
-    _published: []PublishedDiagnostics = [];
+    _published: mut []mut PublishedDiagnostics = [];
     _publishedRevision: int = 0;
     // Bumped by every edit and open, of any file: an edit to one file can
     // change another's errors (fix an export, and its importers are fine).
@@ -766,9 +766,9 @@ export opaque ref struct VueLspBridge {
     // `_filepath`, every tab's hover was answered against whichever file
     // was opened FIRST, so hovering in one tab returned another file's
     // symbols.
-    _openDocuments: []OpenDocument = [];
+    _openDocuments: mut []mut OpenDocument = [];
     _projectRootPath: str = "";
-    _documentReady: rx.Reactive<bool>;
+    _documentReady: mut rx.Reactive<bool>;
     // Set by shutdown(). Every public entry point checks it, because the
     // process handles behind this bridge are released once reaped and
     // touching a released handle is a use-after-free that the process
@@ -780,7 +780,7 @@ export opaque ref struct VueLspBridge {
     // Spawns both vue-language-server (over LSP) and tsserver (with
     // `@vue/typescript-plugin` loaded globally, so it understands `.vue`
     // files for any project it ends up servicing).
-    fn constructor(args: VueLspBridgeArgs): Result<VueLspBridge, language_server_protocol.Error> {
+    fn constructor(args: VueLspBridgeArgs): Result<mut VueLspBridge, language_server_protocol.Error> {
         let tsdk = toAbsolutePath(args.tsdk);
         let nodeModulesDir = toAbsolutePath(args.nodeModulesDir);
 
@@ -891,7 +891,7 @@ export opaque ref struct VueLspBridge {
     // never advertised the capability, and tsserver binds a file to a
     // project when the file is opened, not on request), so a new root
     // means new processes.
-    fn shutdown() {
+    mut fn shutdown() {
         if this._shutdown {
             return;
         }
@@ -938,7 +938,7 @@ export opaque ref struct VueLspBridge {
     // (e.g. from a reactive computed with no readiness guard of its own)
     // -- actually opens exactly once, deferring automatically until
     // isReady() if called before the LSP handshake finishes.
-    fn openDocument(filepath: str, languageId: str, version: int, fileContent: str) {
+    mut fn openDocument(filepath: str, languageId: str, version: int, fileContent: str) {
         if this._shutdown {
             return;
         }
@@ -969,7 +969,7 @@ export opaque ref struct VueLspBridge {
     // Announce every document that has not been sent yet. Called both when
     // a file is opened while the servers are already up, and by loop() the
     // moment they come up, which is what drains a startup backlog of tabs.
-    fn _flushPendingOpens() {
+    mut fn _flushPendingOpens() {
         for doc in this._openDocuments {
             if !doc.sent {
                 doc.sent = true;
@@ -981,7 +981,7 @@ export opaque ref struct VueLspBridge {
         }
     }
 
-    fn _doOpenDocument(filepath: str, languageId: str, version: int, fileContent: str) {
+    mut fn _doOpenDocument(filepath: str, languageId: str, version: int, fileContent: str) {
         this._lsp.sendDocumentOpenNotification(filepath, languageId, version, fileContent);
 
         // Only claim the file for the workspace's project when it really is
@@ -1002,7 +1002,7 @@ export opaque ref struct VueLspBridge {
         this._documentReady := true;
     }
 
-    fn _findOpenDocument(filepath: str): OpenDocument | none {
+    fn _findOpenDocument(filepath: str): mut OpenDocument | none {
         for doc in this._openDocuments {
             if doc.filepath == filepath {
                 return doc;
@@ -1029,7 +1029,7 @@ export opaque ref struct VueLspBridge {
     // the open until it can send the document's current text (see
     // codeui.hz, which waits for isReady() for exactly this reason) -- so
     // by the time the open happens, this edit is already in it.
-    fn changeDocument(filepath: str, change: DocumentChange, version: int) {
+    mut fn changeDocument(filepath: str, change: DocumentChange, version: int) {
         if this._shutdown {
             return;
         }
@@ -1094,7 +1094,7 @@ export opaque ref struct VueLspBridge {
     // Answers nothing at all until the document has been opened: a
     // classification computed for a file tsserver has never been told
     // about describes an empty file.
-    fn semanticTokens(filepath: str, start: int, length: int, callback: (spans: []SemanticSpan) => none) {
+    mut fn semanticTokens(filepath: str, start: int, length: int, callback: (spans: []SemanticSpan) => none) {
         if !rx.get(this._documentReady) {
             return;
         }
@@ -1149,7 +1149,7 @@ export opaque ref struct VueLspBridge {
     // one, or defaulting it, silently returns another file's symbols for
     // the position -- which is exactly what happened while this bridge
     // tracked a single document.
-    fn hover(filepath: str, line: int, byteColumn: int, lineText: str, callback: (text: str | null) => none) {
+    mut fn hover(filepath: str, line: int, byteColumn: int, lineText: str, callback: (text: str | null) => none) {
         if !rx.get(this._documentReady) {
             return;
         }
@@ -1173,10 +1173,10 @@ export opaque ref struct VueLspBridge {
 
         // Shared with two asynchronous callbacks that outlive this call:
         // heap cells, captured by reference.
-        let quickInfoText: ref Box<str | null> = { value: null };
-        let lspHoverText: ref Box<str | null> = { value: null };
-        let quickInfoDone: ref Box<bool> = { value: false };
-        let lspHoverDone: ref Box<bool> = { value: false };
+        let quickInfoText: mut ref Box<str | null> = { value: null };
+        let lspHoverText: mut ref Box<str | null> = { value: null };
+        let quickInfoDone: mut ref Box<bool> = { value: false };
+        let lspHoverDone: mut ref Box<bool> = { value: false };
 
         let tryEmit = (): void => {
             if !quickInfoDone.value || !lspHoverDone.value {
@@ -1217,7 +1217,7 @@ export opaque ref struct VueLspBridge {
     // The callback receives an empty list when there is no definition, and
     // is not called at all if the servers are not ready or the file was
     // never opened -- the same contract hover() has.
-    fn definition(filepath: str, line: int, byteColumn: int, lineText: str, callback: (targets: []DefinitionTarget) => none) {
+    mut fn definition(filepath: str, line: int, byteColumn: int, lineText: str, callback: (targets: []DefinitionTarget) => none) {
         if this._shutdown || !rx.get(this._documentReady) {
             return;
         }
@@ -1255,7 +1255,7 @@ export opaque ref struct VueLspBridge {
         return doc ? doc.sent : false;
     }
 
-    fn _sendTsRequest(command: str, arguments: json.Node, callback: (response: TsServerResponseMessage) => none) {
+    mut fn _sendTsRequest(command: str, arguments: json.Node, callback: (response: TsServerResponseMessage) => none) {
         this._tsserverNextSeq = this._tsserverNextSeq + 1;
         let seq = this._tsserverNextSeq;
         this._tsCallbacks.push({ seq: seq, callback: callback });
@@ -1270,7 +1270,7 @@ export opaque ref struct VueLspBridge {
     // incomplete. Same contract as hover(): no callback at all while the
     // servers are not up or the file was never opened; an empty list when
     // there is genuinely nothing (inside a comment, say) or the command failed.
-    fn completions(filepath: str, line: int, byteColumn: int, lineText: str, triggerCharacter: str,
+    mut fn completions(filepath: str, line: int, byteColumn: int, lineText: str, triggerCharacter: str,
         retrigger: bool, callback: (list: CompletionList) => none) {
         if !this._documentSent(filepath) {
             return;
@@ -1289,7 +1289,7 @@ export opaque ref struct VueLspBridge {
             sys.panic("vue_lsp_bridge: failed to encode tsserver 'completionInfo' arguments");
         }
         this._sendTsRequest("completionInfo", argsNode, (response: TsServerResponseMessage) => {
-            let entries: []CompletionEntry = [];
+            let entries: mut []CompletionEntry = [];
             let incomplete = false;
             let bodyNode = response.body;
             if bodyNode {
@@ -1316,7 +1316,7 @@ export opaque ref struct VueLspBridge {
     // Edits come back for this file only, in the coordinates of the document
     // as tsserver knew it when it answered. An empty list means there is
     // nothing more to do, or the command failed.
-    fn completionEdits(filepath: str, line: int, byteColumn: int, lineText: str, entry: CompletionEntry,
+    mut fn completionEdits(filepath: str, line: int, byteColumn: int, lineText: str, entry: CompletionEntry,
         callback: (edits: []TextEditUtf16) => none) {
         if !this._documentSent(filepath) {
             return;
@@ -1339,7 +1339,7 @@ export opaque ref struct VueLspBridge {
             sys.panic("vue_lsp_bridge: failed to encode tsserver 'completionEntryDetails' arguments");
         }
         this._sendTsRequest("completionEntryDetails", argsNode, (response: TsServerResponseMessage) => {
-            let edits: []TextEditUtf16 = [];
+            let edits: mut []TextEditUtf16 = [];
             let bodyNode = response.body;
             if bodyNode {
                 let details = json.parse<[]TsCompletionEntryDetails>(bodyNode);
@@ -1375,7 +1375,7 @@ export opaque ref struct VueLspBridge {
     // means tsserver stopped early because the text changed or another check
     // was asked for, and the list is only part of the answer. Returns false,
     // and never calls back, when the file is not open with the servers yet.
-    fn diagnostics(filepath: str, callback: (diagnostics: []ServerDiagnostic, complete: bool) => none): bool {
+    mut fn diagnostics(filepath: str, callback: (diagnostics: []ServerDiagnostic, complete: bool) => none): bool {
         if !this._documentSent(filepath) {
             return false;
         }
@@ -1421,7 +1421,7 @@ export opaque ref struct VueLspBridge {
         return this._lsp.byteOffsetFromCharacter(lineText, character);
     }
 
-    fn _handleTsServerEvent(message: TsServerResponseMessage) {
+    mut fn _handleTsServerEvent(message: TsServerResponseMessage) {
         let event = message.event;
         let bodyNode = message.body;
         if !event {
@@ -1437,7 +1437,7 @@ export opaque ref struct VueLspBridge {
             }
             // Only one check per file is ever in flight (see the editor's
             // pump), so the newest pending entry for the file is this one's.
-            let pending: PendingDiagnostics | none = none;
+            let pending: mut PendingDiagnostics | none = none;
             for entry in this._diagnosticsPending {
                 if entry.filepath == body.file {
                     pending = entry;
@@ -1473,7 +1473,7 @@ export opaque ref struct VueLspBridge {
                 return;
             }
             let matched: PendingDiagnostics | none = none;
-            let remaining: []PendingDiagnostics = [];
+            let remaining: mut []mut PendingDiagnostics = [];
             for entry in this._diagnosticsPending {
                 if entry.seq == body.request_seq {
                     matched = entry;
@@ -1488,12 +1488,12 @@ export opaque ref struct VueLspBridge {
         }
     }
 
-    fn _handlePublishedDiagnostics(params: json.Node) {
+    mut fn _handlePublishedDiagnostics(params: json.Node) {
         let parsed = json.parse<LspPublishDiagnosticsParams>(params);
         if !parsed {
             return;
         }
-        let diagnostics: []ServerDiagnostic = [];
+        let diagnostics: mut []ServerDiagnostic = [];
         for raw in parsed.diagnostics {
             // LSP: 1 error, 2 warning, 3 information, 4 hint; absent means
             // the client decides, and an unlabelled problem reads as an error.
@@ -1532,7 +1532,7 @@ export opaque ref struct VueLspBridge {
     // `utf16Offset` is a 0-based UTF-16 code unit index into the line; the
     // +1 below converts it to tsserver's 1-based `offset`. It is NOT a byte
     // offset -- see hover() for where the conversion happens.
-    fn _sendQuickInfoRequest(filepath: str, line: int, utf16Offset: int, callback: (body: QuickInfoBody | none) => none) {
+    mut fn _sendQuickInfoRequest(filepath: str, line: int, utf16Offset: int, callback: (body: QuickInfoBody | none) => none) {
         let argsNode = json.encodeToJsonNode<QuickInfoArgs>({ file: filepath, line: line + 1, offset: utf16Offset + 1 });
         if !argsNode {
             sys.panic("vue_lsp_bridge: failed to encode tsserver 'quickinfo' arguments");
@@ -1547,7 +1547,7 @@ export opaque ref struct VueLspBridge {
     // "tsserver/request" vue-language-server sends us (channel 2). `params`
     // arrives as `[[requestId, command, args]]` -- vscode-jsonrpc wraps a
     // single positional array argument in another array.
-    fn _handleNotification(method: str, params: json.Node) {
+    mut fn _handleNotification(method: str, params: json.Node) {
         if method == "textDocument/publishDiagnostics" {
             this._handlePublishedDiagnostics(params);
             return;
@@ -1588,7 +1588,7 @@ export opaque ref struct VueLspBridge {
     // Drains the LSP connection and tsserver's output, and performs any
     // openDocument() call that had to be deferred until isReady(). The one
     // thing callers need to call once per frame.
-    fn loop() {
+    mut fn loop() {
         if this._shutdown {
             return;
         }
@@ -1635,7 +1635,7 @@ export opaque ref struct VueLspBridge {
         this._tsserverProcess.writeStdin(message + "\n");
     }
 
-    fn _handleTsServerMessage(message: str) {
+    mut fn _handleTsServerMessage(message: str) {
         if this._logAllRequests {
             fmt.println(f"ts<- {message}");
         }
@@ -1667,7 +1667,7 @@ export opaque ref struct VueLspBridge {
         }
 
         let matchedCallback: ((response: TsServerResponseMessage) => none) | none = none;
-        let remainingCallbacks: []PendingTsCallback = [];
+        let remainingCallbacks: mut []PendingTsCallback = [];
         for entry in this._tsCallbacks {
             if entry.seq == requestSeq {
                 matchedCallback = entry.callback;
@@ -1687,7 +1687,7 @@ export opaque ref struct VueLspBridge {
         // since seq is a single shared counter so a given requestSeq can
         // only ever belong to one or the other.
         let matchedQuickInfoCallback: ((body: QuickInfoBody | none) => none) | none = none;
-        let remainingQuickInfo: []PendingQuickInfoRequest = [];
+        let remainingQuickInfo: mut []PendingQuickInfoRequest = [];
         for entry in this._quickInfoPendingRequests {
             if entry.seq == requestSeq {
                 matchedQuickInfoCallback = entry.callback;
@@ -1715,7 +1715,7 @@ export opaque ref struct VueLspBridge {
 
         // Definitions, matched the same way as quickinfo above.
         let matchedDefinitionCallback: ((targets: []DefinitionTarget) => none) | none = none;
-        let remainingDefinition: []PendingDefinitionRequest = [];
+        let remainingDefinition: mut []PendingDefinitionRequest = [];
         for entry in this._definitionPendingRequests {
             if entry.seq == requestSeq {
                 matchedDefinitionCallback = entry.callback;
@@ -1726,7 +1726,7 @@ export opaque ref struct VueLspBridge {
         }
         this._definitionPendingRequests = remainingDefinition;
         if matchedDefinitionCallback is not none {
-            let targets: []DefinitionTarget = [];
+            let targets: mut []DefinitionTarget = [];
             if result.body {
                 let spans = json.parse<[]DefinitionSpan>(result.body);
                 if spans {
@@ -1751,7 +1751,7 @@ export opaque ref struct VueLspBridge {
         // way and for the same reason as quickinfo above: one shared seq
         // counter means a given requestSeq belongs to exactly one list.
         let matchedSemanticCallback: ((spans: []SemanticSpan) => none) | none = none;
-        let remainingSemantic: []PendingSemanticTokensRequest = [];
+        let remainingSemantic: mut []PendingSemanticTokensRequest = [];
         for entry in this._semanticTokensPendingRequests {
             if entry.seq == requestSeq {
                 matchedSemanticCallback = entry.callback;
@@ -1771,7 +1771,7 @@ export opaque ref struct VueLspBridge {
         }
 
         let matchedVueRequestId: int | none = none;
-        let remaining: []PendingTsRequest = [];
+        let remaining: mut []PendingTsRequest = [];
         for entry in this._tsserverPendingRequests {
             if entry.seq == requestSeq {
                 matchedVueRequestId = entry.vueRequestId;

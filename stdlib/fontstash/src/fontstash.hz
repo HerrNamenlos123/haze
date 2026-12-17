@@ -141,7 +141,7 @@ export opaque ref struct FontStash {
         };
     }
 
-    fn destroy() {
+    mut fn destroy() {
         assert(this.fonsContext, "FontStash Context was already destroyed");
         ffi.haze_fontstash_destroy(this.fonsContext);
         this.fonsContext = none;

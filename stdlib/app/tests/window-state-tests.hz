@@ -16,7 +16,7 @@ ref struct State {
     checks: int = 0;
     failures: int = 0;
 
-    fn check(name: str, ok: bool) {
+    mut fn check(name: str, ok: bool) {
         this.checks = this.checks + 1;
         if !ok {
             this.failures = this.failures + 1;
@@ -24,11 +24,11 @@ ref struct State {
         }
     }
 
-    fn checkInt(name: str, actual: int, expected: int) {
+    mut fn checkInt(name: str, actual: int, expected: int) {
         this.check(f"{name}: expected {expected}, got {actual}", actual == expected);
     }
 
-    fn checkRect(name: str, actual: sdl.Rect, expected: sdl.Rect) {
+    mut fn checkRect(name: str, actual: sdl.Rect, expected: sdl.Rect) {
         this.check(f"{name}: expected {show(expected)}, got {show(actual)}", actual == expected);
     }
 }
@@ -68,18 +68,18 @@ fn contains(outer: sdl.Rect, inner: sdl.Rect): bool {
 ref struct Random {
     state: int = 1;
 
-    fn next(): int {
+    mut fn next(): int {
         this.state = (this.state * 48271) % 2147483647;
         return this.state;
     }
 
     // In [low, high].
-    fn between(low: int, high: int): int {
+    mut fn between(low: int, high: int): int {
         return low + this.next() % (high - low + 1);
     }
 }
 
-fn exampleCases(s: State) {
+fn exampleCases(s: mut State) {
     let laptop = rect(0, 32, 1920, 1048);
     let external = rect(1920, 0, 2560, 1440);
     let both: []sdl.Rect = [laptop, external];
@@ -121,7 +121,7 @@ fn exampleCases(s: State) {
     s.checkRect("resolution lowered, still fits", app.placeOnDisplays(rect(100, 100, 800, 500), laptop, [smaller]), rect(100, 100, 800, 500));
 }
 
-fn jsonCases(s: State) {
+fn jsonCases(s: mut State) {
     let state = app.RememberedWindow {
         width: 1200,
         height: 800,
@@ -162,8 +162,8 @@ fn jsonCases(s: State) {
 
 // A random layout: one to three displays, side by side or stacked or
 // overlapping (mirrored), each with a work area somewhat inside its bounds.
-fn randomAreas(r: Random): []sdl.Rect {
-    let areas: []sdl.Rect = [];
+fn randomAreas(r: mut Random): []sdl.Rect {
+    let areas: mut []sdl.Rect = [];
     let count = r.between(1, 3);
     let x = r.between(-2000, 0);
     for (let i = 0; i < count; i++) {
@@ -178,7 +178,7 @@ fn randomAreas(r: Random): []sdl.Rect {
     return areas;
 }
 
-fn randomRect(r: Random, areas: []sdl.Rect): sdl.Rect {
+fn randomRect(r: mut Random, areas: []sdl.Rect): sdl.Rect {
     let width = r.between(1, 5000);
     let height = r.between(1, 3000);
     if r.between(0, 2) == 0 {
@@ -201,7 +201,7 @@ fn gapSquared(a: sdl.Rect, b: sdl.Rect): int {
     return dx * dx + dy * dy;
 }
 
-fn propertyCases(s: State) {
+fn propertyCases(s: mut State) {
     let r = Random { state: 20261021 };
     let failed = 0;
     for (let n = 0; n < 200000 && failed < 20; n++) {
@@ -213,7 +213,7 @@ fn propertyCases(s: State) {
         let placed = app.placeOnDisplays(window, saved, areas);
         let index = app.displayIndexFor(window, areas);
         let area = areas[index];
-        let problems: []str = [];
+        let problems: mut []str = [];
 
         // The display: the one it overlaps most, or the nearest when it
         // overlaps none; ties to the first.
@@ -275,7 +275,7 @@ fn propertyCases(s: State) {
         if problems.length > 0 {
             failed = failed + 1;
             s.failures = s.failures + 1;
-            let shown: []str = [];
+            let shown: mut []str = [];
             for a in areas {
                 shown.push(show(a));
             }

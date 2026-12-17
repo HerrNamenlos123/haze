@@ -107,7 +107,8 @@ namespace ffi {
     fn extractRawUnsafeStackrefPointer<T>(r: stackref T): cptr :: final {
         do unsafe {
             let p = none as cptr;
-            __c__("p = (void*)HZSTD_STACKREF_DEREF(char, r);");
+            let ctx = sys.contextPtr();
+            __c__("p = (void*)HZSTD_STACKREF_DEREF((hzstd_context_t *)ctx, char, r);");
             return p;
         };
     }
@@ -119,7 +120,7 @@ struct ArrayFFIResult {
 }
 
 fn arrayFromFFI<T, ffiT>(length: usize, data: cptr) {
-    let result: []T = [];
+    let result: mut []T = [];
     for (let i = 0; i < length; i++) {
         do unsafe {
             let elem: ffiT = uninitialized;
@@ -131,7 +132,7 @@ fn arrayFromFFI<T, ffiT>(length: usize, data: cptr) {
 }
 
 fn arrayToFFI<T, ffiT>(array: []T) {
-    let ffiArray: []ffiT = [];
+    let ffiArray: mut []ffiT = [];
     for element in array {
         ffiArray.push(toFFI(element));
     }

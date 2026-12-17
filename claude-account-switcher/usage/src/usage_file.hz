@@ -35,9 +35,9 @@ export ref struct AccountUsage {
 export ref struct UsageFile {
     writtenAtMs: int = 0;
     active: str | none = none;
-    accounts: []AccountUsage = [];
+    accounts: mut []mut AccountUsage = [];
 
-    fn account(id: str): AccountUsage | none {
+    fn account(id: str): mut AccountUsage | none {
         for a in this.accounts {
             if a.id == id {
                 return a;

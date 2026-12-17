@@ -11,7 +11,7 @@ import app
 // Exits with the number of failed checks.
 
 fn lookup(name: str, home: str | none): str {
-    let environment: []str = ["PATH=/usr/bin:/bin"];
+    let environment: mut []str = ["PATH=/usr/bin:/bin"];
     if let h = home {
         environment.push(f"HOME={h}");
     }
@@ -25,7 +25,7 @@ fn lookup(name: str, home: str | none): str {
 ref struct State {
     failures: int = 0;
 
-    fn check(label: str, got: str, want: str) {
+    mut fn check(label: str, got: str, want: str) {
         if got != want {
             fmt.println(f"FAIL {label}: {got}, wanted {want}");
             this.failures = this.failures + 1;

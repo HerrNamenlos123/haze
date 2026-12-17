@@ -39,7 +39,7 @@ let ask = computed(() => chat.ask());
 let busy = computed(() => chat.busy());
 
 let models = computed((): []SelectOption => {
-    let options: []SelectOption = [];
+    let options: mut []SelectOption = [];
     for model in chat.models() {
         options.push(SelectOption {
             value: model.value,

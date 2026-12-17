@@ -48,7 +48,7 @@ export struct Query {
     // to look for. A single-piece query leaves this empty and is scored from
     // the whole-query fields above -- the two are NOT interchangeable,
     // because the whole-query fields keep the spaces the pieces dropped.
-    values: []QueryPiece = [];
+    values: mut []QueryPiece = [];
     // Whether the user typed a path separator. When they did, a candidate's
     // full path competes with its file name instead of losing to it, which
     // is how "src/main" finds a file the name alone would not.

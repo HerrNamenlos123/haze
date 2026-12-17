@@ -49,7 +49,7 @@ struct WidgetEmits {
     }
 }
 
-export fn WidgetComponent(ui: UIContext, args: WidgetArgs) {
+export fn WidgetComponent(ui: mut UIContext, args: WidgetArgs) {
     ui.defineComponent(args.id, args, (instance: InstanceData<WidgetArgs>) => {
         let emits = WidgetEmits { instance: instance };
 

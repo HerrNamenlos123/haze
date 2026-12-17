@@ -135,7 +135,7 @@ export struct DropdownArgs {
 
     // Handed the panel's own div, so the owner can answer "is the pointer
     // inside the open menu?" when deciding whether a click dismisses it.
-    panelRef?: ui_components.ElementRef<ui_elements.DivElement>;
+    panelRef?: mut ui_components.ElementRef<ui_elements.DivElement>;
 
     onSelect?: (key: int) => none;
 
@@ -194,14 +194,14 @@ const comptime ID_HEADER = 2;
 const comptime ID_FOOTER = 3;
 const comptime ID_ITEM_BASE = 1000;
 
-export fn Dropdown(ui: ui_components.UIContext, args: DropdownArgs) {
+export fn Dropdown(ui: mut ui_components.UIContext, args: DropdownArgs) {
     ui.defineComponent(args.id, args, (instance: ui_components.InstanceData<DropdownArgs>) => {
         // One ref per item row, grown on demand. Hover is polled from the
         // element (see Button for why), and a row cannot use Button itself
         // because it needs the shortcut column and the checked column laid
         // out as separate cells.
-        let itemRefs: []ui_components.ElementRef<ui_elements.DivElement> = [];
-        let refForItem = (index: int): ui_components.ElementRef<ui_elements.DivElement> => {
+        let itemRefs: mut []mut ui_components.ElementRef<ui_elements.DivElement> = [];
+        let refForItem = (index: int): mut ui_components.ElementRef<ui_elements.DivElement> => {
             while itemRefs.length <= index {
                 itemRefs.push(ui.elementRef<ui_elements.DivElement>());
             }
@@ -498,6 +498,6 @@ export fn Dropdown(ui: ui_components.UIContext, args: DropdownArgs) {
 
 // Dropdown as a template tag: `Dropdown [] open=[...] items=[...] @select=...`
 // in a .hzui file calls this, with `@select`/`@dismiss` as onSelect/onDismiss.
-export fn DropdownComponent(ui: ui_components.UIContext, args: DropdownArgs) {
+export fn DropdownComponent(ui: mut ui_components.UIContext, args: DropdownArgs) {
     Dropdown(ui, args);
 }

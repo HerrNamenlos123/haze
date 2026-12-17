@@ -1221,6 +1221,10 @@ export namespace Conversion {
     | {
         kind: "union-to-value";
         tag: number;
+        // The narrowed member when it is the target with other rights
+        // (`mut B` read as `B`): extracted as itself, then cast like any
+        // mutability change. Null when the member is the target.
+        memberTypeUseId: Semantic.TypeUseId | null;
       }
     | {
         kind: "value-to-union";
@@ -2461,20 +2465,44 @@ export namespace Conversion {
         }
       }
 
-      if (
-        members.possibleVariants.size === 1 &&
-        sr.e.resolveAlias([...members.possibleVariants][0]) ===
-          resolvedTargetTypeUseId
-      ) {
-        const tag = unionMembers.findIndex(
-          (m) => m === [...members.possibleVariants][0]
-        );
-        assert(tag !== -1);
-
-        return {
-          kind: "union-to-value",
-          tag: tag,
-        };
+      if (members.possibleVariants.size === 1) {
+        const variant = [...members.possibleVariants][0];
+        const tag = unionMembers.findIndex((m) => m === variant);
+        if (sr.e.resolveAlias(variant) === resolvedTargetTypeUseId) {
+          assert(tag !== -1);
+          return {
+            kind: "union-to-value",
+            tag: tag,
+            memberTypeUseId: null,
+          };
+        }
+        // The same type with other rights: the one rule for a mutability
+        // change decides, as for a value that was never in a union. A
+        // narrowed loop variable reaches this point still typed as the
+        // union, unlike a narrowed local, whose use is retyped.
+        const variantUse = sr.typeUseNodes.get(sr.e.resolveAlias(variant));
+        if (
+          variantUse.type === resolvedTargetTypeUse.type &&
+          variantUse.storage === resolvedTargetTypeUse.storage
+        ) {
+          assert(tag !== -1);
+          const change = mutabilityChange(
+            sr,
+            sourceExprId,
+            variantUse.mutability,
+            rawTargetTypeUseId,
+            resolvedTargetTypeUse.mutability,
+            targetTypeText
+          );
+          if (change !== null) {
+            return { kind: "error", message: change };
+          }
+          return {
+            kind: "union-to-value",
+            tag: tag,
+            memberTypeUseId: variant,
+          };
+        }
       }
 
       // Union to Union (e.g. A | B | null to A | B)
@@ -3116,13 +3144,29 @@ export namespace Conversion {
       }
 
       case "union-to-value": {
-        return sr.b.addExpr(sr, {
+        const extracted = sr.b.addExpr(sr, {
           variant: Semantic.ENode.UnionToValueCastExpr,
           instanceIds: sourceExpr.instanceIds,
           expr: sourceExprId,
-          type: targetTypeId,
+          type: conversionPlan.memberTypeUseId ?? targetTypeId,
           tag: conversionPlan.tag,
           canBeUnwrappedForLHS: false,
+          sourceloc: sourceloc,
+          isTemporary: sourceExpr.isTemporary,
+          flow: sourceExpr.flow,
+          writes: sourceExpr.writes,
+        })[1];
+        if (conversionPlan.memberTypeUseId === null) {
+          return extracted;
+        }
+        // The mutability change itself, as the plan of a plain value of the
+        // member type would make it ("basic-c-cast").
+        return sr.b.addExpr(sr, {
+          variant: Semantic.ENode.ExplicitCastExpr,
+          instanceIds: sourceExpr.instanceIds,
+          expr: extracted,
+          type: targetTypeId,
+          integerNarrowingRange: null,
           sourceloc: sourceloc,
           isTemporary: sourceExpr.isTemporary,
           flow: sourceExpr.flow,

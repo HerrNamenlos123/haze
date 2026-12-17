@@ -4,8 +4,8 @@ export struct Instance {
     fn requestAdapterAsync(adapterOpts: RequestAdapterOptions | none, callbackInfo: RequestAdapterCallbackInfo) {
 
         let callback: ref Box<RequestAdapterCallback> = { value: callbackInfo.callback };
-        // The callback runs under this call's context: wgpu calls back from C,
-        // which carries none, so it travels with the request.
+        // The callback runs with this call's settings: wgpu calls back from C,
+        // which carries no context, so they travel with the request.
         let requester: ref Box<Context> = { value: context };
         let userdata1: cptr = none;
         let userdata2: cptr = none;
@@ -14,7 +14,7 @@ export struct Instance {
 
         let ffiCallbackInfo = {
             nextInChain: none,
-            callback: haze_wgpu_request_adapter_proxy,
+            callback: haze_wgpu_request_adapter_entry,
             mode: toFFI(callbackInfo.mode),
             userdata1: userdata1,
             userdata2: userdata2,

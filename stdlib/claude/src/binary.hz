@@ -91,7 +91,7 @@ export fn whichExecutable(name: str): str | none {
 
 // The first usable `claude` binary, or none.
 export fn findBinary(options: FindOptions): BinaryLocation | none {
-    let found: BinaryLocation | none = none;
+    let found: mut BinaryLocation | none = none;
 
     if options.configuredPath.length > 0 {
         if isExecutable(options.configuredPath) {
@@ -234,7 +234,7 @@ export ref struct ReleaseManifest {
     version: str = "";
     commit: str = "";
     buildDate: str = "";
-    platforms: []PlatformRelease = [];
+    platforms: mut []PlatformRelease = [];
 
     fn forPlatform(key: str): PlatformRelease | none {
         for platform in this.platforms {
@@ -429,7 +429,7 @@ export ref struct Installer {
     version: str = "";
     platform: str = "";
     release: PlatformRelease | none = none;
-    downloads: []mut Download = [];
+    downloads: mut []mut Download = [];
     error: str = "";
     bytesReceived: int = 0;
     bytesTotal: int = 0;

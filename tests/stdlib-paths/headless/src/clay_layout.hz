@@ -10,7 +10,7 @@ import ui_styling
 // and every render callback. The layout and the callbacks are created under
 // other contexts than the one render() runs under.
 
-fn clayTree(): ui_elements.Element {
+fn clayTree(): mut ui_elements.Element {
     let text = ui_elements.TextElement { id: 1, globalId: "root/text", text: "hello context world" };
     let canvas = ui_elements.CanvasElement {
         id: 2,
@@ -63,7 +63,7 @@ fn makeLayout(log: mut pathcheck.Log): ui_layout.LayoutContext {
         fonts: [{ name: "default", id: 0 }],
         getFontLineHeight: (fontId: int, fontSize: real): real => fontSize,
         measureText: (fontId: int, fontSize: real, text: str): Vec2 => {
-            log.note(f"clay measure {pathcheck.dummy()}");
+            log.note(f"clay measure {pathcheck.mark()}");
             return Vec2(text.length as real * 8.0, fontSize);
         },
     });
@@ -74,43 +74,43 @@ fn makeLayout(log: mut pathcheck.Log): ui_layout.LayoutContext {
 fn makeCallbacks(log: mut pathcheck.Log): ui_layout.RenderCallbacks {
     return {
         renderFilledRectangle: (position: Vec2, size: Vec2, backgroundColor: Color, cornerRadius: ui_layout.CornerRadiusValues): void => {
-            log.note(f"clay rect {pathcheck.dummy()}");
+            log.note(f"clay rect {pathcheck.mark()}");
         },
         renderText: (element: ui_layout.ffi.hzui_draw_text_element_t): void => {
-            log.note(f"clay text {element.text} {pathcheck.dummy()}");
+            log.note(f"clay text {element.text} {pathcheck.mark()}");
         },
-        onBoundingBox: (element: ui_elements.Element, pos: Vec2, size: Vec2): void => {
-            log.note(f"clay bbox {pathcheck.dummy()}");
+        onBoundingBox: (element: mut ui_elements.Element, pos: Vec2, size: Vec2): void => {
+            log.note(f"clay bbox {pathcheck.mark()}");
         },
-        renderCanvas: (element: ui_elements.CanvasElement): void => {
-            log.note(f"clay canvas {element.globalId} {pathcheck.dummy()}");
+        renderCanvas: (element: mut ui_elements.CanvasElement): void => {
+            log.note(f"clay canvas {element.globalId} {pathcheck.mark()}");
         },
         renderBorder: (position: Vec2, size: Vec2, borderColor: Color, cornerRadius: ui_layout.CornerRadiusValues, borderWidth: ui_layout.ffi.hzui_border_widths_t): void => {
-            log.note(f"clay border {pathcheck.dummy()}");
+            log.note(f"clay border {pathcheck.mark()}");
         },
         setClip: (clip: ui_layout.ResolvedClip): void => {
-            log.note(f"clay clip {pathcheck.dummy()}");
+            log.note(f"clay clip {pathcheck.mark()}");
         },
     };
 }
 
 fn clayLayout(log: mut pathcheck.Log) {
     let layout = context.clone((): ui_layout.LayoutContext => {
-        pathcheck.setDummy(12);
+        pathcheck.setMark(12);
         return makeLayout(log);
     });
     let callbacks = context.clone((): ui_layout.RenderCallbacks => {
-        pathcheck.setDummy(13);
+        pathcheck.setMark(13);
         return makeCallbacks(log);
     });
     let tree = clayTree();
 
-    pathcheck.setDummy(7);
+    pathcheck.setMark(7);
     context.clone(() => {
-        pathcheck.setDummy(43);
+        pathcheck.setMark(43);
         layout.render(tree, callbacks);
     });
-    log.check("clay: render()'s caller's own context is back after the clone", pathcheck.dummy() == 7);
+    log.check("clay: render()'s caller's own context is back after the clone", pathcheck.mark() == 7);
     log.check("clay: measureText under render()'s context", log.allMarked("clay measure", 43));
     log.check("clay: rects under render()'s context", log.allMarked("clay rect", 43));
     log.check("clay: text measured and drawn under render()'s context", log.has("clay text hello context world 43"));

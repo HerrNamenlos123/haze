@@ -81,7 +81,7 @@ export fn installExtension(extensionsDir: str, files: []ExtensionFile): Result<E
 // for anything else, so that a list that is not understood is never written
 // back.
 export fn parseStringList(text: str): Result<[]str, str> {
-    let items: []str = [];
+    let items: mut []str = [];
     let source = ByteBuffer(text.trim());
     let n = source.length();
     let i = 0;
@@ -182,7 +182,7 @@ export fn printStringList(items: []str): str {
 
 // `list` with `uuid` in it (appended when it was not).
 export fn withItem(list: []str, uuid: str): []str {
-    let out: []str = [];
+    let out: mut []str = [];
     for item in list {
         if item == uuid {
             return list;
@@ -195,7 +195,7 @@ export fn withItem(list: []str, uuid: str): []str {
 
 // `list` without `uuid`.
 export fn withoutItem(list: []str, uuid: str): []str {
-    let out: []str = [];
+    let out: mut []str = [];
     for item in list {
         if item != uuid {
             out.push(item);

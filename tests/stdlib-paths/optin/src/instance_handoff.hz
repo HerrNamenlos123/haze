@@ -17,9 +17,9 @@ struct Payload {
 fn singleInstancePrimary(log: mut pathcheck.Log, appId: str, readyFile: str) {
     let stackref received = Box<int>(0);
     let si = context.clone((): single_instance.Instance<Payload> => {
-        pathcheck.setDummy(16);
+        pathcheck.setMark(16);
         return single_instance.init<Payload>({ appId: appId }, (p: Payload): int => {
-            log.note(f"si activate {p.n} {p.text} {pathcheck.dummy()}");
+            log.note(f"si activate {p.n} {p.text} {pathcheck.mark()}");
             received.value = p.n;
             return 5;
         });
@@ -36,7 +36,7 @@ fn singleInstancePrimary(log: mut pathcheck.Log, appId: str, readyFile: str) {
         return;
     }
 
-    pathcheck.setDummy(46);
+    pathcheck.setMark(46);
     let tries = 0;
     while received.value == 0 && tries < 200 {
         si.poll();

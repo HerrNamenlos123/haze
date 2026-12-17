@@ -378,7 +378,7 @@ namespace traverse {
             if f.failed() {
                 return Failed {};
             }
-            let array: T = [];
+            let array: mut T = [];
             if count > 0 && isPlain<F, T.elementType>() && f.readsPlain<T.elementType>() {
                 let elementSize = plainSize<F, T.elementType>();
                 let resized = false;
@@ -474,7 +474,7 @@ namespace traverse {
         assertWalkable<T>();
         const comptime skip = F["skipAttribute"].literalValue;
         do unsafe {
-            let result: T = uninitialized;
+            let result: mut T = uninitialized;
             if comptime T.isValue {
                 // Every field is assigned below: read, or filled.
             }

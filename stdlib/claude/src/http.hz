@@ -142,7 +142,7 @@ export enum HttpPostState {
 // An HTTP error status is an answer, not a failure: reply().status holds it
 // and the body is kept (no `-f`), since the body says what went wrong.
 export ref struct HttpPost {
-    proc: process.Process;
+    proc: mut process.Process;
     // Not `stdout`: fields reach C under their own name, and the Windows C
     // runtime defines stdout as a macro.
     output: str = "";
@@ -157,7 +157,7 @@ export ref struct HttpPost {
         if !spawned {
             return "curl could not be started (is it installed?)";
         }
-        let proc: process.Process = spawned;
+        let proc: mut process.Process = spawned;
         if !proc.writeStdin(config) {
             proc.kill();
             return "curl did not take its configuration";
@@ -234,7 +234,7 @@ export ref struct HttpPost {
 // A curl config (the format of `curl --config`) that POSTs `body` to `url`
 // with `headers`, writing the reply's headers and then its body to stdout.
 export fn curlPostConfig(url: str, headers: []HttpHeader, body: str, timeoutSeconds: int): str {
-    let lines: []str = [
+    let lines: mut []str = [
         "silent",
         "show-error",
         f"max-time = {timeoutSeconds}",
@@ -303,7 +303,7 @@ export fn parseCurlReply(output: str): HttpReply {
             return HttpReply { error: f"not an HTTP status line: {statusLine}" };
         }
         let status: int = parsed;
-        let headers: []HttpHeader = [];
+        let headers: mut []HttpHeader = [];
         for (let i = 1; i < lines.length; i++) {
             let line = lines[i].trim();
             let colon = indexOf(line, ":");
@@ -351,7 +351,7 @@ export struct DownloadProgress {
 // cannot be confused by their differing formats, and it is what actually
 // matters to the caller. `expectedBytes` comes from the release manifest.
 export ref struct Download {
-    proc: process.Process;
+    proc: mut process.Process;
     destination: str;
     expectedBytes: int = 0;
     state: DownloadState = DownloadState.Running;

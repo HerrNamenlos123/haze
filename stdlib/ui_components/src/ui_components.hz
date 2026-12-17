@@ -532,12 +532,12 @@ export struct DivProps {
     // Everything else on that DivProps applies normally.
     id: int;
     style?: ui_styling.DivStyle;
-    elementRef?: ElementRef<ui_elements.DivElement>;
+    elementRef?: mut ElementRef<ui_elements.DivElement>;
     // Registers this element's resolved id into `anchor` the moment it's
     // declared -- see ui_styling.AnchorTarget and UIContext.anchor(). Lets
     // some other element elsewhere in the tree target this one via
     // headwind.presets.anchorTo(), regardless of declaration order.
-    anchor?: ui_styling.AnchorTarget;
+    anchor?: mut ui_styling.AnchorTarget;
 
     // Bubble phase (target -> root). Runs after the capture phase below.
     onPointerDown?: (e: PointerEvent) => none;
@@ -724,7 +724,7 @@ export struct TextProps {
     id: int;
     style?: ui_styling.TextStyle;
     text: str;
-    elementRef?: ElementRef<ui_elements.TextElement>;
+    elementRef?: mut ElementRef<ui_elements.TextElement>;
 }
 
 export struct CanvasProps {
@@ -732,7 +732,7 @@ export struct CanvasProps {
     style?: ui_styling.DivStyle;
     // A CanvasRef, not an ElementRef: a canvas's handle also carries its
     // drawing context (see CanvasWrapper).
-    elementRef?: CanvasRef;
+    elementRef?: mut CanvasRef;
     // Defaults to 4 (real hardware MSAA), applied to everything this canvas
     // draws. Set to 1 to skip it (e.g. many small canvases where the extra
     // memory/bandwidth isn't worth it); see renderer.gfx.CanvasOptions.msaaSamples.
@@ -802,15 +802,15 @@ export type CanvasDrawFn = (r: mut renderer.gfx.Renderer) => void;
 // so never drawn, so an invalidated one sitting in a hidden subtree would
 // report "owed a draw" on every single frame and never get one -- an idle UI
 // pinned awake forever by something the user cannot even see.
-fn collectCanvasesRecursive(element: ui_elements.Element, out: mut []ui_elements.CanvasElement): void :: final {
+fn collectCanvasesRecursive(element: mut ui_elements.Element, out: mut []mut ui_elements.CanvasElement): void :: final {
     if ui_elements.isDisplayNone(element) {
         return;
     }
-    if element is ui_elements.CanvasElement {
+    if element is mut ui_elements.CanvasElement {
         out.push(element);
         return;
     }
-    if element is ui_elements.DivElement {
+    if element is mut ui_elements.DivElement {
         if let children = element.children {
             for child in children {
                 collectCanvasesRecursive(child, out);
@@ -819,7 +819,7 @@ fn collectCanvasesRecursive(element: ui_elements.Element, out: mut []ui_elements
     }
 }
 
-export fn drawCanvasIfNeeded(element: ui_elements.CanvasElement, canvasRenderer: mut renderer.gfx.Renderer, contentLost: bool): bool {
+export fn drawCanvasIfNeeded(element: mut ui_elements.CanvasElement, canvasRenderer: mut renderer.gfx.Renderer, contentLost: bool): bool {
     let data = canvasRuntimeOf(element);
     if !data.drawFn {
         return false;
@@ -888,7 +888,7 @@ export struct FocusRequestTarget {
     // The ELEMENT, not its runtime data: applyFocusChange needs the node
     // itself, both to walk its ancestor path and to hand it to the other side
     // of the transfer as FocusEvent.relatedTarget.
-    element: ui_elements.Element | none = none;
+    element: mut ui_elements.Element | none = none;
 }
 
 // Every handler a DivProps can carry, one per `on...` field, named after it.
@@ -992,9 +992,9 @@ export ref struct DivRuntime {
     // while the slot's host renders). A panic in one of its handlers or in
     // its draw function crashes that component; see runComponentCode. Set
     // once, when the element is created, and never changes.
-    owner: ComponentInstance | null = null;
+    owner: mut ComponentInstance | null = null;
     box?: LayoutBox;
-    layoutVersion?: rx.Reactive<bool>;
+    layoutVersion?: mut rx.Reactive<bool>;
     // Bounds-based: the pointer is within this element, possibly also within
     // a child. Matches HTML/CSS :hover.
     hover: bool = false;
@@ -1004,7 +1004,7 @@ export ref struct DivRuntime {
     hit: bool = false;
     // Whether the current press landed on this element (for click).
     pointerDownHere: bool = false;
-    inputVersion?: rx.Reactive<bool>;
+    inputVersion?: mut rx.Reactive<bool>;
 
     // Focus: see DivProps.focusable. `focused` is plain per-element state
     // (not a UIContext-held pointer to "the" focused element) so that
@@ -1035,7 +1035,7 @@ export ref struct DivRuntime {
     // Deliberately not reactive: nothing renders off "a focus was requested",
     // only off `focused` above, which applyFocusChange already bumps.
     focusRequested: FocusRequest = FocusRequest.None;
-    focusVersion?: rx.Reactive<bool>;
+    focusVersion?: mut rx.Reactive<bool>;
     // Whether DivProps.autofocus has already had its one and only chance to
     // fire for this element. Set on the first build regardless of whether
     // autofocus was actually set, so that toggling `autofocus` on later
@@ -1144,7 +1144,7 @@ export ref struct DivRuntime {
     // Stores `handler` as this element's handler of `kind`: in place when it
     // already has one (handing the same kinds again, every template run,
     // allocates nothing), inserted at its rank otherwise.
-    fn storeHandler(kind: HandlerKind, handler: AnyHandler): void {
+    mut fn storeHandler(kind: HandlerKind, handler: AnyHandler): void {
         let rank = handlerRank(this.handlerMask, kind);
         if rank >= 0 {
             if let list = this.handlers {
@@ -1164,7 +1164,7 @@ export ref struct DivRuntime {
 
     // Removes every handler whose kind is not in `keep`, highest kind first,
     // so the ranks of the ones still to go do not move.
-    fn dropHandlersNotIn(keep: int): void {
+    mut fn dropHandlersNotIn(keep: int): void {
         if let list = this.handlers {
             while true {
                 let rank = highestDroppedRank(this.handlerMask, keep);
@@ -1183,24 +1183,24 @@ export ref struct TextRuntime {
     // See DivRuntime for all of these.
     owner: ComponentInstance | null = null;
     box?: LayoutBox;
-    layoutVersion?: rx.Reactive<bool>;
+    layoutVersion?: mut rx.Reactive<bool>;
     hover: bool = false;
     hit: bool = false;
     pointerDownHere: bool = false;
     refPublished: bool = false;
-    inputVersion?: rx.Reactive<bool>;
+    inputVersion?: mut rx.Reactive<bool>;
 }
 
 export ref struct CanvasRuntime {
     // See DivRuntime for these.
-    owner: ComponentInstance | null = null;
+    owner: mut ComponentInstance | null = null;
     box?: LayoutBox;
-    layoutVersion?: rx.Reactive<bool>;
+    layoutVersion?: mut rx.Reactive<bool>;
     hover: bool = false;
     hit: bool = false;
     pointerDownHere: bool = false;
     refPublished: bool = false;
-    inputVersion?: rx.Reactive<bool>;
+    inputVersion?: mut rx.Reactive<bool>;
 
     // The GPU canvas (a CanvasHandle), made by ui_runtime when the canvas is
     // first rendered.
@@ -1209,7 +1209,7 @@ export ref struct CanvasRuntime {
     // When a canvas's drawFn runs -- see drawCanvasIfNeeded. The effect and
     // its version cell only exist on a canvas that has a drawFn.
     drawEffect?: rx.Computed<int>;
-    redrawVersion?: rx.Reactive<int>;
+    redrawVersion?: mut rx.Reactive<int>;
     redrawRequested: bool = false;
     msaaSamples: int = 4;
     postEffect?: rx.Reactive<str>;
@@ -1225,31 +1225,31 @@ fn makeButtons(left: bool, middle: bool, right: bool): PointerButtons {
 
 // An element's runtime data, attached by the first call. The only places
 // that know `_runtimeData`'s concrete type per kind.
-fn divRuntimeOf(element: ui_elements.DivElement): DivRuntime {
+fn divRuntimeOf(element: mut ui_elements.DivElement): mut DivRuntime {
     if element._runtimeData {
-        return element._runtimeData.get<DivRuntime>();
+        return element._runtimeData.get<mut DivRuntime>();
     }
-    let data = TypeErasedBox<DivRuntime>(DivRuntime {});
+    let data = TypeErasedBox<mut DivRuntime>(DivRuntime {});
     element._runtimeData = data;
-    return data.get<DivRuntime>();
+    return data.get<mut DivRuntime>();
 }
 
-fn textRuntimeOf(element: ui_elements.TextElement): TextRuntime {
+fn textRuntimeOf(element: mut ui_elements.TextElement): mut TextRuntime {
     if element._runtimeData {
-        return element._runtimeData.get<TextRuntime>();
+        return element._runtimeData.get<mut TextRuntime>();
     }
-    let data = TypeErasedBox<TextRuntime>(TextRuntime {});
+    let data = TypeErasedBox<mut TextRuntime>(TextRuntime {});
     element._runtimeData = data;
-    return data.get<TextRuntime>();
+    return data.get<mut TextRuntime>();
 }
 
-export fn canvasRuntimeOf(element: ui_elements.CanvasElement): CanvasRuntime {
+export fn canvasRuntimeOf(element: mut ui_elements.CanvasElement): mut CanvasRuntime {
     if element._runtimeData {
-        return element._runtimeData.get<CanvasRuntime>();
+        return element._runtimeData.get<mut CanvasRuntime>();
     }
-    let data = TypeErasedBox<CanvasRuntime>(CanvasRuntime {});
+    let data = TypeErasedBox<mut CanvasRuntime>(CanvasRuntime {});
     element._runtimeData = data;
-    return data.get<CanvasRuntime>();
+    return data.get<mut CanvasRuntime>();
 }
 
 // ── What every kind has, written once ────────────────────────────────────
@@ -1259,13 +1259,13 @@ export fn canvasRuntimeOf(element: ui_elements.CanvasElement): CanvasRuntime {
 // element.
 
 // Writes a cell that exists; one that does not yet has no dependents.
-fn bumpVersion(version: rx.Reactive<bool> | none): void :: final {
+fn bumpVersion(version: mut rx.Reactive<bool> | none): void :: final {
     if let v = version {
         v := !v;
     }
 }
 
-fn layoutVersionOf<R>(data: R): rx.Reactive<bool> {
+fn layoutVersionOf<R>(data: mut R): rx.Reactive<bool> {
     if let version = data.layoutVersion {
         return version;
     }
@@ -1274,7 +1274,7 @@ fn layoutVersionOf<R>(data: R): rx.Reactive<bool> {
     return version;
 }
 
-fn inputVersionOf<R>(data: R): rx.Reactive<bool> {
+fn inputVersionOf<R>(data: mut R): rx.Reactive<bool> {
     if let version = data.inputVersion {
         return version;
     }
@@ -1283,7 +1283,7 @@ fn inputVersionOf<R>(data: R): rx.Reactive<bool> {
     return version;
 }
 
-fn focusVersionOf(data: DivRuntime): rx.Reactive<bool> {
+fn focusVersionOf(data: mut DivRuntime): rx.Reactive<bool> {
     if let version = data.focusVersion {
         return version;
     }
@@ -1294,7 +1294,7 @@ fn focusVersionOf(data: DivRuntime): rx.Reactive<bool> {
 
 // The box layout pass `pass` reported. Bumps the layout version only when
 // the box is new or moved: a layout pass reports every box every frame.
-fn applyBox<R>(data: R, pos: Vec2, size: Vec2, pass: int): void {
+fn applyBox<R>(data: mut R, pos: Vec2, size: Vec2, pass: int): void {
     let changed = true;
     if let old = data.box {
         changed = old.position.x != pos.x || old.position.y != pos.y || old.size.x != size.x || old.size.y != size.y;
@@ -1312,12 +1312,12 @@ struct InputFlags {
     pointerDownHere: bool = false;
 }
 
-fn trackedInput<R>(data: R): InputFlags {
+fn trackedInput<R>(data: mut R): InputFlags {
     rx.get(inputVersionOf(data));
     return { hover: data.hover, hit: data.hit, pointerDownHere: data.pointerDownHere };
 }
 
-fn trackedBox<R>(data: R): LayoutBox | none {
+fn trackedBox<R>(data: mut R): LayoutBox | none {
     rx.get(layoutVersionOf(data));
     return data.box;
 }
@@ -1328,7 +1328,7 @@ struct InputChange {
     hit: bool = false;
 }
 
-fn setInputState<R>(data: R, hover: bool, hit: bool): InputChange {
+fn setInputState<R>(data: mut R, hover: bool, hit: bool): InputChange {
     let change = InputChange { hover: data.hover != hover, hit: data.hit != hit };
     if change.hover || change.hit {
         data.hover = hover;
@@ -1339,68 +1339,68 @@ fn setInputState<R>(data: R, hover: bool, hit: bool): InputChange {
 }
 
 // pointerDownHere feeds ui_active(), so a change to it is reactive.
-fn setPointerDownHere<R>(data: R, value: bool): void {
+fn setPointerDownHere<R>(data: mut R, value: bool): void {
     if data.pointerDownHere != value {
         data.pointerDownHere = value;
         bumpVersion(data.inputVersion);
     }
 }
 
-fn ownerOf(element: ui_elements.Element): ComponentInstance | null :: final {
-    if element is ui_elements.DivElement { return divRuntimeOf(element).owner; }
-    else if element is ui_elements.TextElement { return textRuntimeOf(element).owner; }
+fn ownerOf(element: mut ui_elements.Element): ComponentInstance | null :: final {
+    if element is mut ui_elements.DivElement { return divRuntimeOf(element).owner; }
+    else if element is mut ui_elements.TextElement { return textRuntimeOf(element).owner; }
     else { return canvasRuntimeOf(element).owner; }
 }
 
-fn setOwner(element: ui_elements.Element, owner: ComponentInstance | null): void :: final {
-    if element is ui_elements.DivElement { divRuntimeOf(element).owner = owner; }
-    else if element is ui_elements.TextElement { textRuntimeOf(element).owner = owner; }
+fn setOwner(element: mut ui_elements.Element, owner: mut ComponentInstance | null): void :: final {
+    if element is mut ui_elements.DivElement { divRuntimeOf(element).owner = owner; }
+    else if element is mut ui_elements.TextElement { textRuntimeOf(element).owner = owner; }
     else { canvasRuntimeOf(element).owner = owner; }
 }
 
-fn boxOf(element: ui_elements.Element): LayoutBox | none :: final {
-    if element is ui_elements.DivElement { return divRuntimeOf(element).box; }
-    else if element is ui_elements.TextElement { return textRuntimeOf(element).box; }
+fn boxOf(element: mut ui_elements.Element): LayoutBox | none :: final {
+    if element is mut ui_elements.DivElement { return divRuntimeOf(element).box; }
+    else if element is mut ui_elements.TextElement { return textRuntimeOf(element).box; }
     else { return canvasRuntimeOf(element).box; }
 }
 
-fn trackedBoxOf(element: ui_elements.Element): LayoutBox | none :: final {
-    if element is ui_elements.DivElement { return trackedBox(divRuntimeOf(element)); }
-    else if element is ui_elements.TextElement { return trackedBox(textRuntimeOf(element)); }
+fn trackedBoxOf(element: mut ui_elements.Element): LayoutBox | none :: final {
+    if element is mut ui_elements.DivElement { return trackedBox(divRuntimeOf(element)); }
+    else if element is mut ui_elements.TextElement { return trackedBox(textRuntimeOf(element)); }
     else { return trackedBox(canvasRuntimeOf(element)); }
 }
 
-fn trackedInputOf(element: ui_elements.Element): InputFlags :: final {
-    if element is ui_elements.DivElement { return trackedInput(divRuntimeOf(element)); }
-    else if element is ui_elements.TextElement { return trackedInput(textRuntimeOf(element)); }
+fn trackedInputOf(element: mut ui_elements.Element): InputFlags :: final {
+    if element is mut ui_elements.DivElement { return trackedInput(divRuntimeOf(element)); }
+    else if element is mut ui_elements.TextElement { return trackedInput(textRuntimeOf(element)); }
     else { return trackedInput(canvasRuntimeOf(element)); }
 }
 
-fn pointerDownHereOf(element: ui_elements.Element): bool :: final {
-    if element is ui_elements.DivElement { return divRuntimeOf(element).pointerDownHere; }
-    else if element is ui_elements.TextElement { return textRuntimeOf(element).pointerDownHere; }
+fn pointerDownHereOf(element: mut ui_elements.Element): bool :: final {
+    if element is mut ui_elements.DivElement { return divRuntimeOf(element).pointerDownHere; }
+    else if element is mut ui_elements.TextElement { return textRuntimeOf(element).pointerDownHere; }
     else { return canvasRuntimeOf(element).pointerDownHere; }
 }
 
-fn setPointerDownHereOf(element: ui_elements.Element, value: bool): void :: final {
-    if element is ui_elements.DivElement { setPointerDownHere(divRuntimeOf(element), value); }
-    else if element is ui_elements.TextElement { setPointerDownHere(textRuntimeOf(element), value); }
+fn setPointerDownHereOf(element: mut ui_elements.Element, value: bool): void :: final {
+    if element is mut ui_elements.DivElement { setPointerDownHere(divRuntimeOf(element), value); }
+    else if element is mut ui_elements.TextElement { setPointerDownHere(textRuntimeOf(element), value); }
     else { setPointerDownHere(canvasRuntimeOf(element), value); }
 }
 
 // Only a div takes focus or handlers; these answer for any element.
-fn isFocusable(element: ui_elements.Element): bool :: final {
-    if element is ui_elements.DivElement { return divRuntimeOf(element).focusable; }
+fn isFocusable(element: mut ui_elements.Element): bool :: final {
+    if element is mut ui_elements.DivElement { return divRuntimeOf(element).focusable; }
     return false;
 }
 
-fn isFocused(element: ui_elements.Element): bool :: final {
-    if element is ui_elements.DivElement { return divRuntimeOf(element).focused; }
+fn isFocused(element: mut ui_elements.Element): bool :: final {
+    if element is mut ui_elements.DivElement { return divRuntimeOf(element).focused; }
     return false;
 }
 
-fn hasHandlerOf(element: ui_elements.Element, kind: HandlerKind): bool :: final {
-    if element is ui_elements.DivElement { return divRuntimeOf(element).hasHandler(kind); }
+fn hasHandlerOf(element: mut ui_elements.Element, kind: HandlerKind): bool :: final {
+    if element is mut ui_elements.DivElement { return divRuntimeOf(element).hasHandler(kind); }
     return false;
 }
 
@@ -1408,8 +1408,8 @@ fn hasHandlerOf(element: ui_elements.Element, kind: HandlerKind): bool :: final 
 // dispatchers ask this of every element on a path, so an element without that
 // handler costs one bit test, and the event is copied only for a handler that
 // is there.
-fn divWithHandler(element: ui_elements.Element, kind: HandlerKind): DivRuntime | none :: final {
-    if element is ui_elements.DivElement {
+fn divWithHandler(element: mut ui_elements.Element, kind: HandlerKind): DivRuntime | none :: final {
+    if element is mut ui_elements.DivElement {
         let data = divRuntimeOf(element);
         if handlerRank(data.handlerMask, kind) >= 0 {
             return data;
@@ -1493,8 +1493,8 @@ fn elementDeclarationId(element: ui_elements.Element): int {
 }
 
 // Whether `element` is a component's root (see DivRuntime.componentRoot).
-fn isComponentRoot(element: ui_elements.Element): bool :: final {
-    if element is ui_elements.DivElement {
+fn isComponentRoot(element: mut ui_elements.Element): bool :: final {
+    if element is mut ui_elements.DivElement {
         return divRuntimeOf(element).componentRoot;
     }
     return false;
@@ -1577,7 +1577,7 @@ fn getOrCreateCanvas(parent: mut ui_elements.DivElement, cursor: int, id: int): 
 // against coordinates from an arbitrary earlier frame. `none` is the honest
 // answer and the one callers already handle, since it is what any element
 // that has not been laid out yet returns.
-export fn ui_position(element: ui_elements.Element): Vec2 | none {
+export fn ui_position(element: mut ui_elements.Element): Vec2 | none {
     let box = trackedBoxOf(element);
     if ui_elements.isDisplayNone(element) {
         return none;
@@ -1588,7 +1588,7 @@ export fn ui_position(element: ui_elements.Element): Vec2 | none {
     return none;
 }
 
-export fn ui_size(element: ui_elements.Element): Vec2 | none {
+export fn ui_size(element: mut ui_elements.Element): Vec2 | none {
     let box = trackedBoxOf(element);
     if ui_elements.isDisplayNone(element) {
         return none;
@@ -1599,11 +1599,11 @@ export fn ui_size(element: ui_elements.Element): Vec2 | none {
     return none;
 }
 
-export fn ui_hover(element: ui_elements.Element): bool {
+export fn ui_hover(element: mut ui_elements.Element): bool {
     return trackedInputOf(element).hover;
 }
 
-export fn ui_hit(element: ui_elements.Element): bool {
+export fn ui_hit(element: mut ui_elements.Element): bool {
     return trackedInputOf(element).hit;
 }
 
@@ -1617,7 +1617,7 @@ export fn ui_hit(element: ui_elements.Element): bool {
 // separate "was this the original press target" bookkeeping needed here,
 // since pointerDownHere (see process()'s Down/Up handling) already only
 // stays true on elements the press actually started on.
-export fn ui_active(element: ui_elements.Element): bool {
+export fn ui_active(element: mut ui_elements.Element): bool {
     let flags = trackedInputOf(element);
     return flags.hover && flags.pointerDownHere;
 }
@@ -1658,8 +1658,8 @@ export fn ui_contains(element: ui_elements.Element, other: ui_elements.Element |
 
 // Only a div can take focus (DivProps.focusable); a text or a canvas never
 // is focused, so there is nothing for a reader to depend on.
-export fn ui_focused(element: ui_elements.Element): bool {
-    if element is ui_elements.DivElement {
+export fn ui_focused(element: mut ui_elements.Element): bool {
+    if element is mut ui_elements.DivElement {
         let data = divRuntimeOf(element);
         rx.get(focusVersionOf(data));
         return data.focused;
@@ -1669,8 +1669,8 @@ export fn ui_focused(element: ui_elements.Element): bool {
 
 // CSS :focus-visible -- see DivRuntime.focusVisible. Focused, and focused by
 // something other than a pointer press.
-export fn ui_focusVisible(element: ui_elements.Element): bool {
-    if element is ui_elements.DivElement {
+export fn ui_focusVisible(element: mut ui_elements.Element): bool {
+    if element is mut ui_elements.DivElement {
         let data = divRuntimeOf(element);
         rx.get(focusVersionOf(data));
         return data.focused && data.focusVisible;
@@ -1720,11 +1720,11 @@ fn ui_updateRequested(): bool {
 // click-to-focus (which skips non-focusable elements entirely) rather than
 // silently creating a focus target keyboard events could reach but no click
 // ever could.
-export fn ui_focus(element: ui_elements.Element): void {
+export fn ui_focus(element: mut ui_elements.Element): void {
     if !isFocusable(element) {
         return;
     }
-    if element is ui_elements.DivElement {
+    if element is mut ui_elements.DivElement {
         divRuntimeOf(element).focusRequested = FocusRequest.Focus;
     }
     // focusRequested is a plain field, invisible to the reactive graph, and
@@ -1738,8 +1738,8 @@ export fn ui_focus(element: ui_elements.Element): void {
 // element is actually the focused one by the time the request is applied,
 // so a stale blur() can never knock out whatever got focused after it. Only
 // a div can have focus, so blurring anything else has nothing to do.
-export fn ui_blur(element: ui_elements.Element): void {
-    if element is ui_elements.DivElement {
+export fn ui_blur(element: mut ui_elements.Element): void {
+    if element is mut ui_elements.DivElement {
         divRuntimeOf(element).focusRequested = FocusRequest.Blur;
         ui_requestUpdate();
     }
@@ -1752,9 +1752,9 @@ export fn ui_blur(element: ui_elements.Element): void {
 // `pass` is the layout pass the box comes from: what
 // UIContext.beginRenderFeedback returned before it. A host that never calls
 // that leaves it 0, and every box it reports stays current.
-export fn applyRenderFeedback(element: ui_elements.Element, pos: Vec2, size: Vec2, pass: int = 0): void {
-    if element is ui_elements.DivElement { applyBox(divRuntimeOf(element), pos, size, pass); }
-    else if element is ui_elements.TextElement { applyBox(textRuntimeOf(element), pos, size, pass); }
+export fn applyRenderFeedback(element: mut ui_elements.Element, pos: Vec2, size: Vec2, pass: int = 0): void {
+    if element is mut ui_elements.DivElement { applyBox(divRuntimeOf(element), pos, size, pass); }
+    else if element is mut ui_elements.TextElement { applyBox(textRuntimeOf(element), pos, size, pass); }
     else { applyBox(canvasRuntimeOf(element), pos, size, pass); }
 }
 
@@ -1762,7 +1762,7 @@ export fn applyRenderFeedback(element: ui_elements.Element, pos: Vec2, size: Vec
 // deciding what the pointer is over: none while it is hidden, before it was
 // ever laid out, and when that pass did not report it -- that box is where
 // the element WAS (see UIContext.beginRenderFeedback).
-fn currentRenderFeedback(element: ui_elements.Element, pass: int): LayoutBox | none :: final {
+fn currentRenderFeedback(element: mut ui_elements.Element, pass: int): LayoutBox | none :: final {
     if ui_elements.isDisplayNone(element) {
         return none;
     }
@@ -1827,8 +1827,8 @@ fn osTitlebarOf(element: ui_elements.Element): ui_styling.OSTitlebar | none :: f
 //
 // `focusable` counts: an element that can take focus by being clicked is
 // click-driven by definition, even with no handler of its own yet.
-fn isPointerInteractive(element: ui_elements.Element): bool :: final {
-    if element is ui_elements.DivElement {
+fn isPointerInteractive(element: mut ui_elements.Element): bool :: final {
+    if element is mut ui_elements.DivElement {
         let data = divRuntimeOf(element);
         if data.focusable { return true; }
         if data.handlerMask == 0 { return false; }
@@ -1853,7 +1853,7 @@ fn isPointerInteractive(element: ui_elements.Element): bool :: final {
 // `inTitlebar` is what the enclosing boxes decided, and it is also why
 // interactivity is only consulted INSIDE a titlebar: an editor is full of
 // clickable things and not one of them is a hole in anything.
-fn collectWindowRegions(element: ui_elements.Element, out: []WindowRegion, inTitlebar: bool, pass: int): void :: final {
+fn collectWindowRegions(element: mut ui_elements.Element, out: mut []WindowRegion, inTitlebar: bool, pass: int): void :: final {
     // A hidden subtree keeps whatever box it had when it was last visible
     // (nothing clears render feedback -- see collectHitPath), so this check
     // has to be explicit: without it a closed panel would go on donating a
@@ -1886,7 +1886,7 @@ fn collectWindowRegions(element: ui_elements.Element, out: []WindowRegion, inTit
         }
     }
 
-    if element is ui_elements.DivElement {
+    if element is mut ui_elements.DivElement {
         if let children = element.children {
             for child in children {
                 collectWindowRegions(child, out, childInTitlebar, pass);
@@ -1918,17 +1918,17 @@ export enum WatchFlush {
 // component's code (runComponentCode), so a panic in the getter or the
 // callback crashes the component and the flush goes on with the next job.
 export struct QueuedWatchJob {
-    job: rx.WatchJob;
-    owner: ComponentInstance | null;
+    job: mut rx.WatchJob;
+    owner: mut ComponentInstance | null;
 }
 
 export ref struct WatchJobQueue {
-    jobs: []QueuedWatchJob = [];
+    jobs: mut []QueuedWatchJob = [];
     flushing: bool = false;
     cursor: int = 0;
     generation: int = 0;
 
-    fn queue(job: rx.WatchJob, owner: ComponentInstance | null) {
+    fn queue(job: mut rx.WatchJob, owner: mut ComponentInstance | null) {
         let i = 0;
         if this.flushing {
             i = this.cursor + 1;
@@ -1946,7 +1946,7 @@ export ref struct WatchJobQueue {
         this.jobs.insert(i, { job: job, owner: owner });
     }
 
-    fn flush() {
+    mut fn flush() {
         this.flushing = true;
         this.generation = this.generation + 1;
         this.cursor = 0;
@@ -1972,7 +1972,7 @@ export ref struct WatchJobQueue {
 
 // A watcher's job, as code of the component the watcher belongs to. One that
 // belongs to no component (created outside any setup) runs bare.
-fn runWatchJob(job: rx.WatchJob, owner: ComponentInstance | null) {
+fn runWatchJob(job: rx.WatchJob, owner: mut ComponentInstance | null) {
     if let component = owner {
         runComponentCode(component, "watcher", () => { job.run(); });
     } else {
@@ -2007,7 +2007,7 @@ export enum QueuedHandlerKind {
 // scheduled handler was a heap allocation per handler per event. An entry is
 // never written after it is queued, so a copy of it cannot go stale.
 export struct QueuedHandler {
-    owner: ComponentInstance | null;
+    owner: mut ComponentInstance | null;
     kind: QueuedHandlerKind;
     pointerFn?: (e: PointerEvent) => none;
     pointerEvent?: PointerEvent;
@@ -2026,7 +2026,7 @@ export struct QueuedHandler {
     pointerPos: Vec2 | none = none;
     pointerButtons: PointerButtons = PointerButtons.None;
     // TabFocus: the tree focus moves through, and which way.
-    tabTree: ui_elements.Element | none = none;
+    tabTree: mut ui_elements.Element | none = none;
     tabBackwards: bool = false;
 }
 
@@ -2039,13 +2039,13 @@ export ref struct ComponentInstance {
     // template IS an element declaration, exactly like every div inside it.
     // See defineComponentImpl for what happens to the result.
     currentTemplate: (() => DivProps) | null = null;
-    propsVersion: rx.Reactive<int>;
+    propsVersion: mut rx.Reactive<int>;
     prevProps?: TypeErasedBox;
     instanceDataForCapturing?: TypeErasedBox;
 
     struct ComponentCache {
         id: int;
-        component: ComponentInstance;
+        component: mut ComponentInstance;
     }
 
     // The child components the last template pass declared, and the buffer
@@ -2053,8 +2053,8 @@ export ref struct ComponentInstance {
     // defineComponentImpl). Both are created by the first child component:
     // most components have none, and an empty array is an allocation of its
     // own.
-    childComponents?: []ComponentCache;
-    newChildComponents?: []ComponentCache;
+    childComponents?: mut []ComponentCache;
+    newChildComponents?: mut []ComponentCache;
 
     rootElement: mut ui_elements.DivElement;
 
@@ -2065,7 +2065,7 @@ export ref struct ComponentInstance {
     // Every watcher this component's setup created (UIContext.watch); all
     // stopped when the component is destroyed, like Vue's effect scope.
     // Created by the first watcher.
-    watchers?: []rx.WatchHandle;
+    watchers?: mut []mut rx.WatchHandle;
 
     mounted: bool = false;
     // See crashComponent. A crashed component's own code never runs again.
@@ -2076,7 +2076,7 @@ export ref struct ComponentInstance {
     // parent's next template pass, must not reach it.
     destroyed: bool = false;
 
-    fn findChild(id: int): ComponentInstance | null {
+    fn findChild(id: int): mut ComponentInstance | null {
         if let list = this.childComponents {
             for n in list {
                 if n.id == id {
@@ -2092,7 +2092,7 @@ export ref struct ComponentInstance {
     // called from makeCurrentComponentAvailable's renderStack-non-empty
     // branch -- used to resolve this component's own wrapper root's
     // permanent global id (see childGlobalId()) the one time it's created.
-    fn createChild(id: int, parentElement: ui_elements.DivElement): ComponentInstance {
+    fn createChild(id: int, parentElement: ui_elements.DivElement): mut ComponentInstance {
         // This element is the component's ROOT: the template declares it and
         // returns its props, so from the first render on its style comes from
         // there (see defineComponentImpl). The Grow/Grow here is only what it
@@ -2124,7 +2124,7 @@ export ref struct ComponentInstance {
 // calls every piece of component code through here, or, for setup and the
 // template, through the same crashComponent from their own recovery. Code of
 // a component that has crashed or been destroyed does not run at all.
-fn runComponentCode(component: ComponentInstance, what: str, body: immediate () => none) {
+fn runComponentCode(component: mut ComponentInstance, what: str, body: immediate () => none) {
     if component.crashed || component.destroyed {
         return;
     }
@@ -2149,7 +2149,7 @@ fn reportComponentPanic(component: ComponentInstance, what: str, e: sys.PanicInf
 // inside it are gone -- and its template, which runs again for it
 // (`rerender`), shows the error in place of everything it rendered (see
 // defineComponentImpl). Nothing outside it is touched; the app keeps running.
-fn crashComponent(component: ComponentInstance, what: str, e: sys.PanicInfo, rerender: bool = true) {
+fn crashComponent(component: mut ComponentInstance, what: str, e: sys.PanicInfo, rerender: bool = true) {
     reportComponentPanic(component, what, e);
     if component.crashed {
         return;
@@ -2208,7 +2208,7 @@ fn destroyChildComponents(component: ComponentInstance): void :: final {
     }
 }
 
-fn destroyComponent(component: ComponentInstance): void :: final {
+fn destroyComponent(component: mut ComponentInstance): void :: final {
 
     destroyChildComponents(component);
     if let registered = component.newChildComponents {
@@ -2244,7 +2244,7 @@ fn destroyComponent(component: ComponentInstance): void :: final {
 // A value: renderStack holds these inline, so pushing a context for every
 // div()/component during a render pass costs no allocation.
 export struct RenderContext {
-    currentComponent: ComponentInstance;
+    currentComponent: mut ComponentInstance;
     currentParent: mut ui_elements.DivElement;
     // How many of currentParent.children have been (re-)declared so far in
     // this build pass -- see attachChild()/truncateChildrenToCursor(). Starts
@@ -2421,7 +2421,7 @@ export ref struct WindowApi {
     // The platform's maximized flag, mirrored into a reactive cell so a
     // titlebar's maximize/restore icon re-renders the moment it flips -- see
     // poll(), which is the only thing that ever writes it.
-    _maximized: rx.Reactive<bool>;
+    _maximized: mut rx.Reactive<bool>;
     // The last value poll() read from the platform. A plain field, not a read
     // of the cell above: poll() runs outside any reactive scope and must
     // decide whether to write WITHOUT taking a dependency on what it writes.
@@ -2500,7 +2500,7 @@ export ref struct WindowApi {
     // reactive from here is what carries that into the UI -- and writing it
     // ONLY on a real change is what keeps a titlebar that reads it from
     // re-rendering on every single frame.
-    fn poll() {
+    mut fn poll() {
         let cb = this._cb;
         if !cb { return; }
         let maximized = cb.isMaximized();
@@ -2582,7 +2582,7 @@ export struct PendingPointerEvent {
 // whatever is under it now -- see PointerEvent.
 export ref struct PointerCapture {
     pointerId: int;
-    path: []ui_elements.Element = [];
+    path: mut []mut ui_elements.Element = [];
 }
 
 // Where the primary finger's gesture stands -- see the touch constants at the
@@ -2672,10 +2672,10 @@ export opaque ref struct UIContext {
     // The OS window this UI is running in, as component code may touch it --
     // `ui.window.close()`. A field rather than a set of methods here on
     // purpose; see WindowApi.
-    window: WindowApi;
+    window: mut WindowApi;
     // Reused by syncWindowRegions every frame it publishes; clear() keeps the
     // capacity, so a titlebar costs no allocation after the first frame.
-    _windowRegions: []WindowRegion = [];
+    _windowRegions: mut []WindowRegion = [];
     // Did process() get past its gate this frame? Read (and reset) by
     // syncWindowRegions, which has nothing to re-publish on a frame where
     // nothing was rebuilt.
@@ -2688,7 +2688,7 @@ export opaque ref struct UIContext {
     _provideFont?: ProvideFontCallback;
     // Which names are currently bound, and to what. Grows once per distinct
     // font and never per frame; see provideFont().
-    _providedFonts: []ProvidedFont = [];
+    _providedFonts: mut []ProvidedFont = [];
 
     _leftHeld: bool = false;
     _middleHeld: bool = false;
@@ -2722,12 +2722,12 @@ export opaque ref struct UIContext {
     // would keep a stale pointerDownHere=true forever, ready to wrongly
     // participate in click eligibility on some *later*, unrelated up-event
     // that happens to hit it. See process()'s Down/Up handling.
-    _pointerDownTargets: []ui_elements.Element = [];
+    _pointerDownTargets: mut []mut ui_elements.Element = [];
 
     // Pen and touch pointers currently down, each with the path its events
     // go to until it lifts -- see PointerCapture. Entries are recycled
     // rather than dropped, so a stroke costs no allocation after the first.
-    _pointerCaptures: []PointerCapture = [];
+    _pointerCaptures: mut []mut PointerCapture = [];
 
     // ── Touch gestures (see the constants at the top of this file) ────
     //
@@ -2737,7 +2737,7 @@ export opaque ref struct UIContext {
     // The element path the primary finger's down hit, kept past the pointer's
     // own capture: a pan cancels the pointer (releasing that capture) and a
     // fling outlives the finger, yet both keep scrolling along this path.
-    _touchPath: []ui_elements.Element = [];
+    _touchPath: mut []mut ui_elements.Element = [];
     // The primary finger's pointerdown, kept until its gesture resolves
     // (keepTouchDownEvent, the only writer: it also keeps the event's slot). The
     // dismissal a mouse press queues at once is queued with THIS event at the
@@ -2756,27 +2756,27 @@ export opaque ref struct UIContext {
     // Per-frame scratch buffers, allocated once and cleared each frame
     // (clear() keeps the capacity). An idle frame used to build six fresh
     // arrays plus a closure in process(); now it allocates nothing.
-    _pendingEvents: []PendingPointerEvent = [];
-    _eventQueue: []QueuedHandler = [];
+    _pendingEvents: mut []PendingPointerEvent = [];
+    _eventQueue: mut []QueuedHandler = [];
     // The stop/prevent state of this frame's events -- see EventSlot.
-    _eventFlags: EventFlags = {};
-    _finalHitPath: []ui_elements.Element = [];
-    _eventHitPath: []ui_elements.Element = [];
-    _focusPath: []ui_elements.Element = [];
-    _oldFocusPath: []ui_elements.Element = [];
+    _eventFlags: mut EventFlags = {};
+    _finalHitPath: mut []mut ui_elements.Element = [];
+    _eventHitPath: mut []mut ui_elements.Element = [];
+    _focusPath: mut []mut ui_elements.Element = [];
+    _oldFocusPath: mut []mut ui_elements.Element = [];
     // The path to the element GAINING focus, built after the flags have been
     // moved -- see applyFocusChange. A third buffer rather than reusing one of
     // the two above: releaseHiddenInputState holds _focusPath across its call
     // into applyFocusChange, and applyFocusChange itself needs the old and new
     // paths at the same time.
-    _newFocusPath: []ui_elements.Element = [];
+    _newFocusPath: mut []mut ui_elements.Element = [];
     // Every dismissable layer currently in the tree -- see
     // collectDismissLayers, refreshed once per frame.
-    _dismissLayers: []ui_elements.Element = [];
+    _dismissLayers: mut []mut ui_elements.Element = [];
     // Scratch for moveFocusByTab's tree-order walk. Only touched on an actual
     // Tab press, but kept here so that press costs no allocation either.
-    _tabbableScratch: []ui_elements.Element = [];
-    _clickEligible: []bool = [];
+    _tabbableScratch: mut []mut ui_elements.Element = [];
+    _clickEligible: mut []bool = [];
     _noEdges: []PointerEdge = [];
     // Stand-ins for a host that wired up no keyboard/wheel callbacks, so
     // process() can hold this frame's input in plain locals without an
@@ -2784,25 +2784,25 @@ export opaque ref struct UIContext {
     _noKeyEdges: []KeyEdge = [];
     _noTextChunks: []str = [];
 
-    renderStack: []RenderContext = [];
+    renderStack: mut []RenderContext = [];
     // Watcher jobs waiting for this frame's flush -- see flushJobs. A job
     // lands here the moment a write triggers its watcher (UIContext.watch's
     // scheduler), whether that write came from a handler, a hook, or the
     // host between frames.
-    _preJobs: WatchJobQueue;
-    _postJobs: WatchJobQueue;
+    _preJobs: mut WatchJobQueue;
+    _postJobs: mut WatchJobQueue;
     // Every live component that registered an onFrame hook, in creation
     // order (so a parent's hook runs before its children's). Held here
     // rather than only on the instance because these have to run on EVERY
     // frame, and a component's own defineComponentImpl only runs when its
     // parent's template does -- which, in a pull-based tree, is exactly the
     // frames where something already changed. See UIContext.onFrame.
-    _frameHooks: []ComponentInstance = [];
-    rootComponent: ComponentInstance | null = null;
+    _frameHooks: mut []mut ComponentInstance = [];
+    rootComponent: mut ComponentInstance | null = null;
     rootTemplate: rx.Computed<none>;
-    _framecount: rx.Reactive<int>;
-    _deltaTime: rx.Reactive<real>;
-    _timeNow: rx.Reactive<real>;
+    _framecount: mut rx.Reactive<int>;
+    _deltaTime: mut rx.Reactive<real>;
+    _timeNow: mut rx.Reactive<real>;
     _prevTime: real;
 
     mousePos: Vec2 = {};
@@ -2850,10 +2850,10 @@ export opaque ref struct UIContext {
     // every frame, so a list rebuilt from the hook would quietly lose that
     // component's canvas. On a gated-out frame the list is reused, which is
     // correct because the tree it describes cannot have changed.
-    _canvases: mut []ui_elements.CanvasElement = [];
+    _canvases: mut []mut ui_elements.CanvasElement = [];
 
     struct UIContextArgs {
-        ui: ((ui: UIContext) => none);
+        ui: ((ui: mut UIContext) => none);
         mousePos: () => Vec2;
         // See UIContext._mousePosKnownCb. Optional; omitting it means the
         // pointer position is always trusted.
@@ -3088,7 +3088,7 @@ export opaque ref struct UIContext {
     // Does nothing on a frame where process() stayed behind its gate: nothing
     // was rebuilt, so nothing moved, so what is already published is still
     // right.
-    fn syncWindowRegions(root: ui_elements.Element): void {
+    mut fn syncWindowRegions(root: mut ui_elements.Element): void {
         if !this._workedThisFrame {
             return;
         }
@@ -3124,7 +3124,7 @@ export opaque ref struct UIContext {
     // updateHoverState's sibling walk, and once more per pointer event.
     // Fills `out` (cleared first) with the root-first hit path; the caller
     // owns the buffer so it can be reused frame after frame.
-    fn buildHitPathInto(out: []ui_elements.Element, element: ui_elements.Element, mousePos: Vec2): void :: final {
+    fn buildHitPathInto(out: mut []mut ui_elements.Element, element: mut ui_elements.Element, mousePos: Vec2): void :: final {
         out.clear();
         this.collectHitPath(element, mousePos, out);
     }
@@ -3138,8 +3138,8 @@ export opaque ref struct UIContext {
     // share the caller's one array. The deepest hit element pushes itself
     // and each ancestor then inserts itself at the FRONT as the recursion
     // unwinds, so the result comes out root-first with no second pass.
-    fn collectHitPath(element: ui_elements.Element, mousePos: Vec2,
-        out: []ui_elements.Element): bool :: final {
+    fn collectHitPath(element: mut ui_elements.Element, mousePos: Vec2,
+        out: mut []mut ui_elements.Element): bool :: final {
         // `display: none` removes the element and its subtree from hit
         // testing entirely, exactly as in CSS.
         //
@@ -3167,7 +3167,7 @@ export opaque ref struct UIContext {
         // get a Clay render command and so never receive position feedback, but
         // their children still can and must be reachable for hit-testing.
         // Check children in reverse so the last (topmost) child wins.
-        if element is ui_elements.DivElement {
+        if element is mut ui_elements.DivElement {
             // What an element clips is not there to be hit outside its box.
             // Without this, rows scrolled out of the top of a list -- laid
             // out, unclipped, right where the header above the list is --
@@ -3212,15 +3212,15 @@ export opaque ref struct UIContext {
     //
     // Returns Default when the path is empty (pointer outside the window) or
     // nothing along it set a cursor.
-    fn resolveCursor(hitPath: []ui_elements.Element): ui_styling.Cursor :: final {
+    fn resolveCursor(hitPath: []mut ui_elements.Element): ui_styling.Cursor :: final {
         let i = hitPath.length - 1;
         while i >= 0 {
             let element = hitPath[i];
-            if element is ui_elements.DivElement {
+            if element is mut ui_elements.DivElement {
                 let c = element.style.cursor;
                 if c { return c; }
             }
-            else if element is ui_elements.CanvasElement {
+            else if element is mut ui_elements.CanvasElement {
                 let c = element.style.cursor;
                 if c { return c; }
             }
@@ -3232,15 +3232,15 @@ export opaque ref struct UIContext {
     // The touch-action in force at the end of a hit path -- see
     // ui_styling.TouchAction. Resolved like the cursor: the deepest element
     // that says anything decides, and Auto when none does.
-    fn resolveTouchAction(hitPath: []ui_elements.Element): ui_styling.TouchAction :: final {
+    fn resolveTouchAction(hitPath: []mut ui_elements.Element): ui_styling.TouchAction :: final {
         let i = hitPath.length - 1;
         while i >= 0 {
             let element = hitPath[i];
-            if element is ui_elements.DivElement {
+            if element is mut ui_elements.DivElement {
                 let action = element.style.touchAction;
                 if action { return action; }
             }
-            else if element is ui_elements.CanvasElement {
+            else if element is mut ui_elements.CanvasElement {
                 let action = element.style.touchAction;
                 if action { return action; }
             }
@@ -3267,7 +3267,7 @@ export opaque ref struct UIContext {
     // list per visited element meant one heap allocation per element in the
     // UI, per frame, almost all of them empty.
     // See buildHitPathInto.
-    fn buildFocusPathInto(out: []ui_elements.Element, element: ui_elements.Element): void :: final {
+    fn buildFocusPathInto(out: mut []mut ui_elements.Element, element: mut ui_elements.Element): void :: final {
         out.clear();
         this.collectFocusPath(element, out);
     }
@@ -3275,8 +3275,8 @@ export opaque ref struct UIContext {
     // See collectHitPath: writes to `out` only on the branch that finds the
     // focused element, and inserts each ancestor at the front on the way
     // back up so the path reads root-first.
-    fn collectFocusPath(element: ui_elements.Element, out: []ui_elements.Element): bool :: final {
-        if element is ui_elements.DivElement {
+    fn collectFocusPath(element: mut ui_elements.Element, out: mut []mut ui_elements.Element): bool :: final {
+        if element is mut ui_elements.DivElement {
             if let children = element.children {
                 for child in children {
                     if this.collectFocusPath(child, out) {
@@ -3298,7 +3298,7 @@ export opaque ref struct UIContext {
     // A focus path is ordered root -> focused element, so a hidden ancestor
     // anywhere along it hides the target too -- which is why this tests the
     // whole path rather than just its last element.
-    fn pathIsHidden(path: []ui_elements.Element): bool :: final {
+    fn pathIsHidden(path: []mut ui_elements.Element): bool :: final {
         for element in path {
             if ui_elements.isDisplayNone(element) {
                 return true;
@@ -3321,7 +3321,7 @@ export opaque ref struct UIContext {
     // Runs before input is dispatched, so a keystroke in the same frame that
     // hid the focused element already goes nowhere. Hover is handled by
     // updateHoverState's own `hidden` parameter instead -- see its comment.
-    fn releaseHiddenInputState(tree: ui_elements.Element, eventQueue: []QueuedHandler): void :: final {
+    mut fn releaseHiddenInputState(tree: mut ui_elements.Element, eventQueue: mut []QueuedHandler): void :: final {
         let focusPath = this._focusPath;
         this.buildFocusPathInto(focusPath, tree);
         if focusPath.length > 0 && this.pathIsHidden(focusPath) {
@@ -3347,14 +3347,14 @@ export opaque ref struct UIContext {
     // (focusable by click or focus(), but skipped by Tab). Hidden subtrees are
     // skipped whole: an element nobody can see must not silently swallow a
     // Tab press.
-    fn collectTabbable(element: ui_elements.Element, out: []ui_elements.Element, hidden: bool = false): void :: final {
+    fn collectTabbable(element: mut ui_elements.Element, out: mut []mut ui_elements.Element, hidden: bool = false): void :: final {
         if hidden || ui_elements.isDisplayNone(element) {
             return;
         }
         if isFocusable(element) {
             out.push(element);
         }
-        if element is ui_elements.DivElement {
+        if element is mut ui_elements.DivElement {
             if let children = element.children {
                 for child in children {
                     this.collectTabbable(child, out, false);
@@ -3376,7 +3376,7 @@ export opaque ref struct UIContext {
     // Wraps at both ends. A browser would step out into its own chrome here;
     // an application window has nowhere else to go, so cycling is the only
     // behaviour that does not strand the keyboard user at the last element.
-    fn moveFocusByTab(tree: ui_elements.Element, backwards: bool): void :: final {
+    fn moveFocusByTab(tree: mut ui_elements.Element, backwards: bool): void :: final {
         let tabbable = this._tabbableScratch;
         tabbable.clear();
         this.collectTabbable(tree, tabbable);
@@ -3421,11 +3421,11 @@ export opaque ref struct UIContext {
     // screen, so nothing can be "outside" it in any sense a user would
     // recognise -- and no descendant of a hidden element can be a layer
     // either, which is why this returns rather than recursing.
-    fn collectDismissLayers(element: ui_elements.Element, out: []ui_elements.Element, hidden: bool = false): void :: final {
+    fn collectDismissLayers(element: mut ui_elements.Element, out: mut []mut ui_elements.Element, hidden: bool = false): void :: final {
         if hidden || ui_elements.isDisplayNone(element) {
             return;
         }
-        if element is ui_elements.DivElement {
+        if element is mut ui_elements.DivElement {
             let data = divRuntimeOf(element);
             if data.hasHandler(HandlerKind.PointerDownOutside) || data.hasHandler(HandlerKind.FocusOutside) {
                 out.push(element);
@@ -3446,8 +3446,8 @@ export opaque ref struct UIContext {
     // layer uncontained, which dismisses all of them. That is the right answer
     // and it needs no special case: ui_contains reports `none` as never
     // contained.
-    fn dispatchPointerDownOutside(hitPath: []ui_elements.Element, event: PointerEvent, eventQueue: []QueuedHandler): void :: final {
-        let target = none as ui_elements.Element | none;
+    fn dispatchPointerDownOutside(hitPath: []mut ui_elements.Element, event: PointerEvent, eventQueue: mut []QueuedHandler): void :: final {
+        let target = none as mut ui_elements.Element | none;
         if hitPath.length > 0 {
             target = hitPath[hitPath.length - 1];
         }
@@ -3456,7 +3456,7 @@ export opaque ref struct UIContext {
         while i < layers.length {
             let layer = layers[i];
             // A layer is always a div: only a div takes handlers.
-            if layer is ui_elements.DivElement {
+            if layer is mut ui_elements.DivElement {
                 if !ui_contains(layer, target) {
                     let data = divRuntimeOf(layer);
                     if let cb = data.pointerHandler(HandlerKind.PointerDownOutside) {
@@ -3471,12 +3471,12 @@ export opaque ref struct UIContext {
     // Focus counterpart of the above -- see DivProps.onFocusOutside. Each
     // layer gets its OWN event, so one layer stopping propagation cannot
     // silence another.
-    fn dispatchFocusOutside(newTarget: ui_elements.Element, eventQueue: []QueuedHandler): void :: final {
+    fn dispatchFocusOutside(newTarget: ui_elements.Element, eventQueue: mut []QueuedHandler): void :: final {
         let layers = this._dismissLayers;
         let i = 0;
         while i < layers.length {
             let layer = layers[i];
-            if layer is ui_elements.DivElement {
+            if layer is mut ui_elements.DivElement {
                 if !ui_contains(layer, newTarget) {
                     let data = divRuntimeOf(layer);
                     if let cb = data.focusHandler(HandlerKind.FocusOutside) {
@@ -3498,7 +3498,7 @@ export opaque ref struct UIContext {
     //   - Whether dismissable layers are told about it (onFocusOutside). A
     //     press is already reported by onPointerDownOutside, and reporting it
     //     twice would queue the dismissal ahead of the trigger's own handler.
-    fn applyFocusChange(tree: ui_elements.Element, newTarget: ui_elements.Element | none, eventQueue: []QueuedHandler, pointerDriven: bool): void :: final {
+    mut fn applyFocusChange(tree: mut ui_elements.Element, newTarget: mut ui_elements.Element | none, eventQueue: mut []QueuedHandler, pointerDriven: bool): void :: final {
         if newTarget is not none {
             if isFocused(newTarget) {
                 return;
@@ -3511,7 +3511,7 @@ export opaque ref struct UIContext {
         // closures over the callbacks themselves, never over the path.
         let oldPath = this._oldFocusPath;
         this.buildFocusPathInto(oldPath, tree);
-        let oldTarget = none as ui_elements.Element | none;
+        let oldTarget = none as mut ui_elements.Element | none;
         if oldPath.length > 0 {
             oldTarget = oldPath[oldPath.length - 1];
         }
@@ -3522,7 +3522,7 @@ export opaque ref struct UIContext {
         // after the transfer, exactly as the DOM does.
         // Only a div can be focused (DivProps.focusable is a div's).
         if oldTarget is not none {
-            assert(oldTarget is ui_elements.DivElement, "only a div can be focused");
+            assert(oldTarget is mut ui_elements.DivElement, "only a div can be focused");
             let oldData = divRuntimeOf(oldTarget);
             oldData.focused = false;
             oldData.focusVisible = false;
@@ -3531,7 +3531,7 @@ export opaque ref struct UIContext {
         let newPath = this._newFocusPath;
         newPath.clear();
         if newTarget is not none {
-            assert(newTarget is ui_elements.DivElement, "only a div can be focused");
+            assert(newTarget is mut ui_elements.DivElement, "only a div can be focused");
             let newData = divRuntimeOf(newTarget);
             newData.focused = true;
             newData.focusVisible = !pointerDriven;
@@ -3588,7 +3588,7 @@ export opaque ref struct UIContext {
     // in the DOM a non-bubbling event still has a full capture phase (that is
     // exactly what addEventListener(..., true) buys you for `focus`), and a
     // capture listener on the target itself fires too.
-    fn dispatchFocusCapturing(path: []ui_elements.Element, event: FocusEvent, kind: FocusEventKind, eventQueue: []QueuedHandler): void :: final {
+    fn dispatchFocusCapturing(path: []mut ui_elements.Element, event: FocusEvent, kind: FocusEventKind, eventQueue: mut []QueuedHandler): void :: final {
         let i = 0;
         let hk = HandlerKind.FocusInCapture;
         if kind == FocusEventKind.Blur { hk = HandlerKind.BlurCapture; }
@@ -3596,7 +3596,7 @@ export opaque ref struct UIContext {
         else if kind == FocusEventKind.Focus { hk = HandlerKind.FocusCapture; }
         while i < path.length {
             let el = path[i];
-            if el is ui_elements.DivElement {
+            if el is mut ui_elements.DivElement {
                 let data = divRuntimeOf(el);
                 if let cb = data.focusHandler(hk) {
                     eventQueue.push({ owner: data.owner, kind: QueuedHandlerKind.Focus, focusFn: cb, focusEvent: event });
@@ -3610,7 +3610,7 @@ export opaque ref struct UIContext {
     // focusout walk the whole way up, focus and blur stop at the target and
     // reach no ancestor at all. That single flag is the entire difference
     // between the pairs in HTML.
-    fn dispatchFocusBubbling(path: []ui_elements.Element, event: FocusEvent, kind: FocusEventKind, bubbles: bool, eventQueue: []QueuedHandler): void :: final {
+    fn dispatchFocusBubbling(path: []mut ui_elements.Element, event: FocusEvent, kind: FocusEventKind, bubbles: bool, eventQueue: mut []QueuedHandler): void :: final {
         let hk = HandlerKind.FocusIn;
         if kind == FocusEventKind.Blur { hk = HandlerKind.Blur; }
         else if kind == FocusEventKind.FocusOut { hk = HandlerKind.FocusOut; }
@@ -3618,7 +3618,7 @@ export opaque ref struct UIContext {
         let i = path.length - 1;
         while i >= 0 {
             let el = path[i];
-            if el is ui_elements.DivElement {
+            if el is mut ui_elements.DivElement {
                 let data = divRuntimeOf(el);
                 if let cb = data.focusHandler(hk) {
                     eventQueue.push({ owner: data.owner, kind: QueuedHandlerKind.Focus, focusFn: cb, focusEvent: event });
@@ -3640,9 +3640,9 @@ export opaque ref struct UIContext {
     // elements each calling focus() in the same frame don't leave the loser's
     // flag set to spuriously re-fire on the next frame -- last writer in tree
     // order would win a frame late, which is worse than simply dropping it.
-    fn takeFocusRequest(element: ui_elements.Element, found: mut stackref FocusRequestTarget): void :: final {
+    fn takeFocusRequest(element: mut ui_elements.Element, found: mut stackref FocusRequestTarget): void :: final {
         // Only a div takes focus, so only a div holds a request.
-        if element is ui_elements.DivElement {
+        if element is mut ui_elements.DivElement {
             let data = divRuntimeOf(element);
             if data.focusRequested != FocusRequest.None {
                 if found.kind == FocusRequest.None {
@@ -3663,7 +3663,7 @@ export opaque ref struct UIContext {
     // routing it through the very same applyFocusChange() a click uses -- so
     // programmatic and click-driven focus cannot drift apart in behavior
     // (blur-the-old-one, fire onBlur then onFocus, both onto `eventQueue`).
-    fn applyPendingFocus(tree: ui_elements.Element, eventQueue: []QueuedHandler): void :: final {
+    mut fn applyPendingFocus(tree: mut ui_elements.Element, eventQueue: mut []QueuedHandler): void :: final {
         let stackref found = FocusRequestTarget {};
         this.takeFocusRequest(tree, found);
 
@@ -3728,7 +3728,7 @@ export opaque ref struct UIContext {
     // floating over a list) is not, any more than a click reaches it. So the
     // geometry, clipping and `display: none` rules are collectHitPath's
     // alone, and hover cannot disagree with where a click goes.
-    fn updateHoverState(element: ui_elements.Element, mousePos: Vec2, buttons: PointerButtons, eventQueue: []QueuedHandler, topmost: str, pointerPresent: bool = true, hidden: bool = false): bool :: final {
+    fn updateHoverState(element: mut ui_elements.Element, mousePos: Vec2, buttons: PointerButtons, eventQueue: mut []QueuedHandler, topmost: str, pointerPresent: bool = true, hidden: bool = false): bool :: final {
         let subtreeHidden = hidden || ui_elements.isDisplayNone(element);
         // Only a box the latest layout reported -- see collectHitPath.
         let box = currentRenderFeedback(element, this._renderFeedbackPass);
@@ -3749,7 +3749,7 @@ export opaque ref struct UIContext {
         // child claims the same point, which we can only know after they've
         // all been visited.
         let childHover = false;
-        if element is ui_elements.DivElement {
+        if element is mut ui_elements.DivElement {
             if let children = element.children {
                 for child in children {
                     if this.updateHoverState(child, mousePos, buttons, eventQueue, topmost, pointerPresent, childrenHidden) {
@@ -3764,11 +3764,11 @@ export opaque ref struct UIContext {
 
         // Only a div has handlers for the transitions; every element keeps
         // its flags exact.
-        if element is ui_elements.TextElement {
+        if element is mut ui_elements.TextElement {
             setInputState(textRuntimeOf(element), hover, hit);
             return hover;
         }
-        if element is ui_elements.CanvasElement {
+        if element is mut ui_elements.CanvasElement {
             setInputState(canvasRuntimeOf(element), hover, hit);
             return hover;
         }
@@ -3821,7 +3821,7 @@ export opaque ref struct UIContext {
     // The capture of a pen or touch pointer that is down -- see
     // PointerCapture. Pointer id 0 marks a free (recycled) entry; no pointer
     // has it, the mouse being 1.
-    fn captureOf(pointerId: int): PointerCapture | none {
+    fn captureOf(pointerId: int): mut PointerCapture | none {
         for capture in this._pointerCaptures {
             if capture.pointerId == pointerId {
                 return capture;
@@ -3830,7 +3830,7 @@ export opaque ref struct UIContext {
         return none;
     }
 
-    fn capturePointer(pointerId: int, path: []ui_elements.Element) {
+    fn capturePointer(pointerId: int, path: []mut ui_elements.Element) {
         let capture = this.captureOf(pointerId);
         if !capture {
             capture = this.captureOf(0);
@@ -3860,7 +3860,7 @@ export opaque ref struct UIContext {
     // resolves (pressFromGesture), frames later, and must still say whether
     // a handler stopped it: its slot is kept out of the frame's recycling
     // until the next one replaces it or `none` releases it.
-    fn keepTouchDownEvent(event: PointerEvent | none): void :: final {
+    mut fn keepTouchDownEvent(event: PointerEvent | none): void :: final {
         this._touchDownEvent = event;
         this._eventFlags.kept = -1;
         if let e = event {
@@ -3950,7 +3950,7 @@ export opaque ref struct UIContext {
     // `eventQueue` -- the capture phase. Always scheduled before the
     // corresponding bubble-phase pass for the same event (see process()), so
     // it always runs first regardless of what a bubble handler later does.
-    fn dispatchCapturing(hitPath: []ui_elements.Element, event: PointerEvent, kind: PointerEventKind, eventQueue: []QueuedHandler): void :: final {
+    fn dispatchCapturing(hitPath: []mut ui_elements.Element, event: PointerEvent, kind: PointerEventKind, eventQueue: mut []QueuedHandler): void :: final {
         let hk = HandlerKind.PointerMoveCapture;
         if kind == PointerEventKind.Down { hk = HandlerKind.PointerDownCapture; }
         else if kind == PointerEventKind.Up { hk = HandlerKind.PointerUpCapture; }
@@ -3975,7 +3975,7 @@ export opaque ref struct UIContext {
     // cuts the path off below that index -- the capture phase runs down to it
     // and the bubble phase visits it alone -- which is how every later wheel
     // of a latched pan reaches that scroller and nothing beneath or above it.
-    fn dispatchWheelCapturing(hitPath: []ui_elements.Element, event: WheelEvent, eventQueue: []QueuedHandler, depth: int = -1): void :: final {
+    fn dispatchWheelCapturing(hitPath: []mut ui_elements.Element, event: WheelEvent, eventQueue: mut []QueuedHandler, depth: int = -1): void :: final {
         let end = depth >= 0 && depth < hitPath.length ? depth + 1 : hitPath.length;
         let i = 0;
         while i < end {
@@ -3988,7 +3988,7 @@ export opaque ref struct UIContext {
         }
     }
 
-    fn dispatchWheelBubbling(hitPath: []ui_elements.Element, event: WheelEvent, eventQueue: []QueuedHandler, depth: int = -1): void :: final {
+    fn dispatchWheelBubbling(hitPath: []mut ui_elements.Element, event: WheelEvent, eventQueue: mut []QueuedHandler, depth: int = -1): void :: final {
         let latched = depth >= 0 && depth < hitPath.length;
         let i = latched ? depth : hitPath.length - 1;
         let lowest = latched ? depth : 0;
@@ -4006,7 +4006,7 @@ export opaque ref struct UIContext {
     // exactly -- `focusPath` (root -> focused element, see buildFocusPath)
     // plays the same role `hitPath` plays for pointer events, just found by
     // focus instead of hit-testing.
-    fn dispatchKeyCapturing(focusPath: []ui_elements.Element, event: KeyboardEvent, kind: KeyEdgeKind, eventQueue: []QueuedHandler): void :: final {
+    fn dispatchKeyCapturing(focusPath: []mut ui_elements.Element, event: KeyboardEvent, kind: KeyEdgeKind, eventQueue: mut []QueuedHandler): void :: final {
         let hk = kind == KeyEdgeKind.Pressed ? HandlerKind.KeyDownCapture : HandlerKind.KeyUpCapture;
         let i = 0;
         while i < focusPath.length {
@@ -4019,7 +4019,7 @@ export opaque ref struct UIContext {
         }
     }
 
-    fn dispatchKeyBubbling(focusPath: []ui_elements.Element, event: KeyboardEvent, kind: KeyEdgeKind, eventQueue: []QueuedHandler): void :: final {
+    fn dispatchKeyBubbling(focusPath: []mut ui_elements.Element, event: KeyboardEvent, kind: KeyEdgeKind, eventQueue: mut []QueuedHandler): void :: final {
         let hk = kind == KeyEdgeKind.Pressed ? HandlerKind.KeyDown : HandlerKind.KeyUp;
         let i = focusPath.length - 1;
         while i >= 0 {
@@ -4032,7 +4032,7 @@ export opaque ref struct UIContext {
         }
     }
 
-    fn dispatchTextInputCapturing(focusPath: []ui_elements.Element, event: TextInputEvent, eventQueue: []QueuedHandler): void :: final {
+    fn dispatchTextInputCapturing(focusPath: []mut ui_elements.Element, event: TextInputEvent, eventQueue: mut []QueuedHandler): void :: final {
         let i = 0;
         while i < focusPath.length {
             if let data = divWithHandler(focusPath[i], HandlerKind.TextInputCapture) {
@@ -4044,7 +4044,7 @@ export opaque ref struct UIContext {
         }
     }
 
-    fn dispatchTextInputBubbling(focusPath: []ui_elements.Element, event: TextInputEvent, eventQueue: []QueuedHandler): void :: final {
+    fn dispatchTextInputBubbling(focusPath: []mut ui_elements.Element, event: TextInputEvent, eventQueue: mut []QueuedHandler): void :: final {
         let i = focusPath.length - 1;
         while i >= 0 {
             if let data = divWithHandler(focusPath[i], HandlerKind.TextInput) {
@@ -4062,7 +4062,7 @@ export opaque ref struct UIContext {
     // during that later fire phase, still stops the rest of this same
     // chain: fireQueued checks the event's stopped flag right before running
     // each scheduled handler, and skips it if set.
-    fn dispatchBubbling(hitPath: []ui_elements.Element, event: PointerEvent, kind: PointerEventKind, eventQueue: []QueuedHandler): void :: final {
+    fn dispatchBubbling(hitPath: []mut ui_elements.Element, event: PointerEvent, kind: PointerEventKind, eventQueue: mut []QueuedHandler): void :: final {
         let hk = HandlerKind.PointerMove;
         if kind == PointerEventKind.Down { hk = HandlerKind.PointerDown; }
         else if kind == PointerEventKind.Up { hk = HandlerKind.PointerUp; }
@@ -4088,7 +4088,7 @@ export opaque ref struct UIContext {
     // All three share one implementation because they differ in exactly one
     // thing: which handler they read. Which of them a given release produces
     // is decided in process(), from the button and the click count.
-    fn dispatchClickCapturing(hitPath: []ui_elements.Element, clickEligible: []bool, event: PointerEvent, kind: ClickEventKind, eventQueue: []QueuedHandler): void :: final {
+    fn dispatchClickCapturing(hitPath: []mut ui_elements.Element, clickEligible: []bool, event: PointerEvent, kind: ClickEventKind, eventQueue: mut []QueuedHandler): void :: final {
         let hk = HandlerKind.AuxClickCapture;
         if kind == ClickEventKind.Click { hk = HandlerKind.ClickCapture; }
         else if kind == ClickEventKind.DoubleClick { hk = HandlerKind.DoubleClickCapture; }
@@ -4108,7 +4108,7 @@ export opaque ref struct UIContext {
     // Bubbles one of the synthesized press+release events along hitPath for
     // elements marked eligible in clickEligible (see dispatchClickCapturing
     // above for where that comes from and why one function covers all three).
-    fn dispatchClickBubbling(hitPath: []ui_elements.Element, clickEligible: []bool, event: PointerEvent, kind: ClickEventKind, eventQueue: []QueuedHandler): void :: final {
+    fn dispatchClickBubbling(hitPath: []mut ui_elements.Element, clickEligible: []bool, event: PointerEvent, kind: ClickEventKind, eventQueue: mut []QueuedHandler): void :: final {
         let hk = HandlerKind.AuxClick;
         if kind == ClickEventKind.Click { hk = HandlerKind.Click; }
         else if kind == ClickEventKind.DoubleClick { hk = HandlerKind.DoubleClick; }
@@ -4129,7 +4129,7 @@ export opaque ref struct UIContext {
     // above, because it is not a press+release pair at all: it fires from the
     // right button going down (see DivProps.onContextMenu), so the only path
     // it could possibly use is that press's own.
-    fn dispatchContextMenuCapturing(hitPath: []ui_elements.Element, event: PointerEvent, eventQueue: []QueuedHandler): void :: final {
+    fn dispatchContextMenuCapturing(hitPath: []mut ui_elements.Element, event: PointerEvent, eventQueue: mut []QueuedHandler): void :: final {
         let i = 0;
         while i < hitPath.length {
             if let data = divWithHandler(hitPath[i], HandlerKind.ContextMenuCapture) {
@@ -4141,7 +4141,7 @@ export opaque ref struct UIContext {
         }
     }
 
-    fn dispatchContextMenuBubbling(hitPath: []ui_elements.Element, event: PointerEvent, eventQueue: []QueuedHandler): void :: final {
+    fn dispatchContextMenuBubbling(hitPath: []mut ui_elements.Element, event: PointerEvent, eventQueue: mut []QueuedHandler): void :: final {
         let i = hitPath.length - 1;
         while i >= 0 {
             if let data = divWithHandler(hitPath[i], HandlerKind.ContextMenu) {
@@ -4159,7 +4159,7 @@ export opaque ref struct UIContext {
     // `slop` is how far (per axis) the press may land from the previous one
     // and still continue the sequence -- DOUBLE_CLICK_SLOP_PX for a mouse or a
     // pen, DOUBLE_TAP_SLOP_PX for a finger.
-    fn _advanceClickCount(button: PointerButton, pos: Vec2, now: real, slop: real): void :: final {
+    mut fn _advanceClickCount(button: PointerButton, pos: Vec2, now: real, slop: real): void :: final {
         let dx = pos.x - this._lastPressPos.x;
         let dy = pos.y - this._lastPressPos.y;
         if dx < 0.0 { dx = -dx; }
@@ -4190,7 +4190,7 @@ export opaque ref struct UIContext {
     // press while they are down.
 
     // A primary finger just landed: its gesture starts out Pending.
-    fn beginTouchGesture(pointerId: int, pos: Vec2, now: real, hitPath: []ui_elements.Element, downEvent: PointerEvent, stoppedFling: bool): void :: final {
+    mut fn beginTouchGesture(pointerId: int, pos: Vec2, now: real, hitPath: []mut ui_elements.Element, downEvent: PointerEvent, stoppedFling: bool): void :: final {
         this._touch = TouchGesture {
             state: TouchGestureState.Pending,
             pointerId: pointerId,
@@ -4213,8 +4213,8 @@ export opaque ref struct UIContext {
     // Click-to-focus: the nearest focusable element on the path (innermost
     // wins), or nothing -- which blurs whatever had focus. See
     // DivProps.focusable and applyFocusChange.
-    fn focusFromPress(tree: ui_elements.Element, path: []ui_elements.Element, eventQueue: []QueuedHandler): void :: final {
-        let newFocusTarget = none as ui_elements.Element | none;
+    mut fn focusFromPress(tree: mut ui_elements.Element, path: []mut ui_elements.Element, eventQueue: mut []QueuedHandler): void :: final {
+        let newFocusTarget = none as mut ui_elements.Element | none;
         for (let fi = path.length - 1; fi >= 0; fi--) {
             if isFocusable(path[fi]) {
                 newFocusTarget = path[fi];
@@ -4230,7 +4230,7 @@ export opaque ref struct UIContext {
     // told. The dismissal carries the finger's own pointerdown, so a trigger
     // that stopped that event keeps its layer open exactly as it does for the
     // mouse.
-    fn pressFromGesture(tree: ui_elements.Element, path: []ui_elements.Element, eventQueue: []QueuedHandler): void :: final {
+    mut fn pressFromGesture(tree: mut ui_elements.Element, path: []mut ui_elements.Element, eventQueue: mut []QueuedHandler): void :: final {
         this.focusFromPress(tree, path, eventQueue);
         let downEvent = this._touchDownEvent;
         if downEvent {
@@ -4252,7 +4252,7 @@ export opaque ref struct UIContext {
     // click produces, and the one thing on a touch screen that can produce it.
     // The finger stays down; what it does next is a raw drag, and lifting it
     // clicks nothing.
-    fn fireLongPress(tree: ui_elements.Element, eventQueue: []QueuedHandler): void :: final {
+    mut fn fireLongPress(tree: mut ui_elements.Element, eventQueue: mut []QueuedHandler): void :: final {
         this._touch.state = TouchGestureState.LongPressed;
         // Nor the first half of a double tap, whatever comes next.
         this._clickCount = 0;
@@ -4284,7 +4284,7 @@ export opaque ref struct UIContext {
 
     // Adds the finger's movement to `pos` onto this frame's pan, along the
     // axis the pan is locked to.
-    fn accumulatePan(pos: Vec2): void :: final {
+    mut fn accumulatePan(pos: Vec2): void :: final {
         // In the wheel's convention (see WheelEvent): the content follows the
         // finger, which for y is the finger's own sign and for x the opposite.
         let dx = this._touch.lastPos.x - pos.x;
@@ -4303,7 +4303,7 @@ export opaque ref struct UIContext {
     // pan cancels the pointer (the DOM's pointercancel, dispatched as an Up
     // that clicks nothing, like any cancelled pointer) and turns its movement
     // into scrolling from then on; anything else leaves it a raw drag.
-    fn trackTouchMove(pos: Vec2, now: real, targetPath: []ui_elements.Element, eventQueue: []QueuedHandler): bool :: final {
+    mut fn trackTouchMove(pos: Vec2, now: real, targetPath: []mut ui_elements.Element, eventQueue: mut []QueuedHandler): bool :: final {
         let state = this._touch.state;
         if state == TouchGestureState.Panning {
             this.accumulatePan(pos);
@@ -4375,7 +4375,7 @@ export opaque ref struct UIContext {
     // Called once a frame while panning and once more at the release; a frame
     // the finger did not move in adds nothing (the rest check in endPan is
     // what notices a finger that stopped).
-    fn samplePanVelocity(now: real): void :: final {
+    mut fn samplePanVelocity(now: real): void :: final {
         let d = this._scroll.frameDelta;
         if d.x == 0.0 && d.y == 0.0 {
             return;
@@ -4400,7 +4400,7 @@ export opaque ref struct UIContext {
     // The panning finger lifted at `pos`. If it was still moving fast, the
     // content flings on (see deliverScrollGesture); the last bit of movement
     // is delivered at the end of this frame either way.
-    fn endPan(pos: Vec2, now: real): void :: final {
+    mut fn endPan(pos: Vec2, now: real): void :: final {
         this.accumulatePan(pos);
         this.samplePanVelocity(now);
         let v = this._scroll.velocity;
@@ -4421,7 +4421,7 @@ export opaque ref struct UIContext {
     // Pixel-mode wheel along the finger's down path -- latched to its scroller
     // once one consumed it (see WheelEvent). Returns the event so process()
     // can see after the FIRE phase who took it; none when nothing moved.
-    fn deliverScrollGesture(now: real, elapsed: real, eventQueue: []QueuedHandler): WheelEvent | none :: final {
+    mut fn deliverScrollGesture(now: real, elapsed: real, eventQueue: mut []QueuedHandler): WheelEvent | none :: final {
         if this._touch.state == TouchGestureState.Panning {
             this.samplePanVelocity(now);
         }
@@ -4465,7 +4465,7 @@ export opaque ref struct UIContext {
 
     // Tells the host whether text entry is wanted, when that changed -- see
     // KeyboardCallbacks.setTextInputActive.
-    fn publishTextInputActive(): void :: final {
+    mut fn publishTextInputActive(): void :: final {
         let keyboard = this._keyboard;
         if !keyboard {
             return;
@@ -4481,7 +4481,7 @@ export opaque ref struct UIContext {
         setActive(this._wantsTextInput);
     }
 
-    fn process() {
+    mut fn process() {
         // The platform's own window state, re-read before this frame's gate
         // rather than after it -- the window can be maximized, restored or
         // snapped without any input this process sees, and noticing that is
@@ -5240,7 +5240,7 @@ export opaque ref struct UIContext {
     // Classify a div/canvas style write BEFORE it lands. Short-circuits once
     // the layout flag is set: that is already the strongest answer, so there
     // is nothing further this frame can learn.
-    fn classifyDivStyleChange(old: ui_styling.ComputedDivStyle, next: ui_styling.ComputedDivStyle) {
+    mut fn classifyDivStyleChange(old: ui_styling.ComputedDivStyle, next: ui_styling.ComputedDivStyle) {
         if this._layoutDirty {
             return;
         }
@@ -5263,7 +5263,7 @@ export opaque ref struct UIContext {
         }
     }
 
-    fn classifyTextStyleChange(old: ui_styling.ComputedTextStyle, next: ui_styling.ComputedTextStyle) {
+    mut fn classifyTextStyleChange(old: ui_styling.ComputedTextStyle, next: ui_styling.ComputedTextStyle) {
         if this._layoutDirty {
             return;
         }
@@ -5420,7 +5420,7 @@ export opaque ref struct UIContext {
     // root wrapper the same way. Anything left over from a previous, longer
     // list is trimmed by truncateChildrenToCursor() below, once the caller's
     // own children are done.
-    fn attachChild(element: mut ui_elements.Element): void {
+    mut fn attachChild(element: mut ui_elements.Element): void {
         assert(this.renderStack.length > 0);
         let top = this.renderStack.length - 1;
         let parent = this.renderStack[top].currentParent;
@@ -5467,7 +5467,7 @@ export opaque ref struct UIContext {
     // false). They are gone: declared again, they are made anew (see
     // getOrCreateDiv). A no-op, no-allocation call when nothing was actually
     // removed.
-    fn truncateChildrenToCursor(parent: mut ui_elements.DivElement, cursor: int): void {
+    mut fn truncateChildrenToCursor(parent: mut ui_elements.DivElement, cursor: int): void {
         if let children = parent.children {
             // Losing a node is a shape change, same as gaining one
             // (attachChild). The array itself stays, emptied or not: it is
@@ -5488,7 +5488,7 @@ export opaque ref struct UIContext {
     // overwrite-then-trim shape as attachChild()/truncateChildrenToCursor(),
     // so a component stuck crashed across many frames in a row doesn't
     // reallocate or accumulate children each time either.
-    fn setSingleChild(parent: mut ui_elements.DivElement, child: mut ui_elements.Element): void {
+    mut fn setSingleChild(parent: mut ui_elements.DivElement, child: mut ui_elements.Element): void {
         if let children = parent.children {
             if children.length > 0 {
                 children[0] = child;
@@ -5501,15 +5501,15 @@ export opaque ref struct UIContext {
         this.truncateChildrenToCursor(parent, 1);
     }
 
-    fn makeCurrentComponentAvailable(id: int) {
-        let instance = null as ComponentInstance | null;
+    mut fn makeCurrentComponentAvailable(id: int) {
+        let instance = null as mut ComponentInstance | null;
 
         if this.renderStack.length > 0 {
             let parent = this.renderStack[this.renderStack.length - 1].currentComponent;
 
             // First check if already registered in this render cycle (avoids double-creation
             // when called from both defineComponent and defineComponentImpl for the same id).
-            let child = null as ComponentInstance | null;
+            let child = null as mut ComponentInstance | null;
             let alreadyRegistered = false;
             if let registered = parent.newChildComponents {
                 for n in registered {
@@ -5588,7 +5588,7 @@ export opaque ref struct UIContext {
         return this.renderStack[this.renderStack.length - 1].childIndex;
     }
 
-    fn defineComponentImpl(
+    mut fn defineComponentImpl(
         id: int,
         propsChanged: bool,
         setupFn: stackref (() => (() => DivProps))
@@ -5748,7 +5748,7 @@ export opaque ref struct UIContext {
         }
     }
 
-    fn defineComponent<TProps>(
+    mut fn defineComponent<TProps>(
         id: int,
         props: TProps,
         setupFn: immediate (instance: InstanceData<TProps>) => (() => DivProps)
@@ -5760,13 +5760,13 @@ export opaque ref struct UIContext {
         // such as the props with their latest state. After capturing it, component code always gets the latest
         // state of the props as long as it only captures the container and not the props themselves.
         if !instance.instanceDataForCapturing {
-            instance.instanceDataForCapturing = TypeErasedBox<InstanceData<TProps>>(InstanceData<TProps> {
+            instance.instanceDataForCapturing = TypeErasedBox<mut InstanceData<TProps>>(InstanceData<TProps> {
                 _props: props,
                 _propsVersion: instance.propsVersion,
             });
         }
         assert(instance.instanceDataForCapturing);
-        let instanceData = instance.instanceDataForCapturing.get<InstanceData<TProps>>();
+        let instanceData = instance.instanceDataForCapturing.get<mut InstanceData<TProps>>();
         instanceData._props = props;
 
         do unsafe {
@@ -5837,7 +5837,7 @@ export opaque ref struct UIContext {
     // WAS -- over whatever has taken its place since. Kept per context, so
     // one window's layout never invalidates another's boxes. A host that
     // never calls this keeps every box current, as before.
-    fn beginRenderFeedback(): int {
+    mut fn beginRenderFeedback(): int {
         this._renderFeedbackPass = this._renderFeedbackPass + 1;
         return this._renderFeedbackPass;
     }
@@ -5947,7 +5947,7 @@ export opaque ref struct UIContext {
     // method, not a call to runWatchJob from there: watch() is generic, so
     // it is elaborated in the importing module, where this module's own
     // functions are out of scope.
-    fn runSyncWatchJob(job: rx.WatchJob, owner: ComponentInstance | null) {
+    fn runSyncWatchJob(job: rx.WatchJob, owner: mut ComponentInstance | null) {
         runWatchJob(job, owner);
     }
 
@@ -5982,20 +5982,20 @@ export opaque ref struct UIContext {
 
         // The component whose setup this is, if any: the watcher runs as its
         // code (see QueuedWatchJob) and is stopped with it.
-        let owner = null as ComponentInstance | null;
+        let owner = null as mut ComponentInstance | null;
         if this.renderStack.length > 0 {
             owner = this.getCurrentComponent();
         }
 
-        let scheduler: (job: rx.WatchJob) => none = (job: rx.WatchJob): none => {
+        let scheduler: (job: mut rx.WatchJob) => none = (job: mut rx.WatchJob): none => {
             this._preJobs.queue(job, owner);
         };
         if flush == WatchFlush.Post {
-            scheduler = (job: rx.WatchJob): none => {
+            scheduler = (job: mut rx.WatchJob): none => {
                 this._postJobs.queue(job, owner);
             };
         } else if flush == WatchFlush.Sync {
-            scheduler = (job: rx.WatchJob): none => {
+            scheduler = (job: mut rx.WatchJob): none => {
                 this.runSyncWatchJob(job, owner);
             };
         }
@@ -6027,7 +6027,7 @@ export opaque ref struct UIContext {
     // call, and never kept -- so a call site's `() => { ... }` literal gets
     // its env on the stack (no allocation per div per render) and the
     // narrowings in effect at the call site hold inside the child tree.
-    fn div(props: DivProps, childrenFn: immediate () => void, presets: ...) {
+    mut fn div(props: DivProps, childrenFn: immediate () => void, presets: ...) {
         let rawStyle: ui_styling.DivStyle = {};
         if props.style is not none { rawStyle := props.style; }
         return this.divImpl(props, ui_styling.computeDivStyle(rawStyle, ...presets), childrenFn);
@@ -6139,7 +6139,7 @@ export opaque ref struct UIContext {
     // a fully declared element.
     // An element made anew (it left the tree and came back) has the id of
     // the one the ref may still hold, hence `refPublished`.
-    fn bindElementRef(props: DivProps, element: ui_elements.DivElement) {
+    fn bindElementRef(props: DivProps, element: mut ui_elements.DivElement) {
         if props.elementRef is not none {
             let data = divRuntimeOf(element);
             if !data.refPublished || props.elementRef is null || props.elementRef.raw.id != element.id {
@@ -6149,7 +6149,7 @@ export opaque ref struct UIContext {
         }
     }
 
-    fn divImpl(props: DivProps, style: ui_styling.ComputedDivStyle, childrenFn: immediate () => void) {
+    mut fn divImpl(props: DivProps, style: ui_styling.ComputedDivStyle, childrenFn: immediate () => void) {
         let parent = this.getCurrentParent();
         let element = getOrCreateDiv(parent, this.currentChildIndex(), props.id);
 
@@ -6180,13 +6180,13 @@ export opaque ref struct UIContext {
     }
 
     // Presets as a parameter pack -- see div().
-    fn text(props: TextProps, presets: ...) {
+    mut fn text(props: TextProps, presets: ...) {
         let rawTextStyle: ui_styling.TextStyle = {};
         if props.style is not none { rawTextStyle := props.style; }
         return this.textImpl(props, ui_styling.computeTextStyle(rawTextStyle, ...presets));
     }
 
-    fn textImpl(props: TextProps, style: ui_styling.ComputedTextStyle) {
+    mut fn textImpl(props: TextProps, style: ui_styling.ComputedTextStyle) {
         let parent = this.getCurrentParent();
         let element = getOrCreateText(parent, this.currentChildIndex(), props.id);
 
@@ -6231,19 +6231,19 @@ export opaque ref struct UIContext {
     //
     // Presets are a trailing parameter pack (see div()); since the pack must
     // be last, the optional drawFn is an overload instead of `drawFn?`.
-    fn canvas(props: CanvasProps, drawFn: CanvasDrawFn, presets: ...) {
+    mut fn canvas(props: CanvasProps, drawFn: CanvasDrawFn, presets: ...) {
         let rawCanvasStyle: ui_styling.DivStyle = {};
         if props.style is not none { rawCanvasStyle := props.style; }
         return this.canvasImpl(props, ui_styling.computeDivStyle(rawCanvasStyle, ...presets), drawFn);
     }
 
-    fn canvas(props: CanvasProps, presets: ...) {
+    mut fn canvas(props: CanvasProps, presets: ...) {
         let rawCanvasStyle: ui_styling.DivStyle = {};
         if props.style is not none { rawCanvasStyle := props.style; }
         return this.canvasImpl(props, ui_styling.computeDivStyle(rawCanvasStyle, ...presets), none);
     }
 
-    fn canvasImpl(props: CanvasProps, style: ui_styling.ComputedDivStyle, drawFn?: CanvasDrawFn) {
+    mut fn canvasImpl(props: CanvasProps, style: ui_styling.ComputedDivStyle, drawFn?: CanvasDrawFn) {
         let parent = this.getCurrentParent();
         let element = getOrCreateCanvas(parent, this.currentChildIndex(), props.id);
 
@@ -6286,17 +6286,17 @@ export opaque ref struct UIContext {
         return element;
     }
 
-    fn elementRef<T>(): ElementRef<T> {
+    fn elementRef<T>(): mut ElementRef<T> {
         return rx.shallowReactive<ElementWrapper<T> | null>(null);
     }
 
     // A canvas's ref -- see CanvasRef.
-    fn canvasRef(): CanvasRef {
+    fn canvasRef(): mut CanvasRef {
         return rx.shallowReactive<CanvasWrapper | null>(null);
     }
 
     // See ComponentRef. T is the child's exposed-API struct, not the child.
-    fn componentRef<T>(): ComponentRef<T> {
+    fn componentRef<T>(): mut ComponentRef<T> {
         return rx.shallowReactive<T | null>(null);
     }
 
@@ -6317,7 +6317,7 @@ export opaque ref struct UIContext {
 export type ui_Element = ui_elements.Element;
 export ref struct ElementWrapper<T> {
     raw: T;
-    _element: ui_Element;
+    _element: mut ui_Element;
 
     // Bounds-based: cursor is within this element, possibly also within a
     // child. Matches HTML/CSS :hover exactly.
@@ -6386,8 +6386,8 @@ export type ElementRef<T> = rx.ShallowReactive<ElementWrapper<T> | null>;
 // have a method for just one of its instantiations -- so a div's ref has no
 // getContext() at all, rather than one that is always none.
 export ref struct CanvasWrapper {
-    raw: ui_elements.CanvasElement;
-    _element: ui_elements.Element;
+    raw: mut ui_elements.CanvasElement;
+    _element: mut ui_elements.Element;
 
     // The canvas's drawing context, like HTML's canvas.getContext(): its one
     // Renderer for its whole life. Draw into it whenever -- an event handler,

@@ -206,7 +206,7 @@ fn main(): int {
                     a.commitWindowRegions();
                 },
             },
-            ui: (ui: ui_components.UIContext) => { UiComponent(ui, { id: 0 }); },
+            ui: (ui: mut ui_components.UIContext) => { UiComponent(ui, { id: 0 }); },
         });
 
         // Which files to open is the UI shell's decision now, not this

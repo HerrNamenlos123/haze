@@ -258,7 +258,7 @@ export fn at(node: json.Node, index: int): json.Node | none {
 // which is what every call site wants -- "no suggestions" and "suggestions: []"
 // are the same thing.
 export fn getArray(node: json.Node, key: str): []json.Node {
-    let items: []json.Node = [];
+    let items: mut []json.Node = [];
     let field = get(node, key);
     if !field {
         return items;
@@ -275,7 +275,7 @@ export fn getArray(node: json.Node, key: str): []json.Node {
 
 // The elements of an array node itself (not a field of it).
 export fn elements(node: json.Node): []json.Node {
-    let items: []json.Node = [];
+    let items: mut []json.Node = [];
     let count = arrayLength(node);
     for (let i = 0; i < count; i++) {
         let element = at(node, i);
@@ -289,7 +289,7 @@ export fn elements(node: json.Node): []json.Node {
 // `node[key]` as an array of strings, skipping any element that is not a
 // string. Used for `slash_commands`, `scopes`, `directories`, ...
 export fn getStringArray(node: json.Node, key: str): []str {
-    let items: []str = [];
+    let items: mut []str = [];
     for element in getArray(node, key) {
         let value = asStr(element);
         if value {
@@ -308,7 +308,7 @@ export ref struct ObjectEntry {
 // several maps whose keys are not known ahead of time (`modelUsage` by model
 // name, `mcpServers` by server name, hook outputs).
 export fn entries(node: json.Node): []ObjectEntry {
-    let result: []ObjectEntry = [];
+    let result: mut []ObjectEntry = [];
     if !ffi.hzstd_json_is_object(node.data) {
         return result;
     }
@@ -621,7 +621,7 @@ export fn machineArch(): str {
 // HOME and no terminal settings, so overriding a single variable means
 // rebuilding the whole set -- which is what `spawnEnvironment` below does.
 export fn currentEnvironment(): []str {
-    let entries: []str = [];
+    let entries: mut []str = [];
     let count = ccffi.haze_claude_environ_count();
     for (let i = 0; i < count; i++) {
         let entry = ccffi.haze_claude_environ_at(Alloc.heap(), i);
@@ -645,7 +645,7 @@ export fn environmentName(entry: str): str {
 // `remove`, with `overrides` applied last so they win over an inherited value
 // of the same name.
 export fn spawnEnvironment(overrides: []str, remove: []str): []str {
-    let result: []str = [];
+    let result: mut []str = [];
 
     for entry in currentEnvironment() {
         let name = environmentName(entry);
@@ -812,7 +812,7 @@ export fn lastIndexOf(haystack: str, needle: str): int {
 // Splits on newlines, tolerating CRLF, and keeps no trailing empty line for a
 // text that ends in a newline.
 export fn splitLines(text: str): []str {
-    let lines: []str = [];
+    let lines: mut []str = [];
     let start = 0;
     for (let i = 0; i < text.length; i++) {
         if text.slice(i, i + 1) == "\n" {

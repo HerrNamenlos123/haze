@@ -15,8 +15,8 @@ open: (str,);
 openFolder: ();
 
 @setup
-let noPaths: []str = [];
-let expanded = shallowReactive<[]str>(noPaths);
+let noPaths: mut []str = [];
+let expanded = shallowReactive<mut []str>(noPaths);
 let revision = reactive<int>(0);
 let creating = reactive<bool>(false);
 let draft = reactive<str>("");
@@ -54,7 +54,7 @@ let toggle = (row: TreeRow) => {
         return;
     }
     activeDir := row.path;
-    let list: []str = rx.get(expanded);
+    let list: mut []str = rx.get(expanded);
     let at = -1;
     for (let i = 0; i < list.length; i++) {
         if list[i] == row.path { at = i; }

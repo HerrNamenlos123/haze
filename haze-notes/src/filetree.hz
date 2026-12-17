@@ -30,7 +30,7 @@ struct TreeRow {
 // folders' vault-relative paths. A closed folder's entries are skipped in
 // one step (IndexEntry.descendants), so this costs what is shown, not the
 // whole index.
-fn flattenTree(index: VaultIndex, expanded: LinearMap<str, bool>, out: []TreeRow) {
+fn flattenTree(index: VaultIndex, expanded: LinearMap<str, bool>, out: mut []TreeRow) {
     let i = 0;
     while i < index.count {
         let e = index.entry(i);
@@ -93,7 +93,7 @@ fn rowIndexOf(rows: []TreeRow, path: str): int {
 // (the ones that have to be open for its row to show), appended to `out`.
 // The entry may be a note or a folder. False, and `out` as it was, when no
 // entry has that path.
-fn folderChainTo(index: VaultIndex, path: str, out: []str): bool {
+fn folderChainTo(index: VaultIndex, path: str, out: mut []str): bool {
     let target = index.find(path);
     if target < 0 {
         return false;
@@ -115,7 +115,7 @@ fn folderChainTo(index: VaultIndex, path: str, out: []str): bool {
 // `paths` with `path` added when it is missing and removed when it is there:
 // opening or closing one folder.
 fn toggledPaths(paths: []str, path: str): []str {
-    let result: []str = [];
+    let result: mut []str = [];
     let found = false;
     for existing in paths {
         if existing == path {

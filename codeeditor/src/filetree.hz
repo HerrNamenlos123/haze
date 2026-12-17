@@ -37,7 +37,7 @@ fn treeRows(dir: str, depth: int, expanded: []str, out: mut []TreeRow): void :: 
     if !listed {
         return;
     }
-    let sorted: []fs.DirEntry = [];
+    let sorted: mut []fs.DirEntry = [];
     for entry in listed {
         if quickOpenSkips(entry.name) || sorted.length >= 2000 {
             continue;

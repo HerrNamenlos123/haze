@@ -998,7 +998,7 @@ fn testFork() {
     // A synthetic transcript: a linear chain of five messages.
     let sessionId = claude.uuid();
     let path = claude.joinPath(directory, sessionId + ".jsonl");
-    let uuids: []str = [];
+    let uuids: mut []str = [];
     for (let i = 0; i < 5; i++) {
         uuids.push(claude.uuid());
     }

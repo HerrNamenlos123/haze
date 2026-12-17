@@ -5,13 +5,13 @@ import vim_behavior
 // Drives the Vim behavior over emoji and CJK text.
 
 ref struct Doc {
-    lines: []String = [];
+    lines: mut []mut String = [];
     failures: int = 0;
     checks: int = 0;
 
     mut fn setText(text: str) {
         let parts = text.split("\n");
-        let fresh: []String = [];
+        let fresh: mut []mut String = [];
         for p, i in parts {
             fresh.push(String(p));
         }
@@ -34,7 +34,7 @@ ref struct Doc {
         let after = endLine.slice(clampI(end.x, 0, endLine.length), endLine.length);
         let merged = f"{before}{text.cloneString()}{after}";
 
-        let rebuilt: []String = [];
+        let rebuilt: mut []mut String = [];
         for (let i = 0; i < start.y; i++) {
             rebuilt.push(this.lines[i]);
         }

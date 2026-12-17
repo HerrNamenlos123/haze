@@ -182,19 +182,19 @@ fn eraserTouches(polygon: []Vec2, start: Vec2, end: Vec2, radius: real): bool {
 // A screenshot is megabytes, so that happens on a worker thread; a step
 // collects it once it is done.
 ref struct ImagePaste {
-    reading?: clipboard.PngRead;
+    reading?: mut clipboard.PngRead;
     // The image's size, in its own pixels.
     width: int = 0;
     height: int = 0;
     png: Bytes;
     failed: bool = false;
 
-    fn constructor(): ImagePaste {
+    fn constructor(): mut ImagePaste {
         return ImagePaste { reading: clipboard.readPngAsync(), png: Bytes() };
     }
 
     // Moves the paste along. True once it has its PNG, or has failed.
-    fn step(): bool {
+    mut fn step(): bool {
         if let read = this.reading {
             if !read.done() {
                 return false;
@@ -215,7 +215,7 @@ ref struct ImagePaste {
         return true;
     }
 
-    fn fail(reason: str): bool {
+    mut fn fail(reason: str): bool {
         fmt.println(f"Paste: the clipboard's image could not be read: {reason}");
         this.failed = true;
         return true;
@@ -233,22 +233,22 @@ ref struct EditorControls {
     // Counts documents opened -- see DocumentRenderer.render's documentId.
     documentLoads: int = 0;
     // What the template shows: a document, or one being loaded and how far.
-    documentOpen: rx.Reactive<bool>;
-    loadingDocument: rx.Reactive<bool>;
-    loadProgress: rx.Reactive<real>;
+    documentOpen: mut rx.Reactive<bool>;
+    loadingDocument: mut rx.Reactive<bool>;
+    loadProgress: mut rx.Reactive<real>;
     // The last open() ended without a document: the file is damaged or not
     // a document at all.
-    loadFailed: rx.Reactive<bool>;
+    loadFailed: mut rx.Reactive<bool>;
     // ...and it is not a note at all: a picture, a PDF, anything the tree
     // lists while it shows every file.
-    notANote: rx.Reactive<bool>;
+    notANote: mut rx.Reactive<bool>;
     // ...or why it could not be opened otherwise.
-    loadHint: rx.Reactive<str>;
+    loadHint: mut rx.Reactive<str>;
     // The document being opened.
-    loading: DocumentLoad | none = none;
+    loading: mut DocumentLoad | none = none;
     // Saves still being written, oldest first; frame() steps the first. A
     // document stays in memory until its last one is done.
-    saves: []DocumentSave = [];
+    saves: mut []mut DocumentSave = [];
 
     // ── Exporting a PDF ─────────────────────────────────────────────
     // The save dialog while it is open, and the document it is for -- the
@@ -257,28 +257,28 @@ ref struct EditorControls {
     exportDocument: DocumentFile | none = none;
     exporting?: mut PdfExport;
     // What the export button shows, and whether it can be clicked.
-    exportLabel: rx.Reactive<str>;
-    exportBusy: rx.Reactive<bool>;
+    exportLabel: mut rx.Reactive<str>;
+    exportBusy: mut rx.Reactive<bool>;
     // When the button goes back to its label after saying how it went.
     exportLabelResetAt: real = -1.0;
 
     // ── Tools, and what the template shows ──────────────────────────
-    selectionTool: rx.Reactive<bool>;
-    eraserTool: rx.Reactive<bool>;
-    penColor: rx.Reactive<str>;
-    penSizeMm: rx.Reactive<real>;
+    selectionTool: mut rx.Reactive<bool>;
+    eraserTool: mut rx.Reactive<bool>;
+    penColor: mut rx.Reactive<str>;
+    penSizeMm: mut rx.Reactive<real>;
     // Where the pen menu is open (canvas px), none while closed.
-    popup: rx.ShallowReactive<Vec2 | none>;
+    popup: mut rx.ShallowReactive<Vec2 | none>;
     // The selection's bounds in canvas px, for the color panel above it.
-    selectionScreenBox: rx.ShallowReactive<BBox | none>;
+    selectionScreenBox: mut rx.ShallowReactive<BBox | none>;
     // Over the selection's resize handle.
-    resizeCursor: rx.Reactive<bool>;
+    resizeCursor: mut rx.Reactive<bool>;
 
     // Images pasted but not on the page yet, oldest first -- see ImagePaste.
-    imagePastes: []ImagePaste = [];
+    imagePastes: mut []mut ImagePaste = [];
 
     // ── The selection -- always on one page ─────────────────────────
-    selected: []Shape = [];
+    selected: mut []mut Shape = [];
     selectionPage: int = 0;
 
     // ── The pen or mouse gesture in flight ──────────────────────────
@@ -298,17 +298,17 @@ ref struct EditorControls {
     resizeLastDistance: real = 0.0;
     scaleThickness: bool = false;
     // In document mm, so it stays put under a pan.
-    lasso: []Vec2 = [];
+    lasso: mut []Vec2 = [];
     startedSelectionWithStylusButton: bool = false;
-    preview: LineShape | none = none;
+    preview: mut LineShape | none = none;
     eraserPos: Vec2 | none = none;
     // Erased this gesture, hidden from the tiles and drawn grey until the
     // pen lifts -- with the page each came from.
-    erased: []Shape = [];
-    erasedPages: []int = [];
+    erased: mut []mut Shape = [];
+    erasedPages: mut []int = [];
 
     // ── Fingers ─────────────────────────────────────────────────────
-    touches: []TouchPoint = [];
+    touches: mut []mut TouchPoint = [];
     pinching: bool = false;
     pinchCenter: Vec2 = {};
     pinchDistance: real = 0.0;
@@ -325,7 +325,7 @@ ref struct EditorControls {
     // closed, saved with Ctrl+S, or the app quits.
     viewportUnsaved: bool = false;
 
-    fn constructor(view: mut DocumentRenderer, invalidate: () => none): EditorControls {
+    fn constructor(view: mut DocumentRenderer, invalidate: () => none): mut EditorControls {
         return EditorControls {
             view: view,
             invalidate: invalidate,
@@ -353,7 +353,7 @@ ref struct EditorControls {
     // Opens the document at `path`, or none: the current one is saved and
     // closed at once, the new one loaded from now on, the first step at once
     // and the rest (if any) over the next frames -- see frame().
-    fn open(path: str | none) {
+    mut fn open(path: str | none) {
         if let previous = this.loading {
             previous.cancel();
             this.loading = none;
@@ -386,7 +386,7 @@ ref struct EditorControls {
 
     // Everything in flight belongs to the document it started on, so a new
     // one starts from nothing -- after the old one's unsaved work is saved.
-    fn setDocument(doc: DocumentFile | none, path: str) {
+    mut fn setDocument(doc: DocumentFile | none, path: str) {
         this.saveNow(true);
         this.doc = doc;
         this.path = path;
@@ -407,7 +407,7 @@ ref struct EditorControls {
             // Every gesture works on "the page under the pen", so there has
             // to be one -- the web app, too, always kept a page to draw on.
             if doc.data.pages.length == 0 {
-                let blank: []Shape = [];
+                let blank: mut []mut Shape = [];
                 doc.data.pages.push(Page { shapes: blank });
             }
             this.view.adoptViewport(doc);
@@ -417,7 +417,7 @@ ref struct EditorControls {
         this.invalidate();
     }
 
-    fn markChanged() {
+    mut fn markChanged() {
         let now = time.now();
         if this.firstUnsavedChange < 0.0 {
             this.firstUnsavedChange = now;
@@ -429,7 +429,7 @@ ref struct EditorControls {
     // written over the next frames (see frame()); a save of the same document
     // that has not started writing yet is replaced, since this one has all
     // its changes too.
-    fn saveNow(includeViewport: bool = false) {
+    mut fn saveNow(includeViewport: bool = false) {
         if this.firstUnsavedChange < 0.0 && !(includeViewport && this.viewportUnsaved) {
             return;
         }
@@ -474,7 +474,7 @@ ref struct EditorControls {
 
     // Saves everything now, however long it takes -- for when the app is
     // closing and there are no more frames to spread it over.
-    fn finishSaves() {
+    mut fn finishSaves() {
         this.saveNow(true);
         for save in this.saves {
             save.finish();
@@ -482,7 +482,7 @@ ref struct EditorControls {
         this.saves.clear();
     }
 
-    fn stepLoadAndSaves() {
+    mut fn stepLoadAndSaves() {
         if this.loading {
             this.stepLoad();
             // Saves wait: the frame's time went to the load.
@@ -497,7 +497,7 @@ ref struct EditorControls {
 
     // One step of the load in flight, and when it is over, the document it
     // gave (or why there is none).
-    fn stepLoad() {
+    mut fn stepLoad() {
         if let load = this.loading {
             let over = load.step(time.now() + loadBudgetSeconds);
             this.loadProgress := load.progress();
@@ -526,7 +526,7 @@ ref struct EditorControls {
 
     // Asks where to export the open document to, then exports it over the
     // next frames -- see stepExport.
-    fn exportPdf() {
+    mut fn exportPdf() {
         if rx.get(this.exportBusy) {
             return;
         }
@@ -547,7 +547,7 @@ ref struct EditorControls {
         }
     }
 
-    fn stepExport() {
+    mut fn stepExport() {
         if let dialog = this.exportDialog {
             if !dialog.done() {
                 return;
@@ -589,7 +589,7 @@ ref struct EditorControls {
         }
     }
 
-    fn finishExportWith(label: str) {
+    mut fn finishExportWith(label: str) {
         this.exportBusy := false;
         this.setExportLabel(label);
         this.exportLabelResetAt = time.now() + exportDoneSeconds;
@@ -597,7 +597,7 @@ ref struct EditorControls {
 
     // Finishes an export in progress now, however long it takes -- the app
     // is closing. One whose dialog is still open is dropped.
-    fn finishExport() {
+    mut fn finishExport() {
         if let job = this.exporting {
             job.finish();
             this.exporting = none;
@@ -641,7 +641,7 @@ ref struct EditorControls {
         return mat4.identity();
     }
 
-    fn liveBBox(shape: Shape): BBox {
+    fn liveBBox(shape: mut Shape): BBox {
         let box = shape.getBBox();
         if this.gesture == Gesture.Moving {
             return box.translated(this.moveDelta);
@@ -684,7 +684,7 @@ ref struct EditorControls {
     }
 
     // The topmost shape under the pointer, or nothing.
-    fn selectShapeUnder(doc: DocumentFile, local: Vec2) {
+    mut fn selectShapeUnder(doc: DocumentFile, local: Vec2) {
         this.selected.clear();
         let page = this.pageUnder(doc, local);
         let p = this.toPage(doc, page, local);
@@ -701,14 +701,14 @@ ref struct EditorControls {
 
     // What the lasso encloses, on the page it was started on: a shape whose
     // bbox it holds, or a stroke all of whose points it holds.
-    fn selectLasso(doc: DocumentFile) {
+    mut fn selectLasso(doc: DocumentFile) {
         this.selected.clear();
         if this.lasso.length < 3 {
             return;
         }
         let page = this.gesturePage;
         let originY = pageOriginY(doc, page);
-        let polygon: []Vec2 = [];
+        let polygon: mut []Vec2 = [];
         for p in this.lasso {
             polygon.push(Vec2(p.x, p.y - originY));
         }
@@ -722,7 +722,7 @@ ref struct EditorControls {
                 this.selected.push(shape);
                 continue;
             }
-            if shape is LineShape {
+            if shape is mut LineShape {
                 let inside = true;
                 for point in shape.points {
                     if !pointInPolygon(Vec2(point.x, point.y), polygon) {
@@ -746,7 +746,7 @@ ref struct EditorControls {
         return total * this.zoom();
     }
 
-    fn deleteSelection() {
+    mut fn deleteSelection() {
         if let doc = this.doc {
             let shapes = doc.data.pages[this.selectionPage].shapes;
             for shape in this.selected {
@@ -802,9 +802,9 @@ ref struct EditorControls {
         this.closePopup();
     }
 
-    fn setSelectionColor(color: str) {
+    mut fn setSelectionColor(color: str) {
         for shape in this.selected {
-            if shape is LineShape {
+            if shape is mut LineShape {
                 shape.penColor = color;
                 this.view.markShapeDirty(this.selectionPage, shape);
             }
@@ -829,7 +829,7 @@ ref struct EditorControls {
     // see ui_components.PointerEvent); the mouse's do not, so a mouse drag is
     // followed by frame() instead.
 
-    fn pointerDown(e: ui_components.PointerEvent, local: Vec2) {
+    mut fn pointerDown(e: ui_components.PointerEvent, local: Vec2) {
         let doc = this.doc;
         if !doc {
             return;
@@ -860,7 +860,7 @@ ref struct EditorControls {
         this.invalidate();
     }
 
-    fn pointerMove(e: ui_components.PointerEvent, local: Vec2) {
+    mut fn pointerMove(e: ui_components.PointerEvent, local: Vec2) {
         let doc = this.doc;
         if !doc {
             return;
@@ -890,7 +890,7 @@ ref struct EditorControls {
         }
     }
 
-    fn pointerUp(e: ui_components.PointerEvent, local: Vec2) {
+    mut fn pointerUp(e: ui_components.PointerEvent, local: Vec2) {
         let doc = this.doc;
         if !doc {
             return;
@@ -913,7 +913,7 @@ ref struct EditorControls {
         }
     }
 
-    fn penDown(doc: DocumentFile, e: ui_components.PointerEvent, local: Vec2, popupWasOpen: bool) {
+    mut fn penDown(doc: DocumentFile, e: ui_components.PointerEvent, local: Vec2, popupWasOpen: bool) {
         let eraser = ui_components.hasButton(e.buttons, ui_components.PointerButtons.Eraser) || rx.get(this.eraserTool);
         let stylusButton = ui_components.hasButton(e.buttons, ui_components.PointerButtons.Right);
 
@@ -956,7 +956,7 @@ ref struct EditorControls {
         this.startStroke(doc, local);
     }
 
-    fn mouseDown(doc: DocumentFile, e: ui_components.PointerEvent, local: Vec2, popupWasOpen: bool) {
+    mut fn mouseDown(doc: DocumentFile, e: ui_components.PointerEvent, local: Vec2, popupWasOpen: bool) {
         this.mouseButton = e.button;
         if e.button == ui_components.PointerButton.Middle {
             this.gesture = Gesture.MousePan;
@@ -980,11 +980,11 @@ ref struct EditorControls {
         this.startLasso(doc, local, false);
     }
 
-    fn startStroke(doc: DocumentFile, local: Vec2) {
+    mut fn startStroke(doc: DocumentFile, local: Vec2) {
         let page = this.pageUnder(doc, local);
         let p = this.toPage(doc, page, local);
         this.gesturePage = page;
-        let points: []Point = [Point { x: p.x, y: p.y, pressure: 0.5 }];
+        let points: mut []Point = [Point { x: p.x, y: p.y, pressure: 0.5 }];
         this.preview = LineShape {
             variant: "Line",
             points: points,
@@ -994,7 +994,7 @@ ref struct EditorControls {
         this.gesture = Gesture.Drawing;
     }
 
-    fn startLasso(doc: DocumentFile, local: Vec2, withStylusButton: bool) {
+    mut fn startLasso(doc: DocumentFile, local: Vec2, withStylusButton: bool) {
         this.clearSelection();
         this.lasso.clear();
         this.lasso.push(this.view.screenToWorld(local));
@@ -1012,7 +1012,7 @@ ref struct EditorControls {
         }
     }
 
-    fn startMove() {
+    mut fn startMove() {
         this.gesture = Gesture.Moving;
         this.moveDelta = Vec2(0.0, 0.0);
         this.hideSelectionFromTiles();
@@ -1020,7 +1020,7 @@ ref struct EditorControls {
 
     // Resizes about the selection's top-left corner, by how much further
     // from it the pointer is than it was.
-    fn startResize(doc: DocumentFile, local: Vec2) {
+    mut fn startResize(doc: DocumentFile, local: Vec2) {
         if let box = this.selectionBBox() {
             this.resizeOrigin = Vec2(box.left, box.top);
             this.resizeLastDistance = distance(this.toPage(doc, this.selectionPage, local), this.resizeOrigin);
@@ -1031,7 +1031,7 @@ ref struct EditorControls {
         }
     }
 
-    fn drag(doc: DocumentFile, local: Vec2, modifiers: KeyModifiers) {
+    mut fn drag(doc: DocumentFile, local: Vec2, modifiers: KeyModifiers) {
         let previous = this.lastPos;
         let moved = local.x != previous.x || local.y != previous.y;
         let deltaPx = Vec2(local.x - previous.x, local.y - previous.y);
@@ -1079,7 +1079,7 @@ ref struct EditorControls {
     // Erases every stroke the eraser touches on its way from one pen sample
     // to the next (canvas px) -- on the pages under both, since a swipe off
     // the bottom of a page still has to catch what it crossed on the way.
-    fn eraseAlong(doc: DocumentFile, fromLocal: Vec2, toLocal: Vec2) {
+    mut fn eraseAlong(doc: DocumentFile, fromLocal: Vec2, toLocal: Vec2) {
         this.eraserPos = toLocal;
         let first = this.pageUnder(doc, fromLocal);
         let second = this.pageUnder(doc, toLocal);
@@ -1108,7 +1108,7 @@ ref struct EditorControls {
             }
             // Strokes only: an image or a text block is not rubbed out by
             // brushing past it.
-            if shape is LineShape {
+            if shape is mut LineShape {
                 if eraserTouches(shape.getOutline(), start, end, radius) {
                     setShapeHidden(shape, true);
                     this.erased.push(shape);
@@ -1119,7 +1119,7 @@ ref struct EditorControls {
         }
     }
 
-    fn finishGesture(doc: DocumentFile, local: Vec2) {
+    mut fn finishGesture(doc: DocumentFile, local: Vec2) {
         let gesture = this.gesture;
         this.gesture = Gesture.None;
         this.eraserPos = none;
@@ -1170,7 +1170,7 @@ ref struct EditorControls {
                 this.view.markShapeDirty(pageIndex, line);
                 // There is always an empty page to go on to.
                 if pageIndex == doc.data.pages.length - 1 {
-                    let blank: []Shape = [];
+                    let blank: mut []mut Shape = [];
                     doc.data.pages.push(Page { shapes: blank });
                 }
                 this.markChanged();
@@ -1200,7 +1200,7 @@ ref struct EditorControls {
     // before this frame's events: the mouse has no capture, so a drag that
     // leaves the canvas -- or is released outside the window -- is only seen
     // here. `mouseLocal` is the pointer in canvas px.
-    fn frame(ui: ui_components.UIContext, mouseLocal: Vec2) {
+    mut fn frame(ui: ui_components.UIContext, mouseLocal: Vec2) {
         this.stepLoadAndSaves();
         this.stepExport();
         let doc = this.doc;
@@ -1252,7 +1252,7 @@ ref struct EditorControls {
     // new pair continuing a pinch still in its grace period (a quick second
     // pinch right after the first), and comparing their spread and midpoint
     // with the previous pair's jumped the view by the ratio of the two.
-    fn updateTouch(movement: Vec2, fingersChanged: bool) {
+    mut fn updateTouch(movement: Vec2, fingersChanged: bool) {
         let n = this.touches.length;
         if n == 2 {
             this.pinchEndPendingSince = -1.0;
@@ -1287,7 +1287,7 @@ ref struct EditorControls {
         }
     }
 
-    fn viewportChanged() {
+    mut fn viewportChanged() {
         this.viewportUnsaved = true;
         this.publishUi();
         this.invalidate();
@@ -1295,7 +1295,7 @@ ref struct EditorControls {
 
     // ── Wheel ───────────────────────────────────────────────────────
 
-    fn wheel(e: ui_components.WheelEvent, local: Vec2) {
+    mut fn wheel(e: ui_components.WheelEvent, local: Vec2) {
         // In pixels whatever the event's deltaMode: a notch is panSpeed pixels.
         let delta = e.pixels(panSpeed);
         if hasModifier(e.modifiers, KeyModifiers.Ctrl) {
@@ -1318,7 +1318,7 @@ ref struct EditorControls {
 
     // ── Keyboard ────────────────────────────────────────────────────
 
-    fn keyDown(e: ui_components.KeyboardEvent, ui: ui_components.UIContext) {
+    mut fn keyDown(e: ui_components.KeyboardEvent, ui: ui_components.UIContext) {
         let ctrl = hasModifier(e.modifiers, KeyModifiers.Ctrl);
         if ctrl && e.key == ui_components.Key.S {
             this.saveNow(true);
@@ -1351,7 +1351,7 @@ ref struct EditorControls {
         if this.selected.length == 0 {
             return;
         }
-        let shapes: []Shape = [];
+        let shapes: mut []mut Shape = [];
         for shape in this.selected {
             shapes.push(cloneShape(shape));
         }
@@ -1359,7 +1359,7 @@ ref struct EditorControls {
         let content = clipboard.Content { data: data };
         if shapes.length == 1 {
             let only = shapes[0];
-            if only is ImageShape {
+            if only is mut ImageShape {
                 content.png = only.png;
             }
         }
@@ -1374,7 +1374,7 @@ ref struct EditorControls {
     // the view -- and selects them. Otherwise pastes an image off the
     // clipboard -- a screenshot, a picture copied in a browser -- onto the
     // page in the middle of the view (see placePastedImage).
-    fn paste(ui: ui_components.UIContext) {
+    mut fn paste(ui: ui_components.UIContext) {
         let doc = this.doc;
         if !doc {
             return;
@@ -1397,7 +1397,7 @@ ref struct EditorControls {
             fmt.println(f"Paste: the copied shapes could not be read: {decoded.describe()}");
             return;
         }
-        let pasted: []Shape = decoded;
+        let pasted: []mut Shape = decoded;
         let page = this.selectionPage;
         if this.selected.length == 0 {
             let center = Vec2(this.view.lastPanelSize.x / 2.0, this.view.lastPanelSize.y / 2.0);
@@ -1422,7 +1422,7 @@ ref struct EditorControls {
 
     // Puts the oldest pasted image on the page once it is ready -- between
     // gestures, as it replaces the selection a move or resize is working on.
-    fn stepImagePastes(doc: DocumentFile) {
+    mut fn stepImagePastes(doc: DocumentFile) {
         if this.imagePastes.length == 0 {
             return;
         }
@@ -1440,7 +1440,7 @@ ref struct EditorControls {
     // the size that shows it pixel for pixel at the current zoom -- then
     // shrunk to fit the page and moved onto it, pastedImageMarginMm from its
     // edges -- and selected.
-    fn placePastedImage(doc: DocumentFile, paste: ImagePaste) {
+    mut fn placePastedImage(doc: DocumentFile, paste: ImagePaste) {
         let center = Vec2(this.view.lastPanelSize.x / 2.0, this.view.lastPanelSize.y / 2.0);
         let page = this.pageUnder(doc, center);
         let imagePxPerMm = this.zoom() * this.view.lastDpiScale;
@@ -1474,7 +1474,7 @@ ref struct EditorControls {
             y = pastedImageMarginMm;
         }
 
-        let shape: Shape = ImageShape { variant: "Image", position: Vec2(x, y), size: Vec2(width, height), png: paste.png };
+        let shape: mut Shape = ImageShape { variant: "Image", position: Vec2(x, y), size: Vec2(width, height), png: paste.png };
         doc.data.pages[page].shapes.push(shape);
         this.view.markShapeDirty(page, shape);
         this.selected.clear();
@@ -1525,7 +1525,7 @@ ref struct EditorControls {
         }
 
         if this.gesture == Gesture.Lasso && this.lasso.length >= 2 {
-            let points: []Vec2 = [];
+            let points: mut []Vec2 = [];
             for p in this.lasso {
                 points.push(this.view.worldToScreen(p));
             }

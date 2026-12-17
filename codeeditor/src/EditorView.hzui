@@ -49,8 +49,8 @@ ref struct DiagnosticBand {
 
 // What this editor shows of the servers' errors and warnings.
 ref struct DiagnosticsState {
-    fromTsServer: []Diagnostic = [];
-    published: []Diagnostic = [];
+    fromTsServer: []mut Diagnostic = [];
+    published: []mut Diagnostic = [];
     // One geterr at a time: tsserver abandons a check when another starts.
     pending: bool = false;
     // The bridge's editCount() when the shown answer was asked for.
@@ -523,7 +523,7 @@ let ownHighlights = computed((): []HighlightResult => {
     return mine;
 });
 
-let lastDrainedCounter: ref Box<int> = { value: -1 };
+let lastDrainedCounter: mut ref Box<int> = { value: -1 };
 let drainHighlights = () => {
     let counter: int = rx.get(getState().reactiveCounter);
     if counter == lastDrainedCounter.value {
@@ -557,8 +557,8 @@ let bumpDiagnostics = () => { diagnosticsRevision := rx.get(diagnosticsRevision)
 
 // The servers' positions in this document's bytes. Lines are clamped: an
 // answer can describe a slightly older, longer text.
-let toDiagnostics = (bridge: VueLspBridge, raw: []ServerDiagnostic): []Diagnostic => {
-    let out: []Diagnostic = [];
+let toDiagnostics = (bridge: VueLspBridge, raw: []ServerDiagnostic): []mut Diagnostic => {
+    let out: mut []mut Diagnostic = [];
     let lastLine = doc.lineCount() - 1;
     for item in raw {
         let startLine = vim_behavior.clampInt(item.startLine, 0, lastLine);
@@ -578,7 +578,7 @@ let toDiagnostics = (bridge: VueLspBridge, raw: []ServerDiagnostic): []Diagnosti
 // Only the visible lines, like the text itself. A problem reported at a
 // position rather than over characters still gets one cell.
 let diagnosticBands = computed((): []DiagnosticBand => {
-    let out: []DiagnosticBand = [];
+    let out: mut []DiagnosticBand = [];
     let lineHeight = rx.get(charHeight);
     let cellWidth = rx.get(charWidth);
     if lineHeight <= 0.0 {
@@ -588,7 +588,7 @@ let diagnosticBands = computed((): []DiagnosticBand => {
     rx.get(docVersion);
     let range = scroll.visibleRange(lineHeight, doc.lineCount(), 2);
     let scrollY = rx.get(scroll.scrollTop);
-    let visible: []Diagnostic = [];
+    let visible: mut []Diagnostic = [];
     for diagnostic in problems.fromTsServer {
         if diagnostic.endLine >= range.x && diagnostic.startLine < range.y {
             visible.push(diagnostic);
@@ -651,7 +651,7 @@ doc.addChangeListener((change: text_document.ChangeSet) => {
         statusMessage := "";
     }
 
-    let newLines: []str = [];
+    let newLines: mut []str = [];
     for (let i = 0; i < change.insertedCount; i++) {
         newLines.push(doc.lineText(change.startLine + i));
     }
@@ -825,7 +825,7 @@ let moveCompletionSelection = (delta: int) => {
 // first: each one then still finds the text before it untouched. The caret is
 // carried along, since an import line above it pushes it down.
 let applyServerEdits = (edits: []TextEditUtf16) => {
-    let sorted: []TextEditUtf16 = [];
+    let sorted: mut []TextEditUtf16 = [];
     for edit in edits {
         sorted.push(edit);
     }
@@ -959,7 +959,7 @@ let suggestCommands = SuggestCommands {
 };
 // Whether this editor holds the suggest commands, re-claimed whenever it
 // becomes the active one -- another tab may have claimed them meanwhile.
-let suggestCommandsClaimed: ref Box<bool> = { value: false };
+let suggestCommandsClaimed: mut ref Box<bool> = { value: false };
 
 // Per frame. Closes the session when the caret has left the word, re-ranks it
 // when the word changed or a reply landed, and re-asks an incomplete answer.
@@ -1015,7 +1015,7 @@ let pumpCompletion = (now: real) => {
 
 let completionRows = computed((): []CompletionRow => {
     rx.get(completionRevision);
-    let out: []CompletionRow = [];
+    let out: mut []CompletionRow = [];
     if !completion.active {
         return out;
     }
@@ -1369,7 +1369,7 @@ let findWidth = reactive<real>(0.0);
 // input takes what is left of the editor's width, as VS Code's does, between
 // a usable minimum and its full width.
 let findChrome = reactive<real>(240.0);
-let findInputSeen: ref Box<real> = { value: -1.0 };
+let findInputSeen: mut ref Box<real> = { value: -1.0 };
 let findInputWidth = computed((): real => {
     let available = rx.get(viewWidth) - scroll.style.size - 12.0 - rx.get(findChrome);
     if available > 260.0 { return 260.0; }
@@ -1593,7 +1593,7 @@ let findInvalid = computed((): bool => {
 });
 
 let findBands = computed((): []FindBand => {
-    let out: []FindBand = [];
+    let out: mut []FindBand = [];
     let lineHeight = rx.get(charHeight);
     let cellWidth = rx.get(charWidth);
     if !rx.get(findOpen) || lineHeight <= 0.0 {
@@ -1756,7 +1756,7 @@ let commandLineLabel = computed((): str => {
 // Only the lines on screen, so idle and typing cost is independent of document
 // length.
 let visibleLines = computed((): []VisibleLine => {
-    let out: []VisibleLine = [];
+    let out: mut []VisibleLine = [];
     let lineHeight = rx.get(charHeight);
     if lineHeight <= 0.0 {
         return out;
@@ -1778,7 +1778,7 @@ let visibleLines = computed((): []VisibleLine => {
 // distance -- both ends are converted to display columns so the band lines up
 // with the glyphs.
 let selectionBands = computed((): []SelectionBand => {
-    let out: []SelectionBand = [];
+    let out: mut []SelectionBand = [];
     let lineHeight = rx.get(charHeight);
     let cellWidth = rx.get(charWidth);
     if lineHeight <= 0.0 {
@@ -1867,10 +1867,10 @@ let hoverAnchorY = computed((): real => {
 // pointer, the language server, the filesystem. None of it belongs in the
 // template, which must only rebuild when state it drew actually changed.
 
-let smoothedFps: ref Box<real> = { value: 0.0 };
-let lastFrameAt: ref Box<real> = { value: 0.0 };
-let lastStatsAt: ref Box<real> = { value: ui.now() };
-let lastDiskCheck: ref Box<real> = { value: ui.now() };
+let smoothedFps: mut ref Box<real> = { value: 0.0 };
+let lastFrameAt: mut ref Box<real> = { value: 0.0 };
+let lastStatsAt: mut ref Box<real> = { value: ui.now() };
+let lastDiskCheck: mut ref Box<real> = { value: ui.now() };
 let mouseRest = shallowReactive<Vec2>(Vec2(-1.0, -1.0));
 let mouseRestSince = reactive<real>(-1.0);
 let lastHoverPos = reactive<Vec2i | none>(none);

@@ -20,8 +20,8 @@ namespace ffi {
 }
 
 export ref struct TesselationResult {
-	vertices: []Vec2;
-	indices: []i32;
+	vertices: mut []Vec2;
+	indices: mut []i32;
 }
 
 export ref struct Tesselator {

@@ -9,7 +9,7 @@ import ui_components
 // load-bearing; adjust to taste.
 const comptime panSpeed = 50.0;
 
-let onFrameHandlers: [](() => none) | none = none;
+let onFrameHandlers: mut [](() => none) | none = none;
 fn onFrame(handler: () => none) {
     if !onFrameHandlers {
         onFrameHandlers = [];
@@ -20,7 +20,7 @@ fn onFrame(handler: () => none) {
 
 // Run once the window has closed, before the app exits -- for work that has
 // to finish, like saving.
-let onExitHandlers: [](() => none) | none = none;
+let onExitHandlers: mut [](() => none) | none = none;
 fn onExit(handler: () => none) {
     if !onExitHandlers {
         onExitHandlers = [];
@@ -215,7 +215,7 @@ fn main(): int {
                     a.commitWindowRegions();
                 },
             },
-            ui: (ui: ui_components.UIContext) => {
+            ui: (ui: mut ui_components.UIContext) => {
                 if launch.exclusive {
                     ExclusiveNoteComponent(ui, { id: 0, gfx: a.gfx, path: launch.note });
                 } else {

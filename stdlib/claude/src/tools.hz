@@ -194,7 +194,7 @@ export fn editInputToJson(edit: EditInput): json.Node {
 
 export ref struct MultiEditInput {
     filePath: str = "";
-    edits: []EditInput = [];
+    edits: mut []EditInput = [];
 }
 
 export fn parseMultiEditInput(input: json.Node): MultiEditInput {
@@ -345,11 +345,11 @@ export ref struct QuestionSpec {
     // A short chip label for a tab strip.
     header: str = "";
     multiSelect: bool = false;
-    options: []QuestionOption = [];
+    options: mut []QuestionOption = [];
 }
 
 export ref struct AskUserQuestionInput {
-    questions: []QuestionSpec = [];
+    questions: mut []QuestionSpec = [];
 }
 
 export fn parseAskUserQuestionInput(input: json.Node): AskUserQuestionInput {
@@ -655,7 +655,7 @@ export ref struct DiffHunk {
     oldCount: int = 0;
     newStart: int = 0;
     newCount: int = 0;
-    lines: []DiffLine = [];
+    lines: mut []DiffLine = [];
 
     // The `@@ -a,b +c,d @@` header, for a caller that wants unified output.
     fn header(): str {
@@ -666,7 +666,7 @@ export ref struct DiffHunk {
 
 export ref struct FileDiff {
     path: str = "";
-    hunks: []DiffHunk = [];
+    hunks: mut []DiffHunk = [];
     added: int = 0;
     removed: int = 0;
     // The file did not exist before.
@@ -714,7 +714,7 @@ export fn diffLines(oldText: str, newText: str): []DiffLine {
 }
 
 export fn diffLineArrays(oldLines: []str, newLines: []str): []DiffLine {
-    let result: []DiffLine = [];
+    let result: mut []DiffLine = [];
 
     let prefix = 0;
     while prefix < oldLines.length && prefix < newLines.length {
@@ -741,11 +741,11 @@ export fn diffLineArrays(oldLines: []str, newLines: []str): []DiffLine {
         });
     }
 
-    let oldMid: []str = [];
+    let oldMid: mut []str = [];
     for (let i = prefix; i < oldLines.length - suffix; i++) {
         oldMid.push(oldLines[i]);
     }
-    let newMid: []str = [];
+    let newMid: mut []str = [];
     for (let i = prefix; i < newLines.length - suffix; i++) {
         newMid.push(newLines[i]);
     }
@@ -771,7 +771,7 @@ export fn diffLineArrays(oldLines: []str, newLines: []str): []DiffLine {
 
 // The changed region, aligned by longest common subsequence.
 fn diffMiddle(oldLines: []str, newLines: []str, offset: int): []DiffLine {
-    let result: []DiffLine = [];
+    let result: mut []DiffLine = [];
 
     if oldLines.length == 0 && newLines.length == 0 {
         return result;
@@ -824,7 +824,7 @@ fn diffMiddle(oldLines: []str, newLines: []str, offset: int): []DiffLine {
     // flattened into one array because Haze has no 2-D array type.
     let rows = oldLines.length + 1;
     let columns = newLines.length + 1;
-    let table: []int = [];
+    let table: mut []int = [];
     array.reserve<int>(table, rows * columns);
     for (let i = 0; i < rows * columns; i++) {
         table.push(0);
@@ -900,11 +900,11 @@ fn diffMiddle(oldLines: []str, newLines: []str, offset: int): []DiffLine {
 
 // Groups a line diff into hunks with `contextLines` unchanged lines on each side,
 // dropping the long stretches of untouched file in between.
-export fn buildHunks(lines: []DiffLine, contextLines: int): []DiffHunk {
-    let hunks: []DiffHunk = [];
+export fn buildHunks(lines: []DiffLine, contextLines: int): mut []DiffHunk {
+    let hunks: mut []DiffHunk = [];
 
     // Which lines are near a change and therefore worth keeping.
-    let keep: []bool = [];
+    let keep: mut []bool = [];
     for (let i = 0; i < lines.length; i++) {
         keep.push(false);
     }
@@ -961,7 +961,7 @@ export fn buildHunks(lines: []DiffLine, contextLines: int): []DiffHunk {
     return hunks;
 }
 
-fn countChanges(diff: FileDiff) {
+fn countChanges(diff: mut FileDiff) {
     diff.added = 0;
     diff.removed = 0;
     for hunk in diff.hunks {
@@ -1050,7 +1050,7 @@ export fn multiEditDiff(edits: MultiEditInput, currentContent: str | none, optio
 
     if !currentContent {
         diff.isUnanchored = true;
-        let lines: []DiffLine = [];
+        let lines: mut []DiffLine = [];
         for edit in edits.edits {
             for line in diffLines(edit.oldString, edit.newString) {
                 lines.push(line);
@@ -1139,7 +1139,7 @@ fn readFileIfPossible(path: str): str | none {
 // Renders a diff in unified format -- for copying to the clipboard, writing to
 // a patch file, or a terminal UI with no diff widget of its own.
 export fn unifiedDiff(diff: FileDiff): str {
-    let out: []str = [];
+    let out: mut []str = [];
     out.push("--- a/" + diff.path);
     out.push("+++ b/" + diff.path);
     for hunk in diff.hunks {

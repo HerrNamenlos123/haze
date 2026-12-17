@@ -175,7 +175,7 @@ fn themeColorValue(colors: json.Node | none, key: str): str | none {
 fn resolveBracketPalette(themeType: str, colors: json.Node | none): BracketPalette {
     let isLight = themeType == "light";
 
-    let levelColors: []Color = [];
+    let levelColors: mut []Color = [];
     for (let i = 0; i < 6; i++) {
         let resolved = defaultBracketColorHex(i, isLight);
         let fromTheme = themeColorValue(colors, f"editorBracketHighlight.foreground{i + 1}");
@@ -222,7 +222,7 @@ fn resolveBracketPalette(themeType: str, colors: json.Node | none): BracketPalet
 // not a refinement: which characters are brackets is a per-language
 // setting in VS Code, and inside one `.vue` file three different answers
 // apply.
-fn scanLineBrackets(line: String, tokens: []Token, stack: []int, out: []BracketToken, region: int) {
+fn scanLineBrackets(line: String, tokens: []Token, stack: mut []int, out: mut []BracketToken, region: int) {
     if region == BracketRegionNone {
         return;
     }

@@ -45,7 +45,7 @@ export ref struct Message {
     // The Anthropic `message.id`. Used to match a streamed placeholder to the
     // complete frame that later replaces it.
     betaMessageId: str = "";
-    blocks: []ContentBlock = [];
+    blocks: mut []mut ContentBlock = [];
     timestamp: int = 0;
 
     // The `Task`/`Agent` tool_use id this message belongs to; empty for the
@@ -138,7 +138,7 @@ export ref struct Message {
     // All text blocks joined -- what to copy, search or summarize.
     // ALLOCATES: builds a new string. Not for a per-frame path.
     fn text(): str {
-        let parts: []str = [];
+        let parts: mut []str = [];
         for block in this.blocks {
             if block.kind == BlockKind.Text {
                 parts.push(block.text);
@@ -149,7 +149,7 @@ export ref struct Message {
 
     // ALLOCATES.
     fn thinkingText(): str {
-        let parts: []str = [];
+        let parts: mut []str = [];
         for block in this.blocks {
             if block.kind == BlockKind.Thinking {
                 parts.push(block.text);
@@ -161,7 +161,7 @@ export ref struct Message {
     // ALLOCATES a new array. To walk them without one, iterate `blocks` and
     // test `kind` directly.
     fn toolCalls(): []ContentBlock {
-        let calls: []ContentBlock = [];
+        let calls: mut []ContentBlock = [];
         for block in this.blocks {
             if block.kind == BlockKind.ToolUse || block.kind == BlockKind.ServerToolUse {
                 calls.push(block);
@@ -199,7 +199,7 @@ export ref struct Message {
 // grows the one the UI is drawing.
 export ref struct StreamAssembler {
     key: str = "";
-    message: Message | none = none;
+    message: mut Message | none = none;
     betaMessageId: str = "";
 
     // Deltas received but not yet merged into the block's text.
@@ -210,7 +210,7 @@ export ref struct StreamAssembler {
     // `flushStreaming`. One read from the pipe usually carries a dozen of
     // them, so this turns a dozen copies of the growing message into one.
     pendingIndex: int = -1;
-    pendingParts: []str = [];
+    pendingParts: mut []str = [];
 }
 
 export ref struct ContextUsage {
@@ -256,7 +256,7 @@ export ref struct TodoItem {
 }
 
 export ref struct Conversation {
-    messages: []Message = [];
+    messages: mut []Message = [];
 
     sessionId: str = "";
     cwd: str = "";
@@ -272,12 +272,12 @@ export ref struct Conversation {
     // Non-empty during a long-running phase, e.g. "compacting".
     status: str = "";
 
-    usage: ContextUsage = {};
+    usage: mut ContextUsage = {};
     // Live estimate while the model is thinking, before any usage is reported.
     thinkingTokens: int = 0;
 
     todos: []TodoItem = [];
-    subagentTasks: []TaskInfo = [];
+    subagentTasks: mut []mut TaskInfo = [];
     rateLimit: RateLimitInfo | none = none;
 
     // Suggested next prompt the CLI offered, shown as ghost text.
@@ -286,9 +286,9 @@ export ref struct Conversation {
     // The most recent error text, cleared when the next turn starts.
     lastError: str = "";
 
-    _assemblers: []StreamAssembler = [];
+    _assemblers: mut []mut StreamAssembler = [];
     // A compact boundary whose summary message has not arrived yet.
-    _pendingCompact: Message | none = none;
+    _pendingCompact: mut Message | none = none;
     // Where replayed history should be inserted, so a resumed session's
     // messages land in order instead of after everything already shown.
     _replayInsertIndex: int = 0;
@@ -352,20 +352,20 @@ export ref struct Conversation {
 
     // Every message enters the list through here, so no path can forget to
     // stamp a slot.
-    mut fn appendMessage(message: Message) {
+    mut fn appendMessage(message: mut Message) {
         message.slot = this._nextSlot;
         this._nextSlot = this._nextSlot + 1;
         this.messages.push(message);
     }
 
     mut fn reset() {
-        let messages: []Message = [];
+        let messages: mut []Message = [];
         this.messages = messages;
-        let assemblers: []StreamAssembler = [];
+        let assemblers: mut []mut StreamAssembler = [];
         this._assemblers = assemblers;
         let todos: []TodoItem = [];
         this.todos = todos;
-        let tasks: []TaskInfo = [];
+        let tasks: mut []mut TaskInfo = [];
         this.subagentTasks = tasks;
         this.usage = ContextUsage {};
         this.thinkingTokens = 0;
@@ -602,7 +602,7 @@ export ref struct Conversation {
         }
     }
 
-    mut fn replaceMessage(oldMessage: Message, newMessage: Message) {
+    mut fn replaceMessage(oldMessage: Message, newMessage: mut Message) {
         for (let i = 0; i < this.messages.length; i++) {
             if this.messages[i].slot == oldMessage.slot {
                 newMessage.slot = oldMessage.slot;
@@ -617,7 +617,7 @@ export ref struct Conversation {
         if uuids.length == 0 {
             return;
         }
-        let remaining: []Message = [];
+        let remaining: mut []Message = [];
         for message in this.messages {
             let drop = false;
             for uuid in uuids {
@@ -642,7 +642,7 @@ export ref struct Conversation {
             if !input {
                 continue;
             }
-            let todos: []TodoItem = [];
+            let todos: mut []TodoItem = [];
             for entry in getArray(input, "todos") {
                 todos.push(TodoItem {
                     content: getStringOr(entry, "content", ""),
@@ -727,14 +727,14 @@ export ref struct Conversation {
         return false;
     }
 
-    mut fn insertAt(index: int, message: Message) {
+    mut fn insertAt(index: int, message: mut Message) {
         message.slot = this._nextSlot;
         this._nextSlot = this._nextSlot + 1;
         if index < 0 || index >= this.messages.length {
             this.messages.push(message);
             return;
         }
-        let rebuilt: []Message = [];
+        let rebuilt: mut []Message = [];
         for (let i = 0; i < this.messages.length; i++) {
             if i == index {
                 rebuilt.push(message);
@@ -827,7 +827,7 @@ export ref struct Conversation {
             this.lastError = result.text;
         }
 
-        let tasks: []TaskInfo = [];
+        let tasks: mut []mut TaskInfo = [];
         this.subagentTasks = tasks;
         this._replayInsertIndex = this.messages.length;
     }
@@ -876,7 +876,7 @@ export ref struct Conversation {
 
     // ── stream_event ───────────────────────────────────────────────────
 
-    mut fn assemblerFor(key: str): StreamAssembler {
+    mut fn assemblerFor(key: str): mut StreamAssembler {
         for assembler in this._assemblers {
             if assembler.key == key {
                 return assembler;
@@ -1012,7 +1012,7 @@ export ref struct Conversation {
     // Places a block at `index`, filling any gap with placeholders. The CLI
     // numbers blocks by position in the final message, and a client that
     // simply appended would misplace them if one ever arrived out of order.
-    fn setBlockAt(message: Message, index: int, block: ContentBlock) {
+    fn setBlockAt(message: Message, index: int, block: mut ContentBlock) {
         if index < 0 {
             message.blocks.push(block);
             return;
@@ -1050,7 +1050,7 @@ export ref struct Conversation {
     // The messages worth drawing, in order.
     // ALLOCATES a new array; prefer `isVisible()` in a render loop.
     fn visibleMessages(): []Message {
-        let visible: []Message = [];
+        let visible: mut []Message = [];
         for message in this.messages {
             if this.isVisible(message) {
                 visible.push(message);
@@ -1063,7 +1063,7 @@ export ref struct Conversation {
     // everything between two of these into one collapsible exchange.
     // ALLOCATES; `messages[i].isUserPrompt()` is the allocation-free test.
     fn turnStarts(): []int {
-        let starts: []int = [];
+        let starts: mut []int = [];
         for (let i = 0; i < this.messages.length; i++) {
             if this.messages[i].isUserPrompt() {
                 starts.push(i);
@@ -1118,7 +1118,7 @@ export ref struct Conversation {
 
     // Tool calls still waiting for an answer. ALLOCATES.
     fn runningToolCalls(): []ContentBlock {
-        let running: []ContentBlock = [];
+        let running: mut []ContentBlock = [];
         for message in this.messages {
             for block in message.blocks {
                 if block.kind != BlockKind.ToolUse && block.kind != BlockKind.ServerToolUse {
@@ -1138,7 +1138,7 @@ export ref struct Conversation {
 
 // Records one delta against the block it belongs to. Switching blocks mid-poll
 // flushes the previous one, so parts never mix.
-fn queueDelta(assembler: StreamAssembler, index: int, text: str) {
+fn queueDelta(assembler: mut StreamAssembler, index: int, text: str) {
     if text.length == 0 {
         return;
     }
@@ -1151,7 +1151,7 @@ fn queueDelta(assembler: StreamAssembler, index: int, text: str) {
 
 // Merges the buffered deltas into their block: one concatenation, however many
 // deltas arrived.
-fn flushAssembler(assembler: StreamAssembler) {
+fn flushAssembler(assembler: mut StreamAssembler) {
     if assembler.pendingIndex < 0 || assembler.pendingParts.length == 0 {
         return;
     }

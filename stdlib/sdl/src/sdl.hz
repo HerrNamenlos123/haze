@@ -36,9 +36,9 @@ namespace ffi {
 	extern C fn haze_sdl_destroyWindow(window: SDL_Window): void :: final;
 	extern C fn haze_sdl_windowShouldClose(window: SDL_Window): bool :: final;
 	extern C fn haze_sdl_setWindowShouldClose(window: SDL_Window, value: bool): void :: final;
-	// Dispatches every queued event through the trampolines below, each under
-	// `ctx`: the context of the Haze code that polls.
-	extern C fn haze_sdl_pollEvents(ctx: Context): void :: final;
+	// Dispatches every queued event through the trampolines below, each with
+	// the context of the Haze code that polls.
+	extern C fn haze_sdl_pollEvents(): void :: final, context;
 	extern C fn haze_sdl_waitEventTimeout(timeoutMs: i32): void :: final;
 	extern C fn haze_sdl_makeContextCurrent(window: SDL_Window): bool :: final;
 	extern C fn haze_sdl_swapBuffers(window: SDL_Window): void :: final;
@@ -98,13 +98,13 @@ namespace ffi {
 	extern C fn haze_sdl_setCursor(index: i32): void :: final;
 
 	// Event trampoline registration (private to ffi namespace — SDL headers not available outside)
-	extern C type HazeSdlKeyFn = extern C (ctx: Context, userdata: cptr, scancode: i32, repeat: bool) -> void :: final;
-	extern C type HazeSdlResizeFn = extern C (ctx: Context, userdata: cptr, width: i32, height: i32) -> void :: final;
-	extern C type HazeSdlMouseMoveFn = extern C (ctx: Context, userdata: cptr, x: f32, y: f32) -> void :: final;
-	extern C type HazeSdlMouseButtonFn = extern C (ctx: Context, userdata: cptr, button: i32, x: f32, y: f32) -> void :: final;
-	extern C type HazeSdlMouseWheelFn = extern C (ctx: Context, userdata: cptr, x: f32, y: f32, mouseX: f32, mouseY: f32) -> void :: final;
-	extern C type HazeSdlTextInputFn = extern C (ctx: Context, userdata: cptr, text: ccstr) -> void :: final;
-	extern C type HazeSdlPointerFn = extern C (ctx: Context, userdata: cptr, kind: i32, device: i32, id: i64, x: f32, y: f32, pressure: f32, buttons: i32) -> void :: final;
+	extern C type HazeSdlKeyFn = (userdata: cptr, scancode: i32, repeat: bool) -> void :: final;
+	extern C type HazeSdlResizeFn = (userdata: cptr, width: i32, height: i32) -> void :: final;
+	extern C type HazeSdlMouseMoveFn = (userdata: cptr, x: f32, y: f32) -> void :: final;
+	extern C type HazeSdlMouseButtonFn = (userdata: cptr, button: i32, x: f32, y: f32) -> void :: final;
+	extern C type HazeSdlMouseWheelFn = (userdata: cptr, x: f32, y: f32, mouseX: f32, mouseY: f32) -> void :: final;
+	extern C type HazeSdlTextInputFn = (userdata: cptr, text: ccstr) -> void :: final;
+	extern C type HazeSdlPointerFn = (userdata: cptr, kind: i32, device: i32, id: i64, x: f32, y: f32, pressure: f32, buttons: i32) -> void :: final;
 
 	extern C noemit struct haze_sdl_trampolines_t {
 		keyDown: HazeSdlKeyFn;
@@ -193,7 +193,7 @@ namespace ffi {
 	}
 
 	export fn pollEvents() {
-		haze_sdl_pollEvents(context);
+		haze_sdl_pollEvents();
 	}
 
 	export fn waitEventTimeout(timeoutMs: i32) {
@@ -526,125 +526,105 @@ export fn setCursor(index: int): void {
 // C-side event trampoline functions (called by sdl_impl.c)
 // ---------------------------------------------------------------------------
 //
-// `extern C`, because C calls them, and C carries no context: each is handed
-// the context of the Haze code polling events (haze_sdl_pollEvents) and runs
-// the window's handlers under it.
+// `extern C`, because C calls them: C hands each the context of the Haze code
+// polling events (haze_sdl_pollEvents), and the window's handlers run with it.
 
-extern C fn hazeKeyDownDispatch(ctx: Context, userdata: cptr, scancode: i32, repeat: bool): void :: final {
+extern C fn hazeKeyDownDispatch(userdata: cptr, scancode: i32, repeat: bool): void :: final {
 	do unsafe {
 		let window: Window = uninitialized;
 		__c__("window = userdata;");
-		Context.init(ctx, () => {
-			let e = KeyEvent { key: scancodeToKey(scancode), repeat: repeat, modifiers: getModifiers() };
-			window.dispatchKeyDown(e);
-		});
+		let e = KeyEvent { key: scancodeToKey(scancode), repeat: repeat, modifiers: getModifiers() };
+		window.dispatchKeyDown(e);
 	};
 }
 
-extern C fn hazeKeyUpDispatch(ctx: Context, userdata: cptr, scancode: i32, repeat: bool): void :: final {
+extern C fn hazeKeyUpDispatch(userdata: cptr, scancode: i32, repeat: bool): void :: final {
 	do unsafe {
 		let window: Window = uninitialized;
 		__c__("window = userdata;");
-		Context.init(ctx, () => {
-			let e = KeyEvent { key: scancodeToKey(scancode), repeat: repeat, modifiers: getModifiers() };
-			window.dispatchKeyUp(e);
-		});
+		let e = KeyEvent { key: scancodeToKey(scancode), repeat: repeat, modifiers: getModifiers() };
+		window.dispatchKeyUp(e);
 	};
 }
 
-extern C fn hazeResizeDispatch(ctx: Context, userdata: cptr, width: i32, height: i32): void :: final {
+extern C fn hazeResizeDispatch(userdata: cptr, width: i32, height: i32): void :: final {
 	do unsafe {
 		let window: Window = uninitialized;
 		__c__("window = userdata;");
-		Context.init(ctx, () => {
-			let e = ResizeEvent { width: width as int, height: height as int };
-			window.dispatchResize(e);
-		});
+		let e = ResizeEvent { width: width as int, height: height as int };
+		window.dispatchResize(e);
 	};
 }
 
-extern C fn hazeMouseMoveDispatch(ctx: Context, userdata: cptr, x: f32, y: f32): void :: final {
+extern C fn hazeMouseMoveDispatch(userdata: cptr, x: f32, y: f32): void :: final {
 	do unsafe {
 		let window: Window = uninitialized;
 		__c__("window = userdata;");
-		Context.init(ctx, () => {
-			let e = MouseMoveEvent { pos: Vec2(x as real, y as real), modifiers: getModifiers() };
-			window.dispatchMouseMove(e);
-		});
+		let e = MouseMoveEvent { pos: Vec2(x as real, y as real), modifiers: getModifiers() };
+		window.dispatchMouseMove(e);
 	};
 }
 
-extern C fn hazeMouseDownDispatch(ctx: Context, userdata: cptr, button: i32, x: f32, y: f32): void :: final {
+extern C fn hazeMouseDownDispatch(userdata: cptr, button: i32, x: f32, y: f32): void :: final {
 	do unsafe {
 		let window: Window = uninitialized;
 		__c__("window = userdata;");
-		Context.init(ctx, () => {
-			let e = MouseButtonEvent { button: button as int, pos: Vec2(x as real, y as real), modifiers: getModifiers() };
-			window.dispatchMouseDown(e);
-		});
+		let e = MouseButtonEvent { button: button as int, pos: Vec2(x as real, y as real), modifiers: getModifiers() };
+		window.dispatchMouseDown(e);
 	};
 }
 
-extern C fn hazeMouseUpDispatch(ctx: Context, userdata: cptr, button: i32, x: f32, y: f32): void :: final {
+extern C fn hazeMouseUpDispatch(userdata: cptr, button: i32, x: f32, y: f32): void :: final {
 	do unsafe {
 		let window: Window = uninitialized;
 		__c__("window = userdata;");
-		Context.init(ctx, () => {
-			let e = MouseButtonEvent { button: button as int, pos: Vec2(x as real, y as real), modifiers: getModifiers() };
-			window.dispatchMouseUp(e);
-		});
+		let e = MouseButtonEvent { button: button as int, pos: Vec2(x as real, y as real), modifiers: getModifiers() };
+		window.dispatchMouseUp(e);
 	};
 }
 
-extern C fn hazeMouseWheelDispatch(ctx: Context, userdata: cptr, x: f32, y: f32, mouseX: f32, mouseY: f32): void :: final {
+extern C fn hazeMouseWheelDispatch(userdata: cptr, x: f32, y: f32, mouseX: f32, mouseY: f32): void :: final {
 	do unsafe {
 		let window: Window = uninitialized;
 		__c__("window = userdata;");
-		Context.init(ctx, () => {
-			let e = MouseWheelEvent { delta: Vec2(x as real, y as real), pos: Vec2(mouseX as real, mouseY as real), modifiers: getModifiers() };
-			window.dispatchMouseWheel(e);
-		});
+		let e = MouseWheelEvent { delta: Vec2(x as real, y as real), pos: Vec2(mouseX as real, mouseY as real), modifiers: getModifiers() };
+		window.dispatchMouseWheel(e);
 	};
 }
 
-extern C fn hazePointerDispatch(ctx: Context, userdata: cptr, kind: i32, device: i32, id: i64, x: f32, y: f32, pressure: f32, buttons: i32): void :: final {
+extern C fn hazePointerDispatch(userdata: cptr, kind: i32, device: i32, id: i64, x: f32, y: f32, pressure: f32, buttons: i32): void :: final {
 	do unsafe {
 		let window: Window = uninitialized;
 		__c__("window = userdata;");
-		Context.init(ctx, () => {
-			// Numbering fixed by the C side (see haze_sdl_dispatch_pointer).
-			let eventKind = PointerEventKind.Move;
-			if kind == 0 { eventKind = PointerEventKind.Down; }
-			else if kind == 1 { eventKind = PointerEventKind.Up; }
-			else if kind == 3 { eventKind = PointerEventKind.Cancel; }
-			let e = PointerEvent {
-				kind: eventKind,
-				device: device == 1 ? PointerDevice.Pen : PointerDevice.Touch,
-				id: id as int,
-				pos: Vec2(x as real, y as real),
-				pressure: pressure as real,
-				buttons: buttons as int,
-				modifiers: getModifiers(),
-			};
-			window.dispatchPointer(e);
-		});
+		// Numbering fixed by the C side (see haze_sdl_dispatch_pointer).
+		let eventKind = PointerEventKind.Move;
+		if kind == 0 { eventKind = PointerEventKind.Down; }
+		else if kind == 1 { eventKind = PointerEventKind.Up; }
+		else if kind == 3 { eventKind = PointerEventKind.Cancel; }
+		let e = PointerEvent {
+			kind: eventKind,
+			device: device == 1 ? PointerDevice.Pen : PointerDevice.Touch,
+			id: id as int,
+			pos: Vec2(x as real, y as real),
+			pressure: pressure as real,
+			buttons: buttons as int,
+			modifiers: getModifiers(),
+		};
+		window.dispatchPointer(e);
 	};
 }
 
-extern C fn hazeTextInputDispatch(ctx: Context, userdata: cptr, text: ccstr): void :: final {
+extern C fn hazeTextInputDispatch(userdata: cptr, text: ccstr): void :: final {
 	do unsafe {
 		let window: Window = uninitialized;
 		__c__("window = userdata;");
 		// hzstd_cstr_dup only reads its argument (to copy it) despite taking
-		// a non-const char*, so dropping the const here is safe. Copied out here,
-		// not inside the closure below: inline C cannot name a capture.
+		// a non-const char*, so dropping the const here is safe.
 		let mutableText: cstr = uninitialized;
 		__c__("mutableText = (char*)text;");
 		let copied = ffi.hzstd_cstr_dup(mutableText);
-		Context.init(ctx, () => {
-			let e = TextInputEvent { text: copied };
-			window.dispatchTextInput(e);
-		});
+		let e = TextInputEvent { text: copied };
+		window.dispatchTextInput(e);
 	};
 }
 
@@ -653,15 +633,15 @@ export ref struct Window {
 
 	// Event handler storage
 	nextHandlerId: int = 0;
-	keyDownHandlers: []KeyHandler = [];
-	keyUpHandlers: []KeyHandler = [];
-	resizeHandlers: []ResizeHandler = [];
-	mouseMoveHandlers: []MouseMoveHandler = [];
-	mouseDownHandlers: []MouseButtonHandler = [];
-	mouseUpHandlers: []MouseButtonHandler = [];
-	textInputHandlers: []TextInputHandler = [];
-	mouseWheelHandlers: []MouseWheelHandler = [];
-	pointerHandlers: []PointerHandler = [];
+	keyDownHandlers: mut []KeyHandler = [];
+	keyUpHandlers: mut []KeyHandler = [];
+	resizeHandlers: mut []ResizeHandler = [];
+	mouseMoveHandlers: mut []MouseMoveHandler = [];
+	mouseDownHandlers: mut []MouseButtonHandler = [];
+	mouseUpHandlers: mut []MouseButtonHandler = [];
+	textInputHandlers: mut []TextInputHandler = [];
+	mouseWheelHandlers: mut []MouseWheelHandler = [];
+	pointerHandlers: mut []PointerHandler = [];
 
 	fn makeContextCurrent() {
 		ffi.makeContextCurrent(this.handle);
@@ -916,56 +896,56 @@ export ref struct Window {
 
 	// --- Event handler registration ---
 
-	fn onKeyDown(cb: KeyEventCallback): int {
+	mut fn onKeyDown(cb: KeyEventCallback): int {
 		let id = this.nextHandlerId;
 		this.nextHandlerId = id + 1;
 		this.keyDownHandlers.push(KeyHandler { id: id, callback: cb });
 		return id;
 	}
 
-	fn onKeyUp(cb: KeyEventCallback): int {
+	mut fn onKeyUp(cb: KeyEventCallback): int {
 		let id = this.nextHandlerId;
 		this.nextHandlerId = id + 1;
 		this.keyUpHandlers.push(KeyHandler { id: id, callback: cb });
 		return id;
 	}
 
-	fn onResize(cb: ResizeEventCallback): int {
+	mut fn onResize(cb: ResizeEventCallback): int {
 		let id = this.nextHandlerId;
 		this.nextHandlerId = id + 1;
 		this.resizeHandlers.push(ResizeHandler { id: id, callback: cb });
 		return id;
 	}
 
-	fn onMouseMove(cb: MouseMoveEventCallback): int {
+	mut fn onMouseMove(cb: MouseMoveEventCallback): int {
 		let id = this.nextHandlerId;
 		this.nextHandlerId = id + 1;
 		this.mouseMoveHandlers.push(MouseMoveHandler { id: id, callback: cb });
 		return id;
 	}
 
-	fn onMouseDown(cb: MouseButtonEventCallback): int {
+	mut fn onMouseDown(cb: MouseButtonEventCallback): int {
 		let id = this.nextHandlerId;
 		this.nextHandlerId = id + 1;
 		this.mouseDownHandlers.push(MouseButtonHandler { id: id, callback: cb });
 		return id;
 	}
 
-	fn onMouseUp(cb: MouseButtonEventCallback): int {
+	mut fn onMouseUp(cb: MouseButtonEventCallback): int {
 		let id = this.nextHandlerId;
 		this.nextHandlerId = id + 1;
 		this.mouseUpHandlers.push(MouseButtonHandler { id: id, callback: cb });
 		return id;
 	}
 
-	fn onMouseWheel(cb: MouseWheelEventCallback): int {
+	mut fn onMouseWheel(cb: MouseWheelEventCallback): int {
 		let id = this.nextHandlerId;
 		this.nextHandlerId = id + 1;
 		this.mouseWheelHandlers.push(MouseWheelHandler { id: id, callback: cb });
 		return id;
 	}
 
-	fn onTextInput(cb: TextInputEventCallback): int {
+	mut fn onTextInput(cb: TextInputEventCallback): int {
 		let id = this.nextHandlerId;
 		this.nextHandlerId = id + 1;
 		this.textInputHandlers.push(TextInputHandler { id: id, callback: cb });
@@ -973,7 +953,7 @@ export ref struct Window {
 	}
 
 	// Pen and touch -- see PointerEvent.
-	fn onPointer(cb: PointerEventCallback): int {
+	mut fn onPointer(cb: PointerEventCallback): int {
 		let id = this.nextHandlerId;
 		this.nextHandlerId = id + 1;
 		this.pointerHandlers.push(PointerHandler { id: id, callback: cb });
@@ -1206,7 +1186,7 @@ export fn applicationPlacesWindows(): bool {
 // without the taskbar, dock or panels -- the primary display first. Empty if
 // SDL knows of no display.
 export fn displayWorkAreas(): []Rect {
-	let result: []Rect = [];
+	let result: mut []Rect = [];
 	let count = ffi.haze_sdl_getDisplayCount();
 	for (let i = 0 as i32; i < count; i++) {
 		let area = rectFromSdl(ffi.haze_sdl_getDisplayWorkArea(i));
@@ -1284,7 +1264,7 @@ export fn createWindow(config: WindowConfig): Result<mut Window, str> {
 		x = position.x as i32;
 		y = position.y as i32;
 	}
-	const handle = ffi.createWindow(config.size.width, config.size.height, config.title, config.noApi, config.borderless, config.hidden, positioned, x, y, config.maximized);
+	let handle = ffi.createWindow(config.size.width, config.size.height, config.title, config.noApi, config.borderless, config.hidden, positioned, x, y, config.maximized);
 	if !handle {
 		return Result<mut Window, str>.Err(ffi.getError());
 	}

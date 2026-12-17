@@ -209,7 +209,7 @@ fn completionScore(query: str, candidate: str): int {
 // Which bytes of `candidate` the query matched, for highlighting. The same
 // walk completionScore made, so the highlight never disagrees with the order.
 fn completionMatchPositions(query: str, candidate: str): []int {
-    let positions: []int = [];
+    let positions: mut []int = [];
     let start = completionBestStart(query, candidate);
     if start < 0 || query.length == 0 {
         return positions;
@@ -248,7 +248,7 @@ ref struct RankedCompletion {
 // The entries `query` matches, best first, as indices into `entries`: by
 // match score, then by tsserver's sortText, then by name -- VS Code's order.
 fn rankCompletions(entries: []CompletionEntry, query: str): []int {
-    let ranked: []RankedCompletion = [];
+    let ranked: mut []RankedCompletion = [];
     for entry, index in entries {
         let score = completionScore(query, entry.filterText);
         if score >= 0 {
@@ -267,7 +267,7 @@ fn rankCompletions(entries: []CompletionEntry, query: str): []int {
         }
         return compareBytes(entryA.name, entryB.name);
     });
-    let order: []int = [];
+    let order: mut []int = [];
     for item in ranked {
         order.push(item.index);
     }
@@ -370,7 +370,7 @@ export ref struct CompletionRun {
 // `label` cut into runs at the characters `query` matched, which VS Code
 // draws in its highlight colour so the reason a row is listed is visible.
 fn completionLabelRuns(query: str, label: str, plainColor: str, matchColor: str): []CompletionRun {
-    let runs: []CompletionRun = [];
+    let runs: mut []CompletionRun = [];
     let positions = completionMatchPositions(query, label);
     let next = 0;
     let runStart = 0;

@@ -143,7 +143,7 @@ let lastWalkUsage = (): ArenaUsage => ArenaUsage {
 
 // Whether the vault was walked in this Workspace: the background walk (below)
 // runs once, and not at all after any other walk.
-let backgroundWalked: ref Box<bool> = { value: false };
+let backgroundWalked: mut ref Box<bool> = { value: false };
 
 // A finished walk's index, into the cache: written (to the cache's file, and
 // so to every other instance) only when it differs from the one there.
@@ -217,7 +217,7 @@ let treeIndex = computed((): VaultIndex => {
 // and spread over the frames after, a short step each, so it never holds a
 // frame up. Once per Workspace.
 const INDEX_WALK_STEP_SECONDS = 0.002;
-let backgroundWalk: ref Box<VaultWalk | none> = { value: none };
+let backgroundWalk: mut ref Box<mut VaultWalk | none> = { value: none };
 ui.onFrame(() => {
     if backgroundWalked.value { return; }
     if let walk = backgroundWalk.value {
@@ -252,7 +252,7 @@ if props.revealOnMount.length > 0 {
 // A line under the tree saying what did not work, for a while.
 const NOTICE_SECONDS = 6.0;
 let notice = reactive<str>("");
-let noticeUntil: ref Box<real> = { value: 0.0 };
+let noticeUntil: mut ref Box<real> = { value: 0.0 };
 let showNotice = (text: str) => {
     notice := text;
     noticeUntil.value = ui.now() + NOTICE_SECONDS;
@@ -297,7 +297,7 @@ let menuFolder = (request: TreeMenuRequest): str => {
 };
 
 let menuItems = computed((): []MenuItem => {
-    let items: []MenuItem = [];
+    let items: mut []MenuItem = [];
     let request = rx.get(menuRequest);
     if !request { return items; }
     items.push(MenuItem { key: "note", label: "New note", icon: "new-file" });

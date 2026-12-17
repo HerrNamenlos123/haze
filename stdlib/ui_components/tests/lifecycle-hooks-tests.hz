@@ -13,7 +13,7 @@ import ui_elements
 ref struct TestArgs {}
 
 ref struct State {
-    log: []str = [];
+    log: mut []str = [];
     failures: int = 0;
     checks: int = 0;
 
@@ -41,7 +41,7 @@ fn main(): int {
     let show = rx.reactive<bool>(true);
 
     let ui = ui_components.UIContext({
-        ui: (ctx: ui_components.UIContext) => {
+        ui: (ctx: mut ui_components.UIContext) => {
             ctx.defineComponent(0, {} as TestArgs, (app: ui_components.InstanceData<TestArgs>) => {
                 return (): ui_components.DivProps => {
                     if rx.get(show) {

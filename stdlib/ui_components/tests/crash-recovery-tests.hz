@@ -133,17 +133,17 @@ fn main(): int {
     let templateBoom = rx.reactive<bool>(false);
     let showUnmounter = rx.reactive<bool>(true);
 
-    let appRef: ui_components.ElementRef<ui_elements.DivElement> =
+    let appRef: mut ui_components.ElementRef<ui_elements.DivElement> =
         rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
-    let crasherRootRef: ui_components.ElementRef<ui_elements.DivElement> =
+    let crasherRootRef: mut ui_components.ElementRef<ui_elements.DivElement> =
         rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
-    let targetRef: ui_components.ElementRef<ui_elements.DivElement> =
+    let targetRef: mut ui_components.ElementRef<ui_elements.DivElement> =
         rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
 
-    let edges: []ui_components.PointerEdge = [];
+    let edges: mut []ui_components.PointerEdge = [];
 
     let ui = ui_components.UIContext({
-        ui: (ctx: ui_components.UIContext) => {
+        ui: (ctx: mut ui_components.UIContext) => {
             ctx.defineComponent(0, {} as TestArgs, (app: ui_components.InstanceData<TestArgs>) => {
                 return (): ui_components.DivProps => {
 
@@ -287,7 +287,7 @@ fn main(): int {
             middleHeld: (): bool => { return false; },
             rightHeld: (): bool => { return false; },
             edgesThisFrame: (): []ui_components.PointerEdge => {
-                let out: []ui_components.PointerEdge = [];
+                let out: mut []ui_components.PointerEdge = [];
                 for e in edges { out.push(e); }
                 edges.clear();
                 return out;

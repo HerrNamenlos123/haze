@@ -95,10 +95,10 @@ ref struct Sheet {
 
 ref struct Recorder {
     skipAttribute: "test.skip" = "test.skip";
-    log: []str = [];
+    log: mut []str = [];
     copies: bool = false;
 
-    fn writePrimitive<T>(value: T) {
+    mut fn writePrimitive<T>(value: T) {
         if comptime T is Bytes {
             this.log.push(f"prim Bytes {value.length}");
         }
@@ -106,43 +106,43 @@ ref struct Recorder {
             this.log.push(f"prim {traverse.typeName<T>()} {value}");
         }
     }
-    fn writeLiteral<T>() { this.log.push(f"literal {T.literalValue}"); }
-    fn beginStruct<T>() { this.log.push(f"struct {traverse.typeName<T>()}"); }
-    fn endStruct<T>() { this.log.push(f"/struct {traverse.typeName<T>()}"); }
-    fn beginField<T>(name: str, index: int) { this.log.push(f"field {name} {index}"); }
-    fn endField<T>(name: str, index: int) { this.log.push(f"/field {name}"); }
-    fn beginArray<T>(length: int) { this.log.push(f"array {length}"); }
-    fn endArray<T>() { this.log.push("/array"); }
-    fn beginVariant<T, V>(index: int) { this.log.push(f"variant {index} {traverse.typeName<V>()}"); }
-    fn endVariant<T, V>(index: int) { this.log.push(f"/variant {index}"); }
+    mut fn writeLiteral<T>() { this.log.push(f"literal {T.literalValue}"); }
+    mut fn beginStruct<T>() { this.log.push(f"struct {traverse.typeName<T>()}"); }
+    mut fn endStruct<T>() { this.log.push(f"/struct {traverse.typeName<T>()}"); }
+    mut fn beginField<T>(name: str, index: int) { this.log.push(f"field {name} {index}"); }
+    mut fn endField<T>(name: str, index: int) { this.log.push(f"/field {name}"); }
+    mut fn beginArray<T>(length: int) { this.log.push(f"array {length}"); }
+    mut fn endArray<T>() { this.log.push("/array"); }
+    mut fn beginVariant<T, V>(index: int) { this.log.push(f"variant {index} {traverse.typeName<V>()}"); }
+    mut fn endVariant<T, V>(index: int) { this.log.push(f"/variant {index}"); }
     fn writesPlain<T>(): bool { return this.copies; }
-    fn writePlain<T>(memory: RawMemory, count: int) { this.log.push(f"plain {traverse.typeName<T>()} x{count} {memory.length} bytes"); }
+    mut fn writePlain<T>(memory: RawMemory, count: int) { this.log.push(f"plain {traverse.typeName<T>()} x{count} {memory.length} bytes"); }
 
-    fn describePrimitive<T>(): int { this.log.push(f"d prim {traverse.typeName<T>()}"); return 1; }
-    fn describeLiteral<T>(): int { this.log.push(f"d literal {T.literalValue}"); return 2; }
-    fn describeNone(): int { this.log.push("d none"); return 3; }
-    fn describeStruct<T>(): int { this.log.push(f"d struct {traverse.typeName<T>()}"); return 4; }
-    fn describeField<T, FieldType>(id: int, name: str, index: int) {
+    mut fn describePrimitive<T>(): int { this.log.push(f"d prim {traverse.typeName<T>()}"); return 1; }
+    mut fn describeLiteral<T>(): int { this.log.push(f"d literal {T.literalValue}"); return 2; }
+    mut fn describeNone(): int { this.log.push("d none"); return 3; }
+    mut fn describeStruct<T>(): int { this.log.push(f"d struct {traverse.typeName<T>()}"); return 4; }
+    mut fn describeField<T, FieldType>(id: int, name: str, index: int) {
         this.log.push(f"d field {name} {index}");
-        traverse.describe<Recorder, FieldType>(this);
+        traverse.describe<mut Recorder, FieldType>(this);
     }
-    fn endDescribeStruct<T>(id: int) { this.log.push(f"d /struct {traverse.typeName<T>()}"); }
-    fn describeArray<T, Element>(): int {
+    mut fn endDescribeStruct<T>(id: int) { this.log.push(f"d /struct {traverse.typeName<T>()}"); }
+    mut fn describeArray<T, Element>(): int {
         this.log.push("d array");
-        traverse.describe<Recorder, Element>(this);
+        traverse.describe<mut Recorder, Element>(this);
         return 5;
     }
-    fn describeFixedArray<T, Element>(length: int): int {
+    mut fn describeFixedArray<T, Element>(length: int): int {
         this.log.push(f"d fixed {length}");
-        traverse.describe<Recorder, Element>(this);
+        traverse.describe<mut Recorder, Element>(this);
         return 6;
     }
-    fn describeUnion<T>(): int { this.log.push("d union"); return 7; }
-    fn describeVariant<T, V>(id: int, index: int) {
+    mut fn describeUnion<T>(): int { this.log.push("d union"); return 7; }
+    mut fn describeVariant<T, V>(id: int, index: int) {
         this.log.push(f"d variant {index}");
-        traverse.describe<Recorder, V>(this);
+        traverse.describe<mut Recorder, V>(this);
     }
-    fn endDescribeUnion<T>(id: int) { this.log.push("d /union"); }
+    mut fn endDescribeUnion<T>(id: int) { this.log.push("d /union"); }
 }
 
 fn u16of(n: int): u16 {
@@ -180,9 +180,9 @@ fn testHookSequence() {
         width: 0.25,
         box: Box { left: 1.0, top: 2.0 },
     };
-    let shapes: []Shape = [line];
+    let shapes: mut []Shape = [line];
     let r = Recorder {};
-    traverse.write<Recorder, []Shape>(r, shapes);
+    traverse.write<mut Recorder, []Shape>(r, shapes);
     let expected = "array 1\n"
         + f"variant {variantOf(line)} Line\n"
         + "struct Line\n"
@@ -209,14 +209,14 @@ fn testHookSequence() {
 
     // With plain copies allowed: the points array is one call, Box one more.
     let p = Recorder { copies: true };
-    traverse.write<Recorder, Line>(p, line);
+    traverse.write<mut Recorder, Line>(p, line);
     let text = joined(p.log);
     check("plain array is one call", text.contains("array 1\nplain Point x1 24 bytes\n/array\n"));
     check("plain struct is one call", text.contains(f"variant {boxVariantIndex()} Box\nplain Box x1 16 bytes\n"));
     check("skipped field is never walked", !text.contains("tessellated"));
 
     let d = Recorder {};
-    traverse.describe<Recorder, Line>(d);
+    traverse.describe<mut Recorder, Line>(d);
     let described = joined(d.log);
     let expectedDescribe = "d struct Line\n"
         + "d field variant 0\nd literal Line\n"
@@ -265,17 +265,17 @@ ref struct Tagged {
     copies: bool = false;
     out: ByteBuffer;
     // Where each open struct's count and each open field's size are.
-    starts: []int = [];
-    counts: []int = [];
+    starts: mut []int = [];
+    counts: mut []int = [];
     plainCalls: int = 0;
     primitiveCalls: int = 0;
 
     // Reading.
     input: BinaryReader;
-    remaining: []int = [];
+    remaining: mut []int = [];
     failure: str = "";
 
-    fn writePrimitive<T>(value: T) {
+    mut fn writePrimitive<T>(value: T) {
         this.primitiveCalls = this.primitiveCalls + 1;
         if comptime T is bool { this.out.push(value ? 1 as u8 : 0 as u8); }
         else if comptime T is i8 { this.out.pushI8(value); }
@@ -293,49 +293,49 @@ ref struct Tagged {
         else { static_assert(false, "unsupported"); }
     }
     fn writeLiteral<T>() {}
-    fn beginStruct<T>() {
+    mut fn beginStruct<T>() {
         this.starts.push(this.out.length());
         this.counts.push(0);
         this.out.pushU32(0);
     }
-    fn endStruct<T>() {
+    mut fn endStruct<T>() {
         let at = this.starts.pop();
         let count = this.counts.pop();
         this.out.setU32At(at, u32of(count));
     }
-    fn beginField<T>(name: str, index: int) {
+    mut fn beginField<T>(name: str, index: int) {
         this.counts[this.counts.length - 1] = this.counts[this.counts.length - 1] + 1;
         this.out.pushU32(u32of(name.length));
         this.out.push(name);
         this.starts.push(this.out.length());
         this.out.pushU32(0);
     }
-    fn endField<T>(name: str, index: int) {
+    mut fn endField<T>(name: str, index: int) {
         let at = this.starts.pop();
         this.out.setU32At(at, u32of(this.out.length() - at - 4));
     }
-    fn beginArray<T>(length: int) { this.out.pushU32(u32of(length)); }
+    mut fn beginArray<T>(length: int) { this.out.pushU32(u32of(length)); }
     fn endArray<T>() {}
-    fn beginVariant<T, V>(index: int) { this.out.pushU16(u16of(index)); }
+    mut fn beginVariant<T, V>(index: int) { this.out.pushU16(u16of(index)); }
     fn endVariant<T, V>(index: int) {}
     fn writesPlain<T>(): bool { return this.copies; }
-    fn writePlain<T>(memory: RawMemory, count: int) {
+    mut fn writePlain<T>(memory: RawMemory, count: int) {
         this.plainCalls = this.plainCalls + 1;
         this.out.push(memory);
     }
 
-    fn fail(message: str) {
+    mut fn fail(message: str) {
         if this.failure.length == 0 {
             this.failure = message;
         }
     }
-    fn failed(): bool {
+    mut fn failed(): bool {
         if this.input.overran() {
             this.fail("ran past the end");
         }
         return this.failure.length > 0;
     }
-    fn readPrimitive<T>(): T {
+    mut fn readPrimitive<T>(): T {
         if comptime T is bool { return this.input.readU8() != 0; }
         else if comptime T is i8 { return this.input.readI8(); }
         else if comptime T is i16 { return this.input.readI16(); }
@@ -353,10 +353,10 @@ ref struct Tagged {
         sys.unreachable();
     }
     fn readLiteral<T>() {}
-    fn beginReadStruct<T>() {
+    mut fn beginReadStruct<T>() {
         this.remaining.push(this.input.readU32() as int);
     }
-    fn nextField<T>(): int {
+    mut fn nextField<T>(): int {
         while this.remaining[this.remaining.length - 1] > 0 {
             this.remaining[this.remaining.length - 1] = this.remaining[this.remaining.length - 1] - 1;
             let nameLength = this.input.readU32();
@@ -373,12 +373,12 @@ ref struct Tagged {
         }
         return -1;
     }
-    fn endReadStruct<T>() {
+    mut fn endReadStruct<T>() {
         this.remaining.pop();
     }
-    fn missingField<T>(name: str) { this.fail(f"missing {traverse.typeName<T>()}.{name}"); }
-    fn duplicateField<T>(name: str) { this.fail(f"duplicate {traverse.typeName<T>()}.{name}"); }
-    fn beginReadArray<T>(): int {
+    mut fn missingField<T>(name: str) { this.fail(f"missing {traverse.typeName<T>()}.{name}"); }
+    mut fn duplicateField<T>(name: str) { this.fail(f"duplicate {traverse.typeName<T>()}.{name}"); }
+    mut fn beginReadArray<T>(): int {
         let count = this.input.readU32() as int;
         if count > this.input.remaining() {
             this.fail("array longer than the input");
@@ -393,7 +393,7 @@ ref struct Tagged {
         return count;
     }
     fn endReadArray<T>() {}
-    fn readVariant<T>(): int {
+    mut fn readVariant<T>(): int {
         let index = this.input.readU16() as int;
         if index >= T.variants.length {
             this.fail("unknown variant");
@@ -403,7 +403,7 @@ ref struct Tagged {
     }
     fn endReadVariant<T>() {}
     fn readsPlain<T>(): bool { return this.copies; }
-    fn readPlain<T>(memory: RawMemory, count: int) {
+    mut fn readPlain<T>(memory: RawMemory, count: int) {
         this.plainCalls = this.plainCalls + 1;
         this.input.readInto(memory);
     }
@@ -411,19 +411,19 @@ ref struct Tagged {
 
 fn encode<T>(value: T, copies: bool): Bytes {
     let f = Tagged { copies: copies, out: ByteBuffer(), input: BinaryReader(Bytes()) };
-    traverse.write<Tagged, T>(f, value);
+    traverse.write<mut Tagged, T>(f, value);
     f.out.commit();
     return f.out.bytes();
 }
 
 fn decode<T>(data: Bytes, copies: bool): Result<T, traverse.Failed> {
     let f = Tagged { copies: copies, out: ByteBuffer(), input: BinaryReader(data) };
-    return traverse.read<Tagged, T>(f);
+    return traverse.read<mut Tagged, T>(f);
 }
 
 fn decodeError<T>(data: Bytes): str {
     let f = Tagged { out: ByteBuffer(), input: BinaryReader(data) };
-    let result = traverse.read<Tagged, T>(f);
+    let result = traverse.read<mut Tagged, T>(f);
     if result {
         return "";
     }
@@ -431,11 +431,11 @@ fn decodeError<T>(data: Bytes): str {
 }
 
 fn sampleSheet(): Sheet {
-    let points: []Point = [];
+    let points: mut []Point = [];
     for (let i = 0; i < 1000; i++) {
         points.push(Point { x: i as real * 0.1, y: -(i as real), pressure: 0.5 });
     }
-    let shapes: []Shape = [];
+    let shapes: mut []Shape = [];
     shapes.push(Line { variant: "Line", points: points, color: "#1d4ed8", width: 0.35, box: Box { left: -1.0, top: 2.5 } });
     shapes.push(Picture { variant: "Picture", at: Vec2(3.0, 4.0), size: Vec2(5.0, 6.0), data: Bytes("PNG\r\n") });
     shapes.push(Label { variant: "Label", text: "héllo", flags: [1, 2, 255] });
@@ -532,9 +532,9 @@ fn testRoundTrip() {
     // Both ways give the same values, and the copying one is one copy for the
     // 1000 points.
     let walked = Tagged { out: ByteBuffer(), input: BinaryReader(Bytes()) };
-    traverse.write<Tagged, Sheet>(walked, sheet);
+    traverse.write<mut Tagged, Sheet>(walked, sheet);
     let copied = Tagged { copies: true, out: ByteBuffer(), input: BinaryReader(Bytes()) };
-    traverse.write<Tagged, Sheet>(copied, sheet);
+    traverse.write<mut Tagged, Sheet>(copied, sheet);
     check("walking writes no plain copies", walked.plainCalls == 0);
     // points (1), box (1), at and size (2), pairs (1), the two non-empty
     // rows of grid (2) and flags (1): 8 copies.
@@ -544,7 +544,7 @@ fn testRoundTrip() {
     }
     check("the 1000 points were not walked", walked.primitiveCalls - copied.primitiveCalls >= 3000);
     let reader = Tagged { copies: true, out: ByteBuffer(), input: BinaryReader(encode<Sheet>(sheet, true)) };
-    let back = traverse.read<Tagged, Sheet>(reader);
+    let back = traverse.read<mut Tagged, Sheet>(reader);
     check("plain copies when reading", back ? reader.plainCalls == 8 : false);
 }
 

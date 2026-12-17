@@ -52,18 +52,18 @@ ref struct State {
 fn main(): int {
     let state = State {};
 
-    let outerRef: ui_components.ElementRef<ui_elements.DivElement> =
+    let outerRef: mut ui_components.ElementRef<ui_elements.DivElement> =
         rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
-    let innerRef: ui_components.ElementRef<ui_elements.DivElement> =
+    let innerRef: mut ui_components.ElementRef<ui_elements.DivElement> =
         rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
 
     // Queued press/release edges, drained every frame exactly the way a real
     // backend drains its SDL queue. Mutated in place (.clear(), never
     // rebound) because the callback below captured this exact array.
-    let edges: []ui_components.PointerEdge = [];
+    let edges: mut []ui_components.PointerEdge = [];
 
     let ui = ui_components.UIContext({
-        ui: (ctx: ui_components.UIContext) => {
+        ui: (ctx: mut ui_components.UIContext) => {
             ctx.defineComponent(0, {} as TestArgs, (instance: ui_components.InstanceData<TestArgs>) => {
                 return (): ui_components.DivProps => {
                     ctx.div({
@@ -99,7 +99,7 @@ fn main(): int {
             middleHeld: (): bool => { return state.middleHeld; },
             rightHeld: (): bool => { return state.rightHeld; },
             edgesThisFrame: (): []ui_components.PointerEdge => {
-                let out: []ui_components.PointerEdge = [];
+                let out: mut []ui_components.PointerEdge = [];
                 for e in edges { out.push(e); }
                 edges.clear();
                 return out;

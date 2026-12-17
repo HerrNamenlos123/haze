@@ -61,5 +61,95 @@ fn main(): int {
 """,
             "43 5 40",
         );
+
+        // A loop variable narrowed to one `mut` member did not convert to that
+        // member read as plain: `for item in list { if item is mut B { readB(item) } }`
+        // was "No suitable conversion from (mut A | mut B) to B". A narrowed
+        // local or parameter has its use retyped to the member; a loop
+        // variable stays typed as the union, and the union-to-value check
+        // matched the member exactly. Hit by haze-notes' render.hz.
+        s.run(
+            "union-to-value: a member narrowed as 'mut B' reads as a plain 'B', loop variables too",
+            """
+ref struct A {
+    x: int = 0;
+}
+
+ref struct B {
+    y: int = 0;
+}
+
+type Item = A | B;
+
+fn readA(a: A): int {
+    return a.x;
+}
+
+fn readB(b: B): int {
+    return b.y;
+}
+
+fn fromParam(item: mut Item): int {
+    if item is mut B {
+        return readB(item);
+    }
+    if item is mut A {
+        return readA(item);
+    }
+    return -1;
+}
+
+fn main(): int {
+    let list: mut []mut Item = [];
+    list.push(A { x: 3 });
+    list.push(B { y: 4 });
+    let total = 0;
+    for item in list {
+        if item is mut B {
+            total = total + readB(item) * 10;
+        }
+        if item is mut A {
+            total = total + readA(item);
+        }
+    }
+    let first: mut Item = list[0];
+    fmt.println(f"{total} {fromParam(first)} {fromParam(list[1])}");
+    return 0;
+}
+""",
+            "43 3 4",
+        );
+
+        // The other direction stays closed: a member narrowed from plain data
+        // never gains the right to change it.
+        s.compileFails(
+            "union-to-value: a loop variable narrowed as plain 'B' does not become 'mut B'",
+            """
+ref struct A {
+    x: int = 0;
+}
+
+ref struct B {
+    y: int = 0;
+}
+
+type Item = A | B;
+
+fn writeB(b: mut B) {
+    b.y = 1;
+}
+
+fn main(): int {
+    let list: []Item = [B { y: 4 }];
+    for item in list {
+        if item is B {
+            writeB(item);
+        }
+    }
+    return 0;
+}
+""",
+            [testsuite.exactCount(errorcodes.Code.NoSuitableConversionFound, 1)],
+        );
     }
 }

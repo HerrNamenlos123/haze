@@ -62,13 +62,13 @@ fn currentPageOf(doc: DocumentFile): int {
 // identity means two shapes pasted from the same image share one upload for
 // free. (Bytes compare their length first, then their contents.)
 ref struct ImageTextureCache {
-    textures: LinearMap<Bytes, renderer.gfx.Texture> = {};
+    textures: mut LinearMap<Bytes, renderer.gfx.Texture> = {};
     // Images that failed to decode, so a corrupt/invalid image is only ever
     // attempted once rather than every frame.
-    failed: LinearMap<Bytes, bool> = {};
+    failed: mut LinearMap<Bytes, bool> = {};
 
     // Images on their way to the GPU.
-    loads: LinearMap<Bytes, ImageLoad> = {};
+    loads: mut LinearMap<Bytes, mut ImageLoad> = {};
 
     // Whether the image has arrived -- or failed to, so it never will.
     fn isReady(shape: ImageShape): bool {
@@ -93,7 +93,7 @@ ref struct ImageTextureCache {
     // one expensive step is the upload of a finished mip chain (~1 ms per
     // megapixel), so after `deadline` the rest wait for the next call.
     fn advance(gfx: mut renderer.gfx.Context, deadline: real) {
-        let finished: []Bytes = [];
+        let finished: mut []Bytes = [];
         for (let i = 0; i < this.loads.keys.length; i++) {
             if time.now() >= deadline {
                 break;
@@ -139,16 +139,16 @@ ref struct ImageTextureCache {
 // A step only ever starts one of them, or collects one that is done.
 ref struct ImageLoad {
     decoding?: image.ImageDecode;
-    uploading?: renderer.gfx.PendingTexture;
+    uploading?: mut renderer.gfx.PendingTexture;
     texture?: renderer.gfx.Texture;
     failed: bool = false;
 
-    fn constructor(png: Bytes): ImageLoad {
+    fn constructor(png: Bytes): mut ImageLoad {
         return ImageLoad { decoding: image.decodeAsync(png) };
     }
 
     // Moves the load along. True once it has its texture, or has failed.
-    fn step(gfx: mut renderer.gfx.Context): bool {
+    mut fn step(gfx: mut renderer.gfx.Context): bool {
         if let pending = this.uploading {
             if let texture = pending.poll() {
                 this.texture = texture;
@@ -190,7 +190,7 @@ fn startPaperDecode() {
 ref struct PaperTexture {
     texture?: renderer.gfx.Texture;
     decoding?: image.ImageDecode;
-    uploading?: renderer.gfx.PendingTexture;
+    uploading?: mut renderer.gfx.PendingTexture;
     // It did not decode: pages are plain white instead.
     failed: bool = false;
 
@@ -205,7 +205,7 @@ ref struct PaperTexture {
     // filtering its mip chain take ~100 ms, all of it on worker threads, so
     // a call only ever starts a step or finds one done. Call it every frame
     // until isReady().
-    fn prepare(gfx: mut renderer.gfx.Context) {
+    mut fn prepare(gfx: mut renderer.gfx.Context) {
         if this.isReady() {
             return;
         }
@@ -247,14 +247,14 @@ ref struct PaperTexture {
 // `level` is the tile pyramid level this content is being rendered at --
 // see LineShape.ensureTesselated for why tesselation is cached per
 // level rather than once per shape.
-fn drawShapeInto(r: mut renderer.gfx.Renderer, shape: Shape, level: int, imageCache: ImageTextureCache) {
-    if shape is LineShape {
+fn drawShapeInto(r: mut renderer.gfx.Renderer, shape: mut Shape, level: int, imageCache: ImageTextureCache) {
+    if shape is mut LineShape {
         let tess = shape.ensureTesselated(level);
         if tess.indices.length > 0 {
             r.addTriangles(tess.vertices, tess.indices, shape.penColor, 0);
         }
     }
-    else if shape is ImageShape {
+    else if shape is mut ImageShape {
         // One still loading is left out; the tile is drawn again when it
         // arrives (Tile.waitingForImages).
         if !imageCache.isReady(shape) {
@@ -306,13 +306,13 @@ ref struct PageTileState {
     // Every tile this page holds: the squares of `level` in view, and tiles
     // of other levels still shown under them until those squares all have a
     // picture.
-    tiles: []mut Tile = [];
+    tiles: mut []mut Tile = [];
 }
 
 ref struct DocumentRenderer {
     gfx: mut renderer.gfx.Context;
     pool: mut TilePool;
-    pages: []mut PageTileState = [];
+    pages: mut []mut PageTileState = [];
     viewport: Viewport = {};
     imageCache: mut ImageTextureCache = {};
     paper: mut PaperTexture = {};
@@ -344,8 +344,8 @@ ref struct DocumentRenderer {
 
     // The tiles render() still has to draw, nearest the middle of the view
     // first, and their distances from it -- rebuilt every render().
-    _work: []mut Tile = [];
-    _workDistance: []real = [];
+    _work: mut []mut Tile = [];
+    _workDistance: mut []real = [];
     // How many of them the last render() did not get to.
     pendingTiles: int = 0;
     // When the last tile was drawn, or -1 once releaseIdle has cleaned up
@@ -355,8 +355,8 @@ ref struct DocumentRenderer {
     // Shapes changed on a page (added, moved, recoloured) whose tiles do not
     // show them yet: drawn over the tiles until they do, so an edit shows at
     // once even when its tiles wait for a later frame. See markShapeDirty.
-    liveShapes: []Shape = [];
-    livePages: []int = [];
+    liveShapes: mut []mut Shape = [];
+    livePages: mut []int = [];
 
     fn constructor(gfx: mut renderer.gfx.Context) {
         let result = DocumentRenderer {
@@ -381,7 +381,7 @@ ref struct DocumentRenderer {
     // The file keeps the web app's meaning: the offset places the page
     // `currentPageIndex` (the web app showed one page at a time), not the
     // top of the stack -- see savedViewport for the way back.
-    fn adoptViewport(doc: DocumentFile) {
+    mut fn adoptViewport(doc: DocumentFile) {
         if let saved = doc.data.viewport {
             this.viewport = saved;
             this.viewport.offsetY = saved.offsetY - pageOriginY(doc, currentPageOf(doc)) * saved.zoomPxPerMm;
@@ -403,7 +403,7 @@ ref struct DocumentRenderer {
 
     // The first page, as wide as the canvas allows (never past the web app's
     // 5 px/mm default), centered, just below the top edge.
-    fn fitToWidth(doc: DocumentFile, panelW: real) {
+    mut fn fitToWidth(doc: DocumentFile, panelW: real) {
         let zoom = min(5.0, (panelW - 40.0) / doc.data.pageWidthMm);
         if zoom < 0.05 {
             zoom = 0.05;
@@ -458,7 +458,7 @@ ref struct DocumentRenderer {
     // even mid-zoom-gesture, before the zoom itself has settled -- since
     // render() recomputes each page's visible tx/ty range from the live
     // offset every frame regardless of level changes.
-    fn pan(dxScreenPx: real, dyScreenPx: real) {
+    mut fn pan(dxScreenPx: real, dyScreenPx: real) {
         this.viewport.offsetX += dxScreenPx;
         this.viewport.offsetY += dyScreenPx;
     }
@@ -466,7 +466,7 @@ ref struct DocumentRenderer {
     // Zooms around a fixed screen point (e.g. panel center) by `factor`,
     // adjusting the offset so the world point currently under that screen
     // point stays under it after the zoom changes.
-    fn zoomBy(factor: real, pivotScreenX: real, pivotScreenY: real) {
+    mut fn zoomBy(factor: real, pivotScreenX: real, pivotScreenY: real) {
         let oldZoom = this.viewport.zoomPxPerMm;
         let newZoom = oldZoom * factor;
         if newZoom < 0.05 {
@@ -499,7 +499,7 @@ ref struct DocumentRenderer {
     // clearing its cached bbox/tesselation, before the next render(), and
     // for a shape added to or removed from the page. Until its tiles are
     // drawn, a shape that is on the page is drawn live over them.
-    fn markShapeDirty(pageIndex: int, shape: Shape) {
+    fn markShapeDirty(pageIndex: int, shape: mut Shape) {
         if pageIndex < 0 || pageIndex >= this.pages.length {
             return;
         }
@@ -543,7 +543,7 @@ ref struct DocumentRenderer {
             if isShapeHidden(shape) {
                 continue;
             }
-            if shape is LineShape {
+            if shape is mut LineShape {
                 if !shape.hasTesselation(tile.level) && shape.getBBox().overlaps(box) {
                     if time.now() >= deadline {
                         return false;
@@ -551,7 +551,7 @@ ref struct DocumentRenderer {
                     shape.ensureTesselated(tile.level);
                 }
             }
-            else if shape is ImageShape {
+            else if shape is mut ImageShape {
                 if shape.getBBox().overlaps(box) {
                     this.imageCache.request(shape);
                 }
@@ -629,7 +629,7 @@ ref struct DocumentRenderer {
     // size); the paper stops at the edge, and the rest stays transparent.
     // Always a full redraw of the tile (not incremental per-shape), which is
     // what makes markShapeDirty()'s "just mark it dirty" enough.
-    fn drawTile(tile: mut Tile, doc: DocumentFile, frame: mut renderer.gfx.Frame) {
+    mut fn drawTile(tile: mut Tile, doc: DocumentFile, frame: mut renderer.gfx.Frame) {
         if !this.tileRenderer {
             this.tileRenderer = renderer.gfx.Renderer(frame, tile.canvas);
         }
@@ -656,7 +656,7 @@ ref struct DocumentRenderer {
                 continue;
             }
             if shape.getBBox().overlaps(tileBBox) {
-                if shape is ImageShape {
+                if shape is mut ImageShape {
                     if !this.imageCache.isReady(shape) {
                         tile.waitingForImages = true;
                     }
@@ -684,7 +684,7 @@ ref struct DocumentRenderer {
     // pages in view keep the tesselation of the level they are shown at,
     // strokes on other pages keep nothing but their bbox. The first redraw
     // afterwards computes what it needs again, within the tile budget.
-    fn releaseIdle(doc: DocumentFile, now: real) {
+    mut fn releaseIdle(doc: DocumentFile, now: real) {
         if this.lastTileDraw < 0.0 || now - this.lastTileDraw < drawCacheIdleSeconds {
             return;
         }
@@ -703,7 +703,7 @@ ref struct DocumentRenderer {
         for (let i = 0; i < doc.data.pages.length; i++) {
             let inView = i < this.pages.length && this.pages[i].hasLevel && this.pages[i].tiles.length > 0;
             for shape in doc.data.pages[i].shapes {
-                if shape is LineShape {
+                if shape is mut LineShape {
                     if inView {
                         shape.keepOnlyTesselation(this.pages[i].level);
                     } else {
@@ -723,7 +723,7 @@ ref struct DocumentRenderer {
     fn imagesArrived(tile: Tile, page: Page): bool {
         let box = tile.bbox();
         for shape in page.shapes {
-            if shape is ImageShape {
+            if shape is mut ImageShape {
                 if !isShapeHidden(shape) && shape.getBBox().overlaps(box) {
                     this.imageCache.request(shape);
                     if !this.imageCache.isReady(shape) {
@@ -821,7 +821,7 @@ ref struct DocumentRenderer {
 
     // Whether every tile of the page's level that the shape overlaps has
     // been drawn since the shape last changed.
-    fn tilesShow(page: PageTileState, shape: Shape): bool {
+    fn tilesShow(page: PageTileState, shape: mut Shape): bool {
         let box = shape.getBBox();
         for tile in page.tiles {
             if tile.level == page.level && tile.dirty && tile.bbox().overlaps(box) {
@@ -843,7 +843,7 @@ ref struct DocumentRenderer {
     // `documentId` changes whenever `doc` is a different document, or the
     // same one loaded again. The tiles are then all from the old one, so
     // they are dropped: tile validity alone would keep drawing them.
-    fn render(r: mut renderer.gfx.Renderer, doc: DocumentFile, documentId: int) {
+    mut fn render(r: mut renderer.gfx.Renderer, doc: DocumentFile, documentId: int) {
         if documentId != this.renderedDocument {
             this.clearAll();
             this.imageCache.releaseAll();
@@ -1114,9 +1114,9 @@ ref struct DocumentRenderer {
     // frame. `pageTransform` places it within its page (identity for where
     // it is; a move or resize in progress otherwise), and `color`, when
     // given, replaces a stroke's own (the grey of an erased one).
-    fn drawShapeLive(r: mut renderer.gfx.Renderer, doc: DocumentFile, pageIndex: int, shape: Shape, pageTransform: mat4.Mat4f, color: Color | none = none) {
+    fn drawShapeLive(r: mut renderer.gfx.Renderer, doc: DocumentFile, pageIndex: int, shape: mut Shape, pageTransform: mat4.Mat4f, color: Color | none = none) {
         let transform = this.pageToScreenTransform(doc, pageIndex).mul(pageTransform);
-        if shape is LineShape {
+        if shape is mut LineShape {
             // Same physical-pixel-density level a tile at this live zoom would
             // commit to (see render()'s targetLevel) -- this is also what lets
             // the live overlay and a freshly-tiled version of the same shape
@@ -1130,7 +1130,7 @@ ref struct DocumentRenderer {
             let fill = color ?? Color.fromHexOrDefault(shape.penColor, Color(0.0, 0.0, 0.0, 1.0));
             r.addTriangles(tess.vertices, tess.indices, fill, 0, transform);
         }
-        else if shape is ImageShape {
+        else if shape is mut ImageShape {
             // Nothing until it has loaded (hasPendingWork keeps the frames
             // coming meanwhile).
             this.imageCache.request(shape);

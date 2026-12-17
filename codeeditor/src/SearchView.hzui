@@ -73,7 +73,7 @@ let rows = computed((): []SearchRow => {
 });
 
 let lines = computed((): []SearchLine => {
-    let out: []SearchLine = [];
+    let out: mut []SearchLine = [];
     let list: []SearchRow = rx.get(rows);
     let range = scroll.visibleRange(rowHeight, list.length, 2);
     let scrollY = rx.get(scroll.scrollTop);

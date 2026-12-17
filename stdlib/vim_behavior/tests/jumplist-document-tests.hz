@@ -7,7 +7,7 @@ import vim_behavior
 // throwaway exe project (deps textedit_behavior, vim_behavior) as main.hz.
 
 ref struct Doc {
-    lines: []String = [];
+    lines: mut []mut String = [];
 }
 
 ref struct Host {

@@ -9,8 +9,8 @@ vaultName: str;
 index: VaultIndex;
 // The open folders and where the tree is scrolled to -- FileTree's models,
 // passed through.
-expanded: Reactive<[]str>;
-scrollTop: Reactive<real>;
+expanded: mut Reactive<[]str>;
+scrollTop: mut Reactive<real>;
 activePath: str = "";
 // Every file is listed, not only the notes.
 showAll: bool = false;

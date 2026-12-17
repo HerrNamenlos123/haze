@@ -14,7 +14,7 @@ ref struct State {
     checks: int = 0;
     failures: int = 0;
 
-    fn check(name: str, ok: bool) {
+    mut fn check(name: str, ok: bool) {
         this.checks = this.checks + 1;
         if !ok {
             this.failures = this.failures + 1;

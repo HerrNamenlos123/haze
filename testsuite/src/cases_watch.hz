@@ -46,7 +46,7 @@ ref struct Queue {
 
 fn main(): int {
     let queue = Queue {};
-    let scheduler: (job: rx.WatchJob) => none = (job: rx.WatchJob): none => {
+    let scheduler: (job: mut rx.WatchJob) => none = (job: mut rx.WatchJob): none => {
         queue.jobs.push(job);
     };
 
@@ -120,7 +120,7 @@ fn main(): int {
     // Vue's `flush: 'sync'`, which core makes you ask for -- `scheduler` is
     // required precisely so this is never what a caller gets by accident.
     let syncCalls: mut ref Box<int> = { value: 0 };
-    let syncScheduler: (job: rx.WatchJob) => none = (job: rx.WatchJob): none => {
+    let syncScheduler: (job: mut rx.WatchJob) => none = (job: mut rx.WatchJob): none => {
         job.run();
     };
     let hSync = rx.watch(() => n, (v, old) => {

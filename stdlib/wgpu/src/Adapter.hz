@@ -80,8 +80,8 @@ export struct Adapter {
         }
 
         let callback: ref Box<RequestDeviceCallback> = { value: callbackInfo.callback };
-        // The callback runs under this call's context: wgpu calls back from C,
-        // which carries none, so it travels with the request.
+        // The callback runs with this call's settings: wgpu calls back from C,
+        // which carries no context, so they travel with the request.
         let requester: ref Box<Context> = { value: context };
         let userdata1 = none as cptr;
         let userdata2 = none as cptr;
@@ -91,7 +91,7 @@ export struct Adapter {
         let ffiCallbackInfo = {
             nextInChain: none,
             mode: toFFI(callbackInfo.mode),
-            callback: haze_wgpu_request_device_proxy,
+            callback: haze_wgpu_request_device_entry,
             userdata1: userdata1,
             userdata2: userdata2,
         } as ffi.WGPURequestDeviceCallbackInfo;

@@ -37,7 +37,7 @@ let background = computed((): str => {
 });
 
 let levels = computed((): []int => {
-    let result: []int = [];
+    let result: mut []int = [];
     for (let i = 0; i < props.depth; i++) {
         result.push(i);
     }

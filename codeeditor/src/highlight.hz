@@ -98,7 +98,7 @@ ref struct HighlightResponse {
 }
 
 ref struct HighlightEngine {
-    highlightProcess: process.Process;
+    highlightProcess: mut process.Process;
     inputBuffer: mut String;
     nextMessageId: int = 1;
     // Once true, `highlightProcess`'s OS handle has been released (via join())
@@ -146,7 +146,7 @@ ref struct HighlightEngine {
         };
     }
 
-    fn stop() {
+    mut fn stop() {
         if this.dead {
             return;
         }
@@ -154,7 +154,7 @@ ref struct HighlightEngine {
         this.highlightProcess.join();
     }
 
-    fn aliveCheck() {
+    mut fn aliveCheck() {
         if this.dead {
             return;
         }
@@ -240,7 +240,7 @@ ref struct HighlightEngine {
         this.highlightProcess.writeStdin(request);
     }
 
-    fn loop(): HighlightResult | none {
+    mut fn loop(): HighlightResult | none {
         this.aliveCheck();
         if this.dead {
             return none;

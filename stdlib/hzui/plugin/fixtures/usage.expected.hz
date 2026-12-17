@@ -34,7 +34,7 @@ title: str = "";
     }
 }
 
-fn UsageComponent(ui: UIContext, args: UsageArgs) {
+fn UsageComponent(ui: mut UIContext, args: UsageArgs) {
     ui.defineComponent(args.id, args, (instance: InstanceData<UsageArgs>) => {
 
 #source "usage.hzui:5" {

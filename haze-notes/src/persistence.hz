@@ -8,8 +8,8 @@ import binfile
 // What a new note holds: technicalsketcher.web's new document (createDocument
 // in its store.ts), one blank ruled A4 page.
 fn newNote(): DocumentFile {
-    let blank: []Shape = [];
-    let pages: []Page = [Page { shapes: blank }];
+    let blank: mut []mut Shape = [];
+    let pages: mut []mut Page = [Page { shapes: blank }];
     return DocumentFile {
         data: DocumentBody {
             pageColor: "#ffffff",
@@ -44,7 +44,7 @@ ref struct DocumentSave {
     finished: bool = false;
     failed: bool = false;
 
-    fn constructor(path: str, doc: DocumentFile): DocumentSave {
+    fn constructor(path: str, doc: DocumentFile): mut DocumentSave {
         return DocumentSave { path: path, doc: doc };
     }
 
@@ -54,7 +54,7 @@ ref struct DocumentSave {
     }
 
     // Writes the note. True once the save is over -- done or failed.
-    fn step(deadline: real): bool {
+    mut fn step(deadline: real): bool {
         if this.finished {
             return true;
         }
@@ -68,7 +68,7 @@ ref struct DocumentSave {
     }
 
     // Writes it now.
-    fn finish() {
+    mut fn finish() {
         this.step(0.0);
     }
 }
@@ -88,17 +88,17 @@ ref struct DocumentLoad {
     // Why it failed otherwise, for the page to say.
     hint: str = "The file is damaged.";
 
-    fn constructor(path: str): DocumentLoad {
+    fn constructor(path: str): mut DocumentLoad {
         return DocumentLoad { path: path };
     }
 
-    fn fail(message: str) {
+    mut fn fail(message: str) {
         fmt.println(f"Document failed to load: {message}");
         this.failed = true;
         this.finished = true;
     }
 
-    fn cancel() {
+    mut fn cancel() {
         this.finished = true;
         this.failed = true;
     }
@@ -109,7 +109,7 @@ ref struct DocumentLoad {
 
     // Loads the note. True once the load is over -- see `doc`, none when it
     // failed.
-    fn step(deadline: real): bool {
+    mut fn step(deadline: real): bool {
         if this.finished {
             return true;
         }
@@ -172,9 +172,9 @@ ref struct DocumentLoad {
 // next save writes it so.
 fn settleLoadedShapes(doc: DocumentFile) {
     let count = doc.data.pages.length;
-    let settled: [][]Shape = [];
+    let settled: mut []mut []mut Shape = [];
     for (let i = 0; i < count; i++) {
-        let shapes: []Shape = [];
+        let shapes: mut []mut Shape = [];
         settled.push(shapes);
     }
     let moved = false;

@@ -7,7 +7,7 @@
 export ref struct Report {
     passed: int = 0;
     failed: int = 0;
-    failures: []str = [];
+    failures: mut []str = [];
     section: str = "";
 
     mut fn begin(name: str) {
@@ -79,7 +79,7 @@ export fn formatInts(values: []int): str {
 // "a|b|c" -> ["a", "b", "c"]; the empty string is no elements at all, which
 // `split` alone would report as one empty element.
 export fn splitPipe(text: str): []str {
-    let parts: []str = [];
+    let parts: mut []str = [];
     if text.length == 0 {
         return parts;
     }

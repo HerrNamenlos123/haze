@@ -187,7 +187,7 @@ fn main(): int {
     // Variation W -- where it was actually hit: rx.watch with a getter
     // returning a union, and with a reactive union as the source. A sync
     // scheduler, so every write delivers its callback before the next one.
-    let syncScheduler: (job: rx.WatchJob) => none = (job: rx.WatchJob): none => {
+    let syncScheduler: (job: mut rx.WatchJob) => none = (job: mut rx.WatchJob): none => {
         job.run();
     };
     let r = rx.reactive<str | none>(none);

@@ -19,7 +19,7 @@ ref struct PendingEdit {
 
 fn splitLineTokens(lineText: str, tokens: []Token,
     overrides: []ColourOverride): []HighlightToken {
-    let parts: []HighlightToken = [];
+    let parts: mut []HighlightToken = [];
     let position = 0;
 
     for token in tokens {
@@ -45,7 +45,7 @@ fn splitLineTokens(lineText: str, tokens: []Token,
 
 // Every boundary snaps to a cluster start: slicing mid-codepoint would split a
 // glyph across two runs.
-fn pushColouredRun(parts: []HighlightToken, lineText: str, start: int, end: int,
+fn pushColouredRun(parts: mut []HighlightToken, lineText: str, start: int, end: int,
     baseColor: Color, overrides: []ColourOverride) {
     let position = start;
     for token in overrides {
@@ -77,27 +77,27 @@ ref struct LineTokens {
 
     // Replies are incremental -- tokens only for changed lines -- so they are
     // merged into this, never used to replace it.
-    grammar: [][]Token = [];
-    grammarVersion: rx.Reactive<int>;
+    grammar: mut []mut []Token = [];
+    grammarVersion: mut rx.Reactive<int>;
 
-    semantic: [][]SemanticToken = [];
-    semanticVersion: rx.Reactive<int>;
+    semantic: mut []mut []SemanticToken = [];
+    semanticVersion: mut rx.Reactive<int>;
 
-    brackets: [][]BracketToken = [];
-    bracketVersion: rx.Reactive<int>;
+    brackets: mut []mut []BracketToken = [];
+    bracketVersion: mut rx.Reactive<int>;
     // Open bracket kinds at the START of each line. A rescan stops as soon as
     // one matches what was recorded there: everything below is then unchanged.
-    bracketStacks: [][]int = [];
-    bracketRegions: []int = [];
+    bracketStacks: mut []mut []int = [];
+    bracketRegions: mut []int = [];
     bracketRootRegion: int = 0;
-    bracketScanStack: []int = [];
-    bracketDirtyFrom: rx.Reactive<int>;
-    bracketDirtyThrough: rx.Reactive<int>;
+    bracketScanStack: mut []int = [];
+    bracketDirtyFrom: mut rx.Reactive<int>;
+    bracketDirtyThrough: mut rx.Reactive<int>;
 
-    pendingEdits: []PendingEdit = [];
+    pendingEdits: mut []PendingEdit = [];
 
-    lineRuns: [][]HighlightToken = [];
-    lineRunStamps: []int = [];
+    lineRuns: mut [][]HighlightToken = [];
+    lineRunStamps: mut []int = [];
 
     noTokens: []Token = [];
     noSemantic: []SemanticToken = [];
@@ -154,7 +154,7 @@ ref struct LineTokens {
             this.grammar.remove(startLine);
         }
         for (let i = 0; i < insertedCount; i++) {
-            let empty: []Token = [];
+            let empty: mut []Token = [];
             this.grammar.insert(startLine + i, empty);
         }
         this.grammarVersion := rx.get(this.grammarVersion) + 1;
@@ -175,7 +175,7 @@ ref struct LineTokens {
             this.brackets.remove(startLine);
         }
         for (let i = 0; i < insertedCount; i++) {
-            let empty: []BracketToken = [];
+            let empty: mut []BracketToken = [];
             this.brackets.insert(startLine + i, empty);
         }
 
@@ -190,7 +190,7 @@ ref struct LineTokens {
             }
         }
         for (let i = 0; i < insertedCount; i++) {
-            let empty: []int = [];
+            let empty: mut []int = [];
             this.bracketStacks.insert(startLine + i, empty);
             this.bracketRegions.insert(startLine + i, this.bracketRootRegion);
         }
@@ -230,7 +230,7 @@ ref struct LineTokens {
 
         let lineCount = this.doc.lineCount();
         while this.grammar.length < lineCount {
-            let empty: []Token = [];
+            let empty: mut []Token = [];
             this.grammar.push(empty);
         }
         while this.grammar.length > lineCount {
@@ -291,14 +291,14 @@ ref struct LineTokens {
             this.semantic[i].clear();
         }
         while this.semantic.length < lineCount {
-            let empty: []SemanticToken = [];
+            let empty: mut []SemanticToken = [];
             this.semantic.push(empty);
         }
         while this.semantic.length > lineCount {
             this.semantic.pop();
         }
 
-        let lineStarts: []int = [];
+        let lineStarts: mut []int = [];
         let offset = 0;
         for (let i = 0; i < lineCount; i++) {
             lineStarts.push(offset);
@@ -308,8 +308,8 @@ ref struct LineTokens {
         // For an SFC the server answers over its own virtual file, so offsets
         // outside <script> do not name anything the user wrote.
         let scriptOnly = this.lspLanguageId == "vue";
-        let scriptStarts: []int = [];
-        let scriptEnds: []int = [];
+        let scriptStarts: mut []int = [];
+        let scriptEnds: mut []int = [];
         if scriptOnly {
             let openLine = -1;
             for (let i = 0; i < lineCount; i++) {
@@ -410,12 +410,12 @@ ref struct LineTokens {
         }
 
         while this.brackets.length < lineCount {
-            let empty: []BracketToken = [];
+            let empty: mut []BracketToken = [];
             this.brackets.push(empty);
         }
         while this.brackets.length > lineCount { this.brackets.pop(); }
         while this.bracketStacks.length < lineCount {
-            let empty: []int = [];
+            let empty: mut []int = [];
             this.bracketStacks.push(empty);
         }
         while this.bracketStacks.length > lineCount { this.bracketStacks.pop(); }
@@ -424,7 +424,7 @@ ref struct LineTokens {
         }
         while this.bracketRegions.length > lineCount { this.bracketRegions.pop(); }
 
-        let stack: []int = this.bracketScanStack;
+        let stack: mut []int = this.bracketScanStack;
         stack.clear();
         for kind in this.bracketStacks[start] {
             stack.push(kind);
@@ -437,7 +437,7 @@ ref struct LineTokens {
                     && this.stacksEqual(this.bracketStacks[lineIndex], stack) {
                     break;
                 }
-                let saved: []int = this.bracketStacks[lineIndex];
+                let saved: mut []int = this.bracketStacks[lineIndex];
                 saved.clear();
                 for kind in stack {
                     saved.push(kind);
@@ -445,7 +445,7 @@ ref struct LineTokens {
                 this.bracketRegions[lineIndex] = region;
             }
 
-            let out: []BracketToken = this.brackets[lineIndex];
+            let out: mut []BracketToken = this.brackets[lineIndex];
             out.clear();
 
             let tokens: []Token = this.noTokens;
@@ -498,7 +498,7 @@ ref struct LineTokens {
             return this.noOverrides;
         }
 
-        let overrides: []ColourOverride = [];
+        let overrides: mut []ColourOverride = [];
         let si = 0;
         let bi = 0;
         while si < semantic.length || bi < brackets.length {
@@ -558,7 +558,7 @@ ref struct LineTokens {
 // theme. No overrides: a signature has no brackets to rainbow.
 ref struct HoverTokens {
     lines: [][]Token = [];
-    version: rx.Reactive<int>;
+    version: mut rx.Reactive<int>;
     noTokens: []Token = [];
     noOverrides: []ColourOverride = [];
 
@@ -567,10 +567,10 @@ ref struct HoverTokens {
     }
 
     mut fn apply(result: HighlightResult): void {
-        let buckets: [][]Token = [];
+        let buckets: mut []mut []Token = [];
         for token in result.tokens {
             while buckets.length <= token.lineIndex {
-                let empty: []Token = [];
+                let empty: mut []Token = [];
                 buckets.push(empty);
             }
             buckets[token.lineIndex].push(token);

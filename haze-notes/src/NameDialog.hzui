@@ -13,7 +13,7 @@ title: str;
 location: str = "";
 placeholder: str = "";
 // The name as typed, held by the owner.
-name: Reactive<str>;
+name: mut Reactive<str>;
 // Why the last try did not work, or "".
 error: str = "";
 
@@ -27,7 +27,7 @@ let inputRef = ui.componentRef<TextInput>();
 // The box gets the focus once it exists. Asked for by hand: autofocus fires
 // once per element for the life of the app, and this one is made anew each
 // time the dialog opens.
-let focused: ref Box<bool> = { value: false };
+let focused: mut ref Box<bool> = { value: false };
 ui.onFrame(() => {
     if focused.value { return; }
     let input = rx.get(inputRef);

@@ -52,10 +52,10 @@ export struct RawScore {
 //     to be worth more than every other optimisation here combined. Nothing
 //     ever writes to them, so sharing is safe.
 export ref struct Workspace {
-    scores: []int = [];
-    runs: []int = [];
+    scores: mut []int = [];
+    runs: mut []int = [];
     // Scratch for the backtrack, which produces positions in reverse order.
-    backtrack: []int = [];
+    backtrack: mut []int = [];
     noPositions: []int = [];
     noSpans: []Span = [];
 
@@ -262,7 +262,7 @@ fn doScoreFuzzy(
         }
     }
 
-    let positions: []int = [];
+    let positions: mut []int = [];
     for (let i = workspace.backtrack.length - 1; i >= 0; i--) {
         positions.push(workspace.backtrack[i]);
     }

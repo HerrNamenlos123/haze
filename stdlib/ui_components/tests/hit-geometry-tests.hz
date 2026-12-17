@@ -59,7 +59,7 @@ ref struct State {
     }
 }
 
-fn newRef(): ui_components.ElementRef<ui_elements.DivElement> {
+fn newRef(): mut ui_components.ElementRef<ui_elements.DivElement> {
     return rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
 }
 
@@ -77,10 +77,10 @@ fn main(): int {
     let rowBRef = newRef();
     let labelBRef = newRef();
 
-    let edges: []ui_components.PointerEdge = [];
+    let edges: mut []ui_components.PointerEdge = [];
 
     let ui = ui_components.UIContext({
-        ui: (ctx: ui_components.UIContext) => {
+        ui: (ctx: mut ui_components.UIContext) => {
             ctx.defineComponent(0, {} as TestArgs, (instance: ui_components.InstanceData<TestArgs>) => {
                 return (): ui_components.DivProps => {
                     ctx.div({ id: 1, elementRef: rootRef }, () => {
@@ -149,7 +149,7 @@ fn main(): int {
             middleHeld: (): bool => { return false; },
             rightHeld: (): bool => { return false; },
             edgesThisFrame: (): []ui_components.PointerEdge => {
-                let out: []ui_components.PointerEdge = [];
+                let out: mut []ui_components.PointerEdge = [];
                 for e in edges { out.push(e); }
                 edges.clear();
                 return out;
@@ -182,16 +182,16 @@ fn main(): int {
 
     // The elements themselves, for the closure below: narrowing does not
     // reach into a closure.
-    let rootEl: ui_elements.Element = root._element;
-    let headerEl: ui_elements.Element = header._element;
-    let listEl: ui_elements.Element = list._element;
-    let hiddenRowEl: ui_elements.Element = hiddenRow._element;
-    let visibleRowEl: ui_elements.Element = visibleRow._element;
-    let stripEl: ui_elements.Element = strip._element;
-    let wideItemEl: ui_elements.Element = wideItem._element;
-    let rowAEl: ui_elements.Element = rowA._element;
-    let rowBEl: ui_elements.Element = rowB._element;
-    let labelBEl: ui_elements.Element = labelB._element;
+    let rootEl: mut ui_elements.Element = root._element;
+    let headerEl: mut ui_elements.Element = header._element;
+    let listEl: mut ui_elements.Element = list._element;
+    let hiddenRowEl: mut ui_elements.Element = hiddenRow._element;
+    let visibleRowEl: mut ui_elements.Element = visibleRow._element;
+    let stripEl: mut ui_elements.Element = strip._element;
+    let wideItemEl: mut ui_elements.Element = wideItem._element;
+    let rowAEl: mut ui_elements.Element = rowA._element;
+    let rowBEl: mut ui_elements.Element = rowB._element;
+    let labelBEl: mut ui_elements.Element = labelB._element;
 
     // What a layout pass reports. The window: a 40 px header, a list from
     // y 40 to 240, a strip below it. The hidden row is scrolled up out of the

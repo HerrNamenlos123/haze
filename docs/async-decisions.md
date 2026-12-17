@@ -37,7 +37,8 @@ Run of 2026-11-17 (unattended, started 01:10 Vienna time on main 8fc71ae9).
   Consequence for code: `let xs: []int = []; xs.push(1)` becomes `let xs: mut []int = []`; a method
   that changes fields is `mut fn`; a field whose referenced data is changed is declared `mut`; a
   function returning something the caller changes returns `mut T`. stdlib/core and the test suite
-  are migrated; everything else is listed under "What no longer compiles".
+  were migrated with stage 0, everything else on 2026-12-17 except stdlib/single_instance (see
+  "What no longer compiles").
 - **S0-2. One write check.** `assertWritable` in `src/Semantic/Elaborate.ts` is the only place
   that decides whether a place may be written; every write form calls it. It replaces
   `assertNotWriteToByValueCapture`, whose name no longer described it. It walks from the place
@@ -211,7 +212,7 @@ Run of 2026-11-17 (unattended, started 01:10 Vienna time on main 8fc71ae9).
 - **S0-16. The headless stdlib path test leaves the gate** (`scripts/run-tests.sh`): SDL,
   ui_layout and fontstash no longer compile (S0-1), and stage 1 removes `Context.init`, which they
   use. It returns with their migration. `DEVELOPMENT.md` "What the test gate covers" still lists
-  it (stale, not edited).
+  it (stale, not edited). Back in the gate since the migration of 2026-12-17.
 
 ## Stage 1: the context rework (C209, C390 to C406, C468 to C477, C500 to C510, C567 to C569)
 
@@ -1249,6 +1250,17 @@ task-local storage (TL-1 to TL-7), `private` members (S0-17), the `tasklocal`/`g
   behaviour; nothing here decides C454.
 
 ## What no longer compiles on this branch
+
+**After the migration of 2026-12-17:** the S0-1 writes and the stage 1 and 2 C boundaries are
+migrated in every project outside stdlib/core, R&D/ and stdlib/single_instance: `mut` where data is
+changed, every C-to-Haze entry an `extern C` function with a Haze body that takes the context
+pointer (sdl, ui_layout, wgpu; wgpu's request callbacks enter through C that takes
+`hzstd_context_for_current_thread()`), `HZSTD_STACKREF_DEREF` with the context, and glfw's
+`glfw_getProcAddress` a C function. Still not compiling: stdlib/single_instance (`Context.init`;
+its server thread runs Haze code, to be rewritten on threads), and with it quick-todo,
+claude-account-switcher (the app and its tests) and tests/stdlib-paths/optin; stdlib/ember and
+stdlib/flex_layout (broken before the branch). haze-notes stops at a compiler defect: a for-in
+loop variable narrowed to `mut X` does not convert to a plain `X`.
 
 **After stage 5 (runtime lane):** nothing more stops compiling (no `__c__` in the tree names a
 Haze symbol by its C name, so none names a module-level `let`, which is no C global any more; and

@@ -37,7 +37,7 @@ namespace cases_panic_recovery_reactive {
 
 fn main(): int {
     let state = Checks {};
-    let sync: (job: rx.WatchJob) => none = (job: rx.WatchJob): none => {
+    let sync: (job: mut rx.WatchJob) => none = (job: mut rx.WatchJob): none => {
         job.run();
     };
 

@@ -76,15 +76,15 @@ fn tallyStop(): Cost :: final {
 
 ref struct State {
     kind: Kind;
-    count: rx.Reactive<int>;
-    bump: rx.Reactive<int>;
-    rootRef: ui_components.ElementRef<ui_elements.DivElement>;
+    count: mut rx.Reactive<int>;
+    bump: mut rx.Reactive<int>;
+    rootRef: mut ui_components.ElementRef<ui_elements.DivElement>;
     // Made once, so a template run hands the same handler again.
     handler?: (e: ui_components.PointerEvent) => none;
     clicks: int = 0;
 }
 
-fn declare(ctx: ui_components.UIContext, s: State, id: int): void :: final {
+fn declare(ctx: mut ui_components.UIContext, s: State, id: int): void :: final {
     if s.kind == Kind.Div {
         ctx.div({ id: id }, () => {});
     } else if s.kind == Kind.DivWithHandler {
@@ -107,8 +107,8 @@ fn declare(ctx: ui_components.UIContext, s: State, id: int): void :: final {
 }
 
 ref struct Harness {
-    ui: ui_components.UIContext;
-    s: State;
+    ui: mut ui_components.UIContext;
+    s: mut State;
 }
 
 fn makeHarness(kind: Kind): Harness {
@@ -120,7 +120,7 @@ fn makeHarness(kind: Kind): Harness {
     };
     s.handler = (e: ui_components.PointerEvent) => { s.clicks = s.clicks + 1; };
     let ui = ui_components.UIContext({
-        ui: (ctx: ui_components.UIContext) => {
+        ui: (ctx: mut ui_components.UIContext) => {
             ctx.defineComponent(0, {} as TestArgs, (instance: ui_components.InstanceData<TestArgs>) => {
                 return (): ui_components.DivProps => {
                     rx.get(s.bump);

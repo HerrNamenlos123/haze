@@ -263,27 +263,27 @@ fn testRanking(report: mut Report) {
     report.begin("ranking");
 
     // A file-name prefix must beat the same letters buried in a folder.
-    let prefixPool: []str = [];
+    let prefixPool: mut []str = [];
     prefixPool.push("/lib/model/util.ts");
     prefixPool.push("/util.ts");
     expectOrder(report, prefixPool, "util", "/util.ts|/lib/model/util.ts");
 
     // Among prefix matches, the shorter name wins: typing "window" should give
     // window.ts before windowActions.ts.
-    let shortestPool: []str = [];
+    let shortestPool: mut []str = [];
     shortestPool.push("/windowActions.ts");
     shortestPool.push("/window.ts");
     expectOrder(report, shortestPool, "window", "/window.ts|/windowActions.ts");
 
     // Case is a signal when the user supplies it (VS Code bug #96122).
-    let casePool: []str = [];
+    let casePool: mut []str = [];
     casePool.push("/app/constants/color.js");
     casePool.push("/app/components/model/input/Color.js");
     expectOrder(report, casePool, "Color",
         "/app/components/model/input/Color.js|/app/constants/color.js");
 
     // Camel humps beat a scattered match of the same letters.
-    let camelPool: []str = [];
+    let camelPool: mut []str = [];
     camelPool.push("/nope/parts/here.md");
     camelPool.push("/NullPointerException.java");
     expectOrder(report, camelPool, "NPE",
@@ -292,7 +292,7 @@ fn testRanking(report: mut Report) {
     // Typing a separator lets the folder compete instead of always losing:
     // without one, "/src/main.hz" would win on its file name alone, but the
     // scattered candidate would not match at all.
-    let pathPool: []str = [];
+    let pathPool: mut []str = [];
     pathPool.push("/lib/srcs/mainline/other.hz");
     pathPool.push("/src/main.hz");
     expectOrder(report, pathPool, "src/main",
@@ -300,14 +300,14 @@ fn testRanking(report: mut Report) {
 
     // Exact path identity outranks everything, including a perfect file-name
     // prefix on a shorter path.
-    let identityPool: []str = [];
+    let identityPool: mut []str = [];
     identityPool.push("/deep/nested/a.ts.bak");
     identityPool.push("/deep/nested/a.ts");
     expectOrder(report, identityPool, "/deep/nested/a.ts",
         "/deep/nested/a.ts|/deep/nested/a.ts.bak");
 
     // Non-matching candidates are dropped, not ranked last.
-    let filterPool: []str = [];
+    let filterPool: mut []str = [];
     filterPool.push("/alpha.ts");
     filterPool.push("/zzz.md");
     filterPool.push("/beta-alpha.ts");
@@ -315,7 +315,7 @@ fn testRanking(report: mut Report) {
 
     // An empty query matches nothing at all: a picker showing everything is
     // the caller's decision to make, not the scorer's.
-    let emptyPool: []str = [];
+    let emptyPool: mut []str = [];
     emptyPool.push("/a.ts");
     report.checkStr(rankedOrder(emptyPool, "", scattered()), "", "empty query ranks nothing");
     report.checkStr(rankedOrder(emptyPool, "   ", scattered()), "",
@@ -338,7 +338,7 @@ fn testPortSurface(report: mut Report) {
     report.checkStr(windowsPath.label, "main.hz", "backslashes split too");
 
     // The limit bounds the result without disturbing the order of what is kept.
-    let pool: []str = [];
+    let pool: mut []str = [];
     pool.push("/a1.ts");
     pool.push("/a2.ts");
     pool.push("/a3.ts");
@@ -355,10 +355,10 @@ fn testPortSurface(report: mut Report) {
     // order they were supplied in. Pinning this is worthwhile because the
     // alternative -- results that reshuffle depending on how the file walk
     // happened to enumerate the tree -- looks like a bug to a user.
-    let forwardPool: []str = [];
+    let forwardPool: mut []str = [];
     forwardPool.push("/x/same.ts");
     forwardPool.push("/y/same.ts");
-    let reversePool: []str = [];
+    let reversePool: mut []str = [];
     reversePool.push("/y/same.ts");
     reversePool.push("/x/same.ts");
     report.checkStr(rankedOrder(forwardPool, "same", scattered()),
@@ -369,7 +369,7 @@ fn testPortSurface(report: mut Report) {
     // Candidates the comparator genuinely cannot separate keep the caller's
     // order, so a caller who pre-sorted by recency or by "currently open"
     // does not have that signal scrambled.
-    let identicalPool: []str = [];
+    let identicalPool: mut []str = [];
     identicalPool.push("/x/same.ts");
     identicalPool.push("/x/same.ts");
     identicalPool.push("/x/same.ts");

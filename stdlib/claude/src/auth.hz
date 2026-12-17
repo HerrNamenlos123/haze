@@ -116,7 +116,7 @@ export ref struct Profile {
     }
 
     fn subtitle(): str {
-        let parts: []str = [];
+        let parts: mut []str = [];
         if this.email.length > 0 {
             parts.push(this.email);
         }
@@ -137,7 +137,7 @@ export ref struct Profile {
 export ref struct ProfileStore {
     // Where this store lives on disk.
     root: str = "";
-    profiles: []Profile = [];
+    profiles: mut []Profile = [];
     // Which profile new sessions should use. Empty means none chosen yet.
     activeId: str = "";
 
@@ -176,7 +176,7 @@ export ref struct ProfileStore {
 // index yields an empty store rather than an error: a first run and a corrupt
 // file both mean "no profiles yet", and refusing to start would strand the
 // user with no way to sign in again.
-export fn loadProfiles(root: str): ProfileStore {
+export fn loadProfiles(root: str): mut ProfileStore {
     let store = ProfileStore { root: root };
 
     let text = fs.readText(store.indexPath());
@@ -297,7 +297,7 @@ fn lowercaseByte(byte: str): str {
 
 // Adds a profile with its own empty config directory. The account is not
 // signed in yet -- run a `LoginFlow` against a session using this profile.
-export fn createProfile(store: ProfileStore, label: str, kind: AuthKind): Result<Profile, AuthError> {
+export fn createProfile(store: mut ProfileStore, label: str, kind: AuthKind): Result<mut Profile, AuthError> {
     let id = profileIdFor(store, label);
     let configDir = joinPath(store.profilesDir(), id);
 
@@ -330,7 +330,7 @@ export fn createProfile(store: ProfileStore, label: str, kind: AuthKind): Result
 // `deleteCredentials` must be set explicitly to erase the token file. Without
 // it the directory is left alone, so a profile removed by accident can be
 // recovered by re-adding it -- and the account does not have to sign in again.
-export fn deleteProfile(store: ProfileStore, id: str, deleteCredentials: bool): bool {
+export fn deleteProfile(store: mut ProfileStore, id: str, deleteCredentials: bool): bool {
     let target = store.byId(id);
     if !target {
         return false;
@@ -340,7 +340,7 @@ export fn deleteProfile(store: ProfileStore, id: str, deleteCredentials: bool): 
         removeFile(credentialsPath(target.configDir));
     }
 
-    let remaining: []Profile = [];
+    let remaining: mut []Profile = [];
     for profile in store.profiles {
         if profile.id != id {
             remaining.push(profile);
@@ -360,7 +360,7 @@ export fn deleteProfile(store: ProfileStore, id: str, deleteCredentials: bool): 
 // Duplicates a signed-in profile, credentials included, so both keep working.
 // Useful for splitting one login across two working contexts with different
 // settings, without a second sign-in.
-export fn cloneProfile(store: ProfileStore, sourceId: str, label: str): Result<Profile, AuthError> {
+export fn cloneProfile(store: mut ProfileStore, sourceId: str, label: str): Result<Profile, AuthError> {
     let source = store.byId(sourceId);
     if !source {
         return AuthError { message: "no profile with id " + sourceId };
@@ -391,7 +391,7 @@ export fn cloneProfile(store: ProfileStore, sourceId: str, label: str): Result<P
 // Turns the machine's existing `~/.claude` login into a managed profile by
 // copying its credentials in. The original is untouched, so the CLI keeps
 // working outside this application, and no browser round trip is needed.
-export fn adoptSystemLogin(store: ProfileStore, label: str): Result<Profile, AuthError> {
+export fn adoptSystemLogin(store: mut ProfileStore, label: str): Result<Profile, AuthError> {
     let systemDir = defaultConfigDir();
     let systemCredentials = credentialsPath(systemDir);
     let exists = fs.exists(systemCredentials);
@@ -482,7 +482,7 @@ export fn restoreCredentials(profile: Profile, backupPath: str): Result<none, Au
 
 // Every backup this store holds for a profile, newest first.
 export fn listBackups(store: ProfileStore, profileId: str): []str {
-    let paths: []str = [];
+    let paths: mut []str = [];
     let listed = fs.listDir(store.backupsDir());
     if !listed {
         return paths;
@@ -494,7 +494,7 @@ export fn listBackups(store: ProfileStore, profileId: str): []str {
     }
     // Names embed a millisecond timestamp of equal width for any plausible
     // date, so a reverse lexical order is a reverse chronological one.
-    let sorted: []str = [];
+    let sorted: mut []str = [];
     for (let i = paths.length - 1; i >= 0; i--) {
         sorted.push(paths[i]);
     }
@@ -598,7 +598,7 @@ export fn readAccountIdentity(configDir: str): AccountIdentity {
 }
 
 // Refreshes the cached display fields of a profile from its config directory.
-export fn refreshIdentity(profile: Profile): AccountIdentity {
+export fn refreshIdentity(profile: mut Profile): AccountIdentity {
     let identity = readAccountIdentity(profile.configDir);
     if identity.emailAddress.length > 0 {
         profile.email = identity.emailAddress;
@@ -639,7 +639,7 @@ export ref struct AuthStatus {
         if !this.loggedIn {
             return "Not signed in";
         }
-        let parts: []str = [];
+        let parts: mut []str = [];
         if this.email.length > 0 {
             parts.push(this.email);
         }
@@ -663,7 +663,7 @@ export ref struct AuthStatus {
 // and for a token that has been revoked server-side. Costs a process spawn, so
 // call it on a profile switch, not per frame.
 export fn queryAuthStatus(binaryPath: str, configDir: str, extraEnv: []str): AuthStatus {
-    let overrides: []str = [];
+    let overrides: mut []str = [];
     if configDir.length > 0 {
         overrides.push("CLAUDE_CONFIG_DIR=" + configDir);
     }
@@ -706,7 +706,7 @@ export fn queryAuthStatus(binaryPath: str, configDir: str, extraEnv: []str): Aut
 // well as deleting it. Prefer this to deleting the file: a deleted file leaves
 // a live refresh token in existence.
 export fn logout(binaryPath: str, profile: Profile): Result<none, AuthError> {
-    let overrides: []str = [];
+    let overrides: mut []str = [];
     if profile.configDir.length > 0 {
         overrides.push("CLAUDE_CONFIG_DIR=" + profile.configDir);
     }
@@ -767,7 +767,7 @@ export fn apiKeyEnv(apiKey: str): []str {
 }
 
 export fn bedrockEnv(region: str): []str {
-    let env: []str = ["CLAUDE_CODE_USE_BEDROCK=1"];
+    let env: mut []str = ["CLAUDE_CODE_USE_BEDROCK=1"];
     if region.length > 0 {
         env.push("AWS_REGION=" + region);
     }
@@ -775,7 +775,7 @@ export fn bedrockEnv(region: str): []str {
 }
 
 export fn vertexEnv(project: str, region: str): []str {
-    let env: []str = ["CLAUDE_CODE_USE_VERTEX=1"];
+    let env: mut []str = ["CLAUDE_CODE_USE_VERTEX=1"];
     if project.length > 0 {
         env.push("ANTHROPIC_VERTEX_PROJECT_ID=" + project);
     }

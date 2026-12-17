@@ -233,7 +233,7 @@ namespace rx {
         // How a triggered watcher's job gets run. Required -- there is no
         // default that is not a trap (see above). `(job) => job.run()` is
         // Vue's `flush: 'sync'`.
-        scheduler: (job: WatchJob) => none;
+        scheduler: (job: mut WatchJob) => none;
     }
 
     // What a scheduler is handed (Vue's SchedulerJob): the job to run, and
@@ -464,7 +464,7 @@ namespace rx {
             if comptime rx.UnwrapReactive<V>.category == meta.TypeCategory.DynamicArray {
                 // Iterated, not read whole: that reads each element's cell
                 // (see traverse).
-                let result: P = [];
+                let result: mut P = [];
                 for element in value {
                     result.push(toPlain<P.elementType, typeof(element)>(element));
                 }
@@ -654,7 +654,7 @@ namespace rx {
         let runJob = (): none => {
             job(false);
         };
-        let watchJob = WatchJob { id: handle.id, run: runJob };
+        let watchJob: mut WatchJob = WatchJob { id: handle.id, run: runJob };
 
         // Vue: effect.scheduler / effect.trigger(). Called by the C core once
         // per clean -> dirty transition of the node (see `scheduled` above).

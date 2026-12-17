@@ -163,7 +163,7 @@ export struct TextureDescriptor {
     format: TextureFormat;
     mipLevelCount: int;
     sampleCount: int;
-    viewFormats: []TextureFormat = [];
+    viewFormats: mut []TextureFormat = [];
 }
 
 fn fromFFI(v: ffi.WGPUTextureDescriptor): TextureDescriptor :: final {

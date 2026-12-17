@@ -8,11 +8,11 @@
 
 @props
 [[hzui.untracked]]
-controls: EditorControls;
+controls: mut EditorControls;
 // The canvas the pages are drawn into. Its owner holds it, since the
 // controls ask it to redraw (see Workspace).
 [[hzui.untracked]]
-canvasRef: CanvasRef;
+canvasRef: mut CanvasRef;
 // What is being opened, for the loading screen.
 title: str = "";
 

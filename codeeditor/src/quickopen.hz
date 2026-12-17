@@ -86,7 +86,7 @@ fn quickOpenRow(item: fuzzymatch.Item, label: []fuzzymatch.Span, detail: []fuzzy
 }
 
 fn quickOpenRows(items: []fuzzymatch.Item, query: str): []QuickRow {
-    let rows: []QuickRow = [];
+    let rows: mut []QuickRow = [];
     let unmatched: []fuzzymatch.Span = [];
     if query.length == 0 {
         for (let i = 0; i < items.length && i < quickOpenLimit(); i++) {

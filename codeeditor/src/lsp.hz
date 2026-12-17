@@ -13,7 +13,7 @@ fn exec(exe: str, args: []str, options: ExecOptions = {}): Result<none, none> {
     let realExe = exe;
     let realArgs = args;
     if sys.isWin32() {
-        let shellArgs: []str = [];
+        let shellArgs: mut []str = [];
         shellArgs.push("/c");
         shellArgs.push(exe);
         for arg in args {

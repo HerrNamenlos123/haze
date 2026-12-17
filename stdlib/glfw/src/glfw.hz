@@ -3,6 +3,7 @@ __c__("#define GLFW_INCLUDE_NONE");
 __c__("#include <GLFW/glfw3.h>");
 __c__("#include <math.h>");
 __c__("#include <string.h>");
+__c__("void *glfw_getProcAddress(const char *procname) { return (void *)glfwGetProcAddress(procname); }");
 
 extern C noemit fn strcmp(str1: ccstr, str2: ccstr): i32 :: final;
 extern C noemit fn getenv(name: ccstr): ccstr :: final;
@@ -23,7 +24,7 @@ namespace ffi {
 
     extern C fn glfwInit(): i32 :: final;
     extern C fn glfwTerminate(): void :: final;
-    extern C fn glfwCreateWindow(width: i32, height: i32, title: ccstr, monitor?: GLFWmonitor, share?: GLFWwindow): GLFWwindow | none :: final;
+    extern C fn glfwCreateWindow(width: i32, height: i32, title: ccstr, monitor?: GLFWmonitor, share?: GLFWwindow): mut GLFWwindow | none :: final;
     extern C fn glfwDestroyWindow(w: GLFWwindow) :: final;
     extern C fn glfwWindowShouldClose(w: GLFWwindow): i32 :: final;
     extern C fn glfwSetWindowShouldClose(w: GLFWwindow, value: i32) :: final;
@@ -46,7 +47,7 @@ namespace ffi {
         glfwTerminate();
     }
 
-    export fn createWindow(width: i32, height: i32, title: ccstr, monitor?: GLFWmonitor, share?: GLFWwindow): GLFWwindow | none {
+    export fn createWindow(width: i32, height: i32, title: ccstr, monitor?: GLFWmonitor, share?: GLFWwindow): mut GLFWwindow | none {
         return glfwCreateWindow(width, height, title, monitor, share);
     }
 
@@ -96,10 +97,10 @@ namespace ffi {
     }
 
     // glad's loader signature (GLADloadproc): GLFW's own, with the
-    // GLFWglproc it answers handed on as the plain address glad expects.
-    export extern C fn glfw_getProcAddress(procname: ccstr): cptr {
-        return glfwGetProcAddress(procname) as cptr;
-    }
+    // GLFWglproc it answers handed on as the plain address glad expects. A C
+    // function (defined at the top of this file): glad calls it with no
+    // context, which a Haze body would take first.
+    export extern C fn glfw_getProcAddress(procname: ccstr): cptr :: final;
 }
 
 export ref struct Window {
@@ -193,7 +194,7 @@ export fn createWindow(config: WindowConfig): Result<Window, none> {
 
     assert(config.size.width >= i32.min && config.size.width <= i32.max);
     assert(config.size.height >= i32.min && config.size.height <= i32.max);
-    const handle = ffi.createWindow(config.size.width, config.size.height, config.title, none, none);
+    let handle = ffi.createWindow(config.size.width, config.size.height, config.title, none, none);
     if !handle {
         return Result<Window, none>.Err(none);
     }

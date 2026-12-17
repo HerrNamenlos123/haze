@@ -7,7 +7,7 @@ import renderer;
 export struct RuntimeArgs {
     gfx: mut renderer.gfx.Context;
     windowState: renderer.gfx.CanvasSize;
-    fonts: []ui_layout.FontEntry;
+    fonts: mut []ui_layout.FontEntry;
     mousePos: () => Vec2;
     // Optional: whether mousePos() is meaningful yet. See
     // ui_components.UIContext.mousePosKnown -- omitting it means the
@@ -26,7 +26,7 @@ export struct RuntimeArgs {
     // ui_components.WindowCallbacks; omit it and every window operation is a
     // no-op, which is what a headless context wants.
     window?: ui_components.WindowCallbacks;
-    ui: (ui: ui_components.UIContext) => none;
+    ui: (ui: mut ui_components.UIContext) => none;
 }
 
 // The single module that names ui_layout, ui_components and renderer all at
@@ -118,7 +118,7 @@ export opaque ref struct Runtime {
     }
 
     // Call whenever the render target's logical size or DPI scale changes.
-    fn resize(windowState: renderer.gfx.CanvasSize) {
+    mut fn resize(windowState: renderer.gfx.CanvasSize) {
         this.dpiScale = windowState.dpiScale as real;
         this.layout.setLayoutSize(windowState.logicalSize.x, windowState.logicalSize.y);
         // The layout size is not a reactive the component tree reads -- it
@@ -146,7 +146,7 @@ export opaque ref struct Runtime {
     // (there is no acquired swapchain image to present) and must idle instead,
     // because the vsync wait it would otherwise have blocked on lives inside
     // the commit this skipped -- see app.App.idle.
-    fn render(frame: mut renderer.gfx.Frame, canvas: mut renderer.gfx.Canvas): bool {
+    mut fn render(frame: mut renderer.gfx.Frame, canvas: mut renderer.gfx.Canvas): bool {
         if !this.screenRenderer {
             this.screenRenderer = renderer.gfx.Renderer(frame, canvas);
         }
@@ -265,11 +265,11 @@ export opaque ref struct Runtime {
         });
     }
 
-    fn onBoundingBox(element: ui_elements.Element, pos: Vec2, size: Vec2): void {
+    fn onBoundingBox(element: mut ui_elements.Element, pos: Vec2, size: Vec2): void {
         ui_components.applyRenderFeedback(element, pos, size, this.feedbackPass);
     }
 
-    fn renderCanvas(element: ui_elements.CanvasElement): void {
+    fn renderCanvas(element: mut ui_elements.CanvasElement): void {
         let frame = this.currentFrame;
         assert(frame);
         this.renderCanvasElement(element, frame, this.activeRenderer());
@@ -310,7 +310,7 @@ export opaque ref struct Runtime {
         });
     }
 
-    fn renderCanvasElement(element: ui_elements.CanvasElement, frame: mut renderer.gfx.Frame, screenRenderer: mut renderer.gfx.Renderer) {
+    fn renderCanvasElement(element: mut ui_elements.CanvasElement, frame: mut renderer.gfx.Frame, screenRenderer: mut renderer.gfx.Renderer) {
         let data = ui_components.canvasRuntimeOf(element);
         let box = data.box;
         assert(box);
@@ -363,7 +363,7 @@ export opaque ref struct Runtime {
     // on it. When neither happened -- an idle canvas -- nothing is committed
     // at all and last frame's texture is composited again. `contentLost`: the
     // canvas was just created or resized, so its texture was just cleared.
-    fn drawCanvasAndComposite(element: ui_elements.CanvasElement, handle: ui_components.CanvasHandle, contentLost: bool, box: ui_components.LayoutBox, size: Vec2, frame: mut renderer.gfx.Frame, screenRenderer: mut renderer.gfx.Renderer) {
+    fn drawCanvasAndComposite(element: mut ui_elements.CanvasElement, handle: ui_components.CanvasHandle, contentLost: bool, box: ui_components.LayoutBox, size: Vec2, frame: mut renderer.gfx.Frame, screenRenderer: mut renderer.gfx.Renderer) {
         let canvasRenderer = handle.context;
         // Drawn into outside any frame, so pointed at this one only now --
         // before the drawFn, which may itself draw into other canvases

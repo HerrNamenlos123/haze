@@ -5,7 +5,7 @@ const NOT_EDITING = 0;
 
 @props
 activation: Reactive<int>;
-createRequested: Reactive<bool>;
+createRequested: mut Reactive<bool>;
 
 @emit
 openHistory: ();

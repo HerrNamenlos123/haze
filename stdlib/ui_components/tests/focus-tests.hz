@@ -56,27 +56,27 @@ ref struct State {
 fn main(): int {
     let state = State {};
 
-    let editorRef: ui_components.ElementRef<ui_elements.DivElement> =
+    let editorRef: mut ui_components.ElementRef<ui_elements.DivElement> =
         rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
-    let otherRef: ui_components.ElementRef<ui_elements.DivElement> =
+    let otherRef: mut ui_components.ElementRef<ui_elements.DivElement> =
         rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
     // The two focusable divs live inside this one, which is NOT focusable --
     // it exists purely to observe focus moving among its descendants, which is
     // what focusin/focusout and the capture phase are for.
-    let containerRef: ui_components.ElementRef<ui_elements.DivElement> =
+    let containerRef: mut ui_components.ElementRef<ui_elements.DivElement> =
         rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
     // A focusable element OUTSIDE the container, so focus can be moved out of
     // the container's subtree entirely -- what a popup treats as "dismiss me".
-    let outsideRef: ui_components.ElementRef<ui_elements.DivElement> =
+    let outsideRef: mut ui_components.ElementRef<ui_elements.DivElement> =
         rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
 
     // Queued keyboard input, drained every frame the same way a real backend
     // drains its SDL event queue.
-    let pendingText: []str = [];
-    let pendingKeys: []ui_components.KeyEdge = [];
+    let pendingText: mut []str = [];
+    let pendingKeys: mut []ui_components.KeyEdge = [];
 
     let ui = ui_components.UIContext({
-        ui: (ctx: ui_components.UIContext) => {
+        ui: (ctx: mut ui_components.UIContext) => {
             ctx.defineComponent(0, {} as TestArgs, (instance: ui_components.InstanceData<TestArgs>) => {
                 ctx.onMounted(() => {
                     let el = rx.get(editorRef);
@@ -154,7 +154,7 @@ fn main(): int {
         mousePos: (): Vec2 => { return Vec2(0.0, 0.0); },
         keyboard: {
             keyEdgesThisFrame: (): []ui_components.KeyEdge => {
-                let out: []ui_components.KeyEdge = [];
+                let out: mut []ui_components.KeyEdge = [];
                 for k in pendingKeys { out.push(k); }
                 pendingKeys.clear();
                 return out;
@@ -163,7 +163,7 @@ fn main(): int {
             // closure captured this exact array, so rebinding the local would
             // leave it holding every chunk ever queued.
             textInputThisFrame: (): []str => {
-                let out: []str = [];
+                let out: mut []str = [];
                 for t in pendingText { out.push(t); }
                 pendingText.clear();
                 return out;

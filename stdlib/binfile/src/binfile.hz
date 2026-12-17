@@ -261,10 +261,10 @@ export ref struct SchemaType {
     prim: int = 0;
     name: int = -1;
     raw: bool = false;
-    fields: []SchemaField = [];
+    fields: mut []SchemaField = [];
     element: int = -1;
     length: int = 0;
-    variants: []int = [];
+    variants: mut []int = [];
     literalIsStr: bool = false;
     literalText: int = -1;
     literalInt: i64 = 0;
@@ -273,9 +273,9 @@ export ref struct SchemaType {
 }
 
 export ref struct Schema {
-    names: []str = [];
-    nameIds: LinearMap<str, int> = {};
-    types: []SchemaType = [];
+    names: mut []str = [];
+    nameIds: mut LinearMap<str, int> = {};
+    types: mut []mut SchemaType = [];
 
     fn name(text: str): int {
         if let id = this.nameIds.get(text) {
@@ -364,7 +364,7 @@ export ref struct CodeSchema {
     schema: Schema = {};
     // The id of each type described, by its fingerprint (valid in this
     // program only, which is all it is used for).
-    ids: LinearMap<int, int> = {};
+    ids: mut LinearMap<int, int> = {};
 
     fn typeRef<T>(): int {
         if let id = this.ids.get(T.fingerprint) {
@@ -373,7 +373,7 @@ export ref struct CodeSchema {
         return traverse.describe<CodeSchema, T>(this);
     }
 
-    fn add(t: SchemaType, key: int): int {
+    fn add(t: mut SchemaType, key: int): int {
         let id = this.schema.types.length;
         this.schema.types.push(t);
         this.ids.set(key, id);
@@ -447,12 +447,12 @@ export ref struct Writer {
     skipAttribute: "binfile.skip" = "binfile.skip";
     code: CodeSchema = {};
     body: ByteBuffer;
-    strings: []str = [];
-    stringIds: LinearMap<str, int> = {};
+    strings: mut []str = [];
+    stringIds: mut LinearMap<str, int> = {};
     // Where each open sized struct's size goes.
-    sizes: []int = [];
+    sizes: mut []int = [];
 
-    fn writePrimitive<T>(value: T) {
+    mut fn writePrimitive<T>(value: T) {
         if comptime T is bool { this.body.push(value ? 1 as u8 : 0 as u8); }
         else if comptime T is i8 { this.body.pushI8(value); }
         else if comptime T is i16 { this.body.pushI16(value); }
@@ -484,12 +484,12 @@ export ref struct Writer {
 
     fn writeLiteral<T>() {}
 
-    fn beginStruct<T>() {
+    mut fn beginStruct<T>() {
         this.sizes.push(this.body.length());
         this.body.pushU32(0);
     }
 
-    fn endStruct<T>() {
+    mut fn endStruct<T>() {
         let at = this.sizes.pop();
         this.body.setU32At(at, u32of(this.body.length() - at - 4));
     }
@@ -497,7 +497,7 @@ export ref struct Writer {
     fn beginField<T>(name: str, index: int) {}
     fn endField<T>(name: str, index: int) {}
 
-    fn beginArray<T>(length: int) {
+    mut fn beginArray<T>(length: int) {
         if comptime T.category == meta.TypeCategory.DynamicArray {
             this.body.pushU32(u32of(length));
         }
@@ -505,7 +505,7 @@ export ref struct Writer {
 
     fn endArray<T>() {}
 
-    fn beginVariant<T, V>(index: int) {
+    mut fn beginVariant<T, V>(index: int) {
         this.body.pushU16(u16of(index));
     }
 
@@ -517,17 +517,17 @@ export ref struct Writer {
         return true;
     }
 
-    fn writePlain<T>(memory: RawMemory, count: int) {
+    mut fn writePlain<T>(memory: RawMemory, count: int) {
         this.body.push(memory);
     }
 
     // `value` as a value block, its types added to the schema.
-    fn block<T>(value: T): Bytes {
+    mut fn block<T>(value: T): Bytes {
         this.code.typeRef<T>();
         this.body = ByteBuffer();
         this.strings.clear();
         this.stringIds.clear();
-        traverse.write<Writer, T>(this, value);
+        traverse.write<mut Writer, T>(this, value);
         assert(this.sizes.length == 0);
         this.body.commit();
         let body = this.body.bytes();
@@ -551,7 +551,7 @@ export fn write<Root, Chunk>(format: Format, root: Root, chunks: []Chunk): Bytes
     let rootType = writer.code.typeRef<Root>();
     let chunkType = writer.code.typeRef<Chunk>();
     let rootBlock = writer.block<Root>(root);
-    let chunkBlocks: []Bytes = [];
+    let chunkBlocks: mut []Bytes = [];
     for chunk in chunks {
         chunkBlocks.push(writer.block<Chunk>(chunk));
     }
@@ -610,7 +610,7 @@ export ref struct Reader {
     file: Schema = {};
     // The block being read: its body, and the strings it uses.
     input: BinaryReader;
-    strings: []str = [];
+    strings: mut []str = [];
     // Where the body starts in the file, and the chunk, for messages.
     bodyOffset: int = 0;
     chunk: int = -1;
@@ -620,24 +620,24 @@ export ref struct Reader {
     // The values being read, innermost last: what kind of value, its file
     // type, and per kind: a struct's field (or a union's variant file type,
     // or an array's element count so far) and where a sized struct ends.
-    contextKinds: []int = [];
-    contextTypes: []int = [];
-    contextCursors: []int = [];
-    contextEnds: []int = [];
-    contextPlans: []int = [];
+    contextKinds: mut []int = [];
+    contextTypes: mut []int = [];
+    contextCursors: mut []int = [];
+    contextEnds: mut []int = [];
+    contextPlans: mut []int = [];
 
     // How a file struct (or union) maps onto a code one: per file field (or
     // variant), the code's index, or -1 for one the code does not have.
-    planIds: LinearMap<int, int> = {};
-    planMaps: [][]int = [];
+    planIds: mut LinearMap<int, int> = {};
+    planMaps: mut [][]int = [];
     // Whether a file type is exactly a code type, byte for byte.
-    identicalTypes: LinearMap<int, bool> = {};
+    identicalTypes: mut LinearMap<int, bool> = {};
 
     error: Error | none = none;
 
     // ── Failing ──
 
-    fn fail(problem: Problem, message: str) {
+    mut fn fail(problem: Problem, message: str) {
         if this.error {
             return;
         }
@@ -650,7 +650,7 @@ export ref struct Reader {
         };
     }
 
-    fn failed(): bool {
+    mut fn failed(): bool {
         if this.error {
             return true;
         }
@@ -728,7 +728,7 @@ export ref struct Reader {
         return this.contextCursors[n - 1];
     }
 
-    fn enter(kind: int, typeId: int, cursor: int, end: int, plan: int) {
+    mut fn enter(kind: int, typeId: int, cursor: int, end: int, plan: int) {
         if this.contextKinds.length >= maxNesting() {
             this.fail(Problem.Damaged, "values nested deeper than any intact file's");
             return;
@@ -750,7 +750,7 @@ export ref struct Reader {
 
     // ── Comparing the file's types with the code's ──
 
-    fn mismatch(fileType: int, codeType: int) {
+    mut fn mismatch(fileType: int, codeType: int) {
         this.fail(Problem.Incompatible, f"the file holds {this.file.typeText(fileType)} where this version of {this.formatName} has {this.code.schema.typeText(codeType)}");
     }
 
@@ -809,14 +809,14 @@ export ref struct Reader {
 
     // How file struct `fileType` maps onto code struct `codeType`, checking
     // every field both have is of the same kind.
-    fn structPlan(fileType: int, codeType: int): int {
+    mut fn structPlan(fileType: int, codeType: int): int {
         let key = fileType * 65536 + codeType;
         if let known = this.planIds.get(key) {
             return known;
         }
         let f = this.file.types[fileType];
         let c = this.code.schema.types[codeType];
-        let map: []int = [];
+        let map: mut []int = [];
         for field in f.fields {
             let name = this.file.names[field.name];
             let index = -1;
@@ -846,7 +846,7 @@ export ref struct Reader {
         }
         let f = this.file.types[fileType];
         let c = this.code.schema.types[codeType];
-        let map: []int = [];
+        let map: mut []int = [];
         for fileVariant in f.variants {
             let index = -1;
             for (let i = 0; i < c.variants.length; i++) {
@@ -871,7 +871,7 @@ export ref struct Reader {
 
     // ── Skipping a value the code has no field for ──
 
-    fn skipValue(typeId: int): void :: final {
+    mut fn skipValue(typeId: int): void :: final {
         if this.contextKinds.length >= maxNesting() {
             this.fail(Problem.Damaged, "values nested deeper than any intact file's");
             return;
@@ -916,7 +916,7 @@ export ref struct Reader {
 
     // ── traverse's hooks ──
 
-    fn readPrimitive<T>(): T {
+    mut fn readPrimitive<T>(): T {
         let typeId = this.valueType();
         let code = primCode<T>();
         let t = this.file.types[typeId];
@@ -959,7 +959,7 @@ export ref struct Reader {
         sys.unreachable();
     }
 
-    fn readLiteral<T>() {
+    mut fn readLiteral<T>() {
         let typeId = this.valueType();
         let codeType = this.code.typeRef<T>();
         if !this.sameKind(typeId, codeType) {
@@ -967,7 +967,7 @@ export ref struct Reader {
         }
     }
 
-    fn beginReadStruct<T>() {
+    mut fn beginReadStruct<T>() {
         let typeId = this.valueType();
         let codeType = this.code.typeRef<T>();
         let t = this.file.types[typeId];
@@ -991,7 +991,7 @@ export ref struct Reader {
         this.enter(contextStruct(), typeId, -1, end, plan);
     }
 
-    fn nextField<T>(): int {
+    mut fn nextField<T>(): int {
         let n = this.contextKinds.length;
         let typeId = this.file.types[this.contextTypes[n - 1]];
         let map = this.planMaps[this.contextPlans[n - 1]];
@@ -1012,7 +1012,7 @@ export ref struct Reader {
         sys.unreachable();
     }
 
-    fn endReadStruct<T>() {
+    mut fn endReadStruct<T>() {
         let n = this.contextKinds.length;
         let end = this.contextEnds[n - 1];
         if end >= 0 && this.input.position() != end {
@@ -1021,15 +1021,15 @@ export ref struct Reader {
         this.leave();
     }
 
-    fn missingField<T>(name: str) {
+    mut fn missingField<T>(name: str) {
         this.fail(Problem.Incompatible, f"{traverse.typeName<T>()} in the file has no {name}, which this version of {this.formatName} needs");
     }
 
-    fn duplicateField<T>(name: str) {
+    mut fn duplicateField<T>(name: str) {
         this.fail(Problem.Damaged, f"{traverse.typeName<T>()} with {name} twice");
     }
 
-    fn beginReadArray<T>(): int {
+    mut fn beginReadArray<T>(): int {
         let typeId = this.valueType();
         let codeType = this.code.typeRef<T>();
         if !this.sameKind(typeId, codeType) {
@@ -1056,7 +1056,7 @@ export ref struct Reader {
         this.leave();
     }
 
-    fn readVariant<T>(): int {
+    mut fn readVariant<T>(): int {
         let typeId = this.valueType();
         let codeType = this.code.typeRef<T>();
         let t = this.file.types[typeId];
@@ -1087,7 +1087,7 @@ export ref struct Reader {
         return this.identical(this.peekType(), this.code.typeRef<T>());
     }
 
-    fn readPlain<T>(memory: RawMemory, count: int) {
+    mut fn readPlain<T>(memory: RawMemory, count: int) {
         countPlainCopy();
         let n = this.contextKinds.length;
         if n > 0 && this.contextKinds[n - 1] == contextArray() {
@@ -1100,7 +1100,7 @@ export ref struct Reader {
 
     // Reads a value block of `type` out of `block` (which it must fill
     // exactly) as a T.
-    fn readBlock<T>(block: mut stackref BinaryReader, blockOffset: int, typeId: int): T | none {
+    mut fn readBlock<T>(block: mut stackref BinaryReader, blockOffset: int, typeId: int): T | none {
         let bodySize = block.readU32() as int;
         let bodyStart = block.position();
         let body = block.sub(bodySize);
@@ -1135,7 +1135,7 @@ export ref struct Reader {
         this.contextCursors.clear();
         this.contextEnds.clear();
         this.contextPlans.clear();
-        let value = traverse.read<Reader, T>(this);
+        let value = traverse.read<mut Reader, T>(this);
         if !value {
             if !this.error {
                 this.fail(Problem.Damaged, "the value could not be read");
@@ -1152,7 +1152,7 @@ export ref struct Reader {
 
     // ── The header's schema ──
 
-    fn readSchema(r: mut stackref BinaryReader): bool {
+    mut fn readSchema(r: mut stackref BinaryReader): bool {
         let nameCount = r.readU16() as int;
         for (let i = 0; i < nameCount && !r.overran(); i++) {
             let length = r.readU16() as int;
@@ -1220,7 +1220,7 @@ export ref struct Reader {
         return this.checkSchema();
     }
 
-    fn headerFails(problem: Problem, message: str): bool {
+    mut fn headerFails(problem: Problem, message: str): bool {
         if !this.error {
             this.error = Error { problem: problem, message: message, chunk: -1 };
         }
@@ -1229,7 +1229,7 @@ export ref struct Reader {
 
     // Every reference in range, struct fields named once, raw structs made
     // of numbers only and their sizes.
-    fn checkSchema(): bool {
+    mut fn checkSchema(): bool {
         let names = this.file.names.length;
         let types = this.file.types.length;
         for t in this.file.types {
@@ -1324,7 +1324,7 @@ export ref struct Reader {
 // Chunk.
 export struct File<Root, Chunk> {
     root: Root;
-    chunks: []Chunk;
+    chunks: mut []Chunk;
 }
 
 export struct ReadOptions {
@@ -1377,7 +1377,7 @@ export fn read<Root, Chunk>(format: Format, data: Bytes, options: ReadOptions = 
     if !root {
         return Error { problem: Problem.Damaged, message: "the header's value could not be read", offset: headerOffset };
     }
-    let chunks: []Chunk = [];
+    let chunks: mut []Chunk = [];
     while true {
         let tagOffset = r.position();
         let tag = r.readU8() as int;

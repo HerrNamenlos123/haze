@@ -16,21 +16,21 @@ ref struct FileBuffer {
     doc: mut text_document.Document;
     // Bumped by every edit, so the render path can invalidate exactly what
     // changed instead of diffing content.
-    version: rx.Reactive<int>;
+    version: mut rx.Reactive<int>;
 
-    dirty: rx.Reactive<bool>;
-    diverged: rx.Reactive<bool>;
-    conflict: rx.Reactive<bool>;
+    dirty: mut rx.Reactive<bool>;
+    diverged: mut rx.Reactive<bool>;
+    conflict: mut rx.Reactive<bool>;
     // Read once when the conflict is raised, so "discard" applies to the
     // version the question was about even if the file has moved on again.
-    pendingDiskText: rx.Reactive<str | none>;
+    pendingDiskText: mut rx.Reactive<str | none>;
     // vim's message area, and the only channel an ex command answers through.
-    status: rx.Reactive<str>;
+    status: mut rx.Reactive<str>;
 
     // The file as read, held until the highlighter and the language server have
     // each been handed their initial copy -- we already have it, and doc.text()
     // would rebuild the identical string.
-    initialText: rx.Reactive<str | none>;
+    initialText: mut rx.Reactive<str | none>;
 
     // mtime AND size, because either alone lies: coarse timestamps miss a
     // rewrite inside one second, and a same-length rewrite is invisible to size.

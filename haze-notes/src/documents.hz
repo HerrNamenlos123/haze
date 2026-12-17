@@ -63,7 +63,7 @@ ref struct Outline {
 
 ref struct LineShape {
   variant: "Line";
-  points: []Point;
+  points: mut []Point;
   penColor: str;
   penThickness: real;
   // The stroke's outline and its bounds, computed from the points when first
@@ -80,7 +80,7 @@ ref struct LineShape {
   // maxTesselatedLevels most recent levels are kept, so zooming through the
   // whole range does not leave every stroke holding a mesh per level.
   [[binfile.skip]]
-  tesselations: []LevelTesselation = [];
+  tesselations: mut []LevelTesselation = [];
   // Left out of the page's tiles while the editor draws it itself -- as it
   // is being moved or resized, or has been erased and not yet removed. See
   // DocumentRenderer.render and EditorControls.
@@ -89,7 +89,7 @@ ref struct LineShape {
 
   // The stroke's outline polygon in page mm: what the eraser hit-tests
   // against, and what the bbox and the tesselations are derived from.
-  fn getOutline(): []Vec2 {
+  mut fn getOutline(): []Vec2 {
     if let cached = this.cachedOutline {
       return cached.points;
     }
@@ -101,7 +101,7 @@ ref struct LineShape {
   // The outline's bounds. Asking for them does not make the stroke hold its
   // outline: every stroke of a page is asked where it is, to find the few a
   // tile shows, and only those are ever drawn.
-  fn getBBox(): BBox {
+  mut fn getBBox(): BBox {
     if this.bbox {
       return this.bbox;
     }
@@ -130,7 +130,7 @@ ref struct LineShape {
   // is derived from the level's native px/mm (tilemath.nativeZoomForLevel),
   // so curve flattening targets roughly one native pixel of deviation
   // regardless of how zoomed in/out that level is.
-  fn ensureTesselated(level: int): TesselationResult {
+  mut fn ensureTesselated(level: int): TesselationResult {
     for t in this.tesselations {
       if t.level == level {
         return t.result;
@@ -166,12 +166,12 @@ ref struct LineShape {
 
   // Drops the outline and every tesselation, keeping the bbox: what a stroke
   // nobody is looking at needs. Both are computed again on demand.
-  fn dropDrawCaches() {
+  mut fn dropDrawCaches() {
     this.cachedOutline = none;
     this.tesselations.clear();
   }
 
-  fn clearShapeCache() {
+  mut fn clearShapeCache() {
     this.bbox = none;
     this.cachedOutline = none;
     this.tesselations.clear();
@@ -194,7 +194,7 @@ ref struct ImageShape {
   // (DocumentRenderer.imageTextures, keyed by the PNG's bytes): nothing of
   // the GPU belongs in what is saved.
 
-  fn getBBox(): BBox {
+  mut fn getBBox(): BBox {
     if this.bbox {
       return this.bbox;
     }
@@ -208,7 +208,7 @@ ref struct ImageShape {
     return result;
   }
 
-  fn clearShapeCache() {
+  mut fn clearShapeCache() {
     this.bbox = none;
   }
 };
@@ -225,7 +225,7 @@ ref struct TextblockShape {
   hidden: bool = false;
   // Image/Canvas/Texture element reference
 
-  fn getBBox(): BBox {
+  mut fn getBBox(): BBox {
     if this.bbox {
       return this.bbox;
     }
@@ -239,7 +239,7 @@ ref struct TextblockShape {
     return result;
   }
 
-  fn clearShapeCache() {
+  mut fn clearShapeCache() {
     this.bbox = none;
   }
 };
@@ -259,7 +259,7 @@ fn sameShape(a: Shape, b: Shape): bool {
     return shapeAddress(a) == shapeAddress(b);
 }
 
-fn removeShape(shapes: []Shape, target: Shape) {
+fn removeShape(shapes: mut []mut Shape, target: Shape) {
     for (let i = shapes.length - 1; i >= 0; i--) {
         let shape = shapes[i];
         if sameShape(shape, target) {
@@ -268,10 +268,10 @@ fn removeShape(shapes: []Shape, target: Shape) {
     }
 }
 
-fn setShapeHidden(shape: Shape, hidden: bool) {
-    if shape is LineShape { shape.hidden = hidden; }
-    else if shape is ImageShape { shape.hidden = hidden; }
-    else if shape is TextblockShape { shape.hidden = hidden; }
+fn setShapeHidden(shape: mut Shape, hidden: bool) {
+    if shape is mut LineShape { shape.hidden = hidden; }
+    else if shape is mut ImageShape { shape.hidden = hidden; }
+    else if shape is mut TextblockShape { shape.hidden = hidden; }
 }
 
 fn isShapeHidden(shape: Shape): bool {
@@ -284,15 +284,15 @@ fn isShapeHidden(shape: Shape): bool {
 // Moves a shape by `d` mm. A translation leaves a stroke's outline the same
 // shape, so the cached outline and bbox are shifted along instead of
 // recomputed -- perfect-freehand is the expensive part of a stroke.
-fn translateShape(shape: Shape, d: Vec2) {
-    if shape is LineShape {
-        let moved: []Point = [];
+fn translateShape(shape: mut Shape, d: Vec2) {
+    if shape is mut LineShape {
+        let moved: mut []Point = [];
         for p in shape.points {
             moved.push(Point { x: p.x + d.x, y: p.y + d.y, pressure: p.pressure });
         }
         shape.points = moved;
         if let outline = shape.cachedOutline {
-            let moved: []Vec2 = [];
+            let moved: mut []Vec2 = [];
             moved.reserve(outline.points.length);
             for p in outline.points {
                 moved.push(Vec2(p.x + d.x, p.y + d.y));
@@ -305,7 +305,7 @@ fn translateShape(shape: Shape, d: Vec2) {
         // Tesselations are in page mm too, so they would all be off by d.
         shape.tesselations.clear();
     }
-    else if shape is ImageShape {
+    else if shape is mut ImageShape {
         shape.position = Vec2(shape.position.x + d.x, shape.position.y + d.y);
         shape.clearShapeCache();
     }
@@ -318,9 +318,9 @@ fn translateShape(shape: Shape, d: Vec2) {
 // Scales a shape about `origin` by `ratio`. A stroke keeps its pen thickness
 // unless `scaleThickness`, so its outline has to be recomputed -- thin lines
 // drawn bigger are still thin lines.
-fn scaleShape(shape: Shape, origin: Vec2, ratio: real, scaleThickness: bool) {
-    if shape is LineShape {
-        let scaled: []Point = [];
+fn scaleShape(shape: mut Shape, origin: Vec2, ratio: real, scaleThickness: bool) {
+    if shape is mut LineShape {
+        let scaled: mut []Point = [];
         for p in shape.points {
             scaled.push(Point {
                 x: origin.x + (p.x - origin.x) * ratio,
@@ -334,7 +334,7 @@ fn scaleShape(shape: Shape, origin: Vec2, ratio: real, scaleThickness: bool) {
         }
         shape.clearShapeCache();
     }
-    else if shape is ImageShape {
+    else if shape is mut ImageShape {
         shape.position = Vec2(origin.x + (shape.position.x - origin.x) * ratio, origin.y + (shape.position.y - origin.y) * ratio);
         shape.size = Vec2(shape.size.x * ratio, shape.size.y * ratio);
         shape.clearShapeCache();
@@ -348,9 +348,9 @@ fn scaleShape(shape: Shape, origin: Vec2, ratio: real, scaleThickness: bool) {
 
 // A copy holding only what the file format stores -- what the clipboard
 // carries, so a pasted shape starts with no caches pointing at the original.
-fn cloneShape(shape: Shape): Shape {
+fn cloneShape(shape: Shape): mut Shape {
     if shape is LineShape {
-        let points: []Point = [];
+        let points: mut []Point = [];
         for p in shape.points {
             points.push(p);
         }
@@ -367,7 +367,7 @@ fn cloneShape(shape: Shape): Shape {
 // document everything else is showing, and a page added or a shape removed
 // has to be seen by the renderer and by the next save alike.
 ref struct Page {
-    shapes: []Shape;
+    shapes: mut []mut Shape;
 }
 
 struct Viewport {
@@ -383,7 +383,7 @@ ref struct DocumentBody {
     // Each page is a chunk of its own in the file (see hznote.hz), not a
     // part of the settings.
     [[binfile.skip="each page is a chunk of its own"]]
-    pages: []Page = [];
+    pages: mut []mut Page = [];
     pageWidthMm: real;
     pageHeightMm: real;
     currentPageIndex: int;
@@ -391,7 +391,7 @@ ref struct DocumentBody {
 }
 
 ref struct DocumentFile {
-    data: DocumentBody;
+    data: mut DocumentBody;
 }
 
 // Vertical gap between stacked pages, in mm (PDF-viewer-style layout: pages
@@ -424,13 +424,13 @@ fn middleOnPages(doc: DocumentFile, page: int, box: BBox): real {
 }
 
 // The page a shape of page `page` lies on, of the pages there are.
-fn pageShapeLiesOn(doc: DocumentFile, page: int, shape: Shape): int {
+fn pageShapeLiesOn(doc: DocumentFile, page: int, shape: mut Shape): int {
     return pageAt(doc, middleOnPages(doc, page, shape.getBBox()));
 }
 
 // Gives a shape of page `source` page `target`'s own mm instead, so that it
 // stays where it is on the stacked pages.
-fn shiftShapeToPage(doc: DocumentFile, shape: Shape, source: int, target: int) {
+fn shiftShapeToPage(doc: DocumentFile, shape: mut Shape, source: int, target: int) {
     translateShape(shape, Vec2(0.0, pageOriginY(doc, source) - pageOriginY(doc, target)));
 }
 
@@ -439,7 +439,7 @@ fn shiftShapeToPage(doc: DocumentFile, shape: Shape, source: int, target: int) {
 // on one page -- so the middle of all of them decides. Pages are added up to
 // that one and one more: there is always an empty page to go on to. Returns
 // the page they are on.
-fn settleShapes(doc: DocumentFile, page: int, shapes: []Shape): int {
+fn settleShapes(doc: DocumentFile, page: int, shapes: []mut Shape): int {
     if shapes.length == 0 {
         return page;
     }
@@ -449,7 +449,7 @@ fn settleShapes(doc: DocumentFile, page: int, shapes: []Shape): int {
     }
     let target = pageIndexAt(doc, middleOnPages(doc, page, box));
     while doc.data.pages.length < target + 2 {
-        let blank: []Shape = [];
+        let blank: mut []mut Shape = [];
         doc.data.pages.push(Page { shapes: blank });
     }
     if target != page {
@@ -567,7 +567,7 @@ fn levelDistance(a: int, b: int): int {
 }
 
 struct StrokeTesselateArgs {
-  shape: LineShape;
+  shape: mut LineShape;
   // Curve-flattening tolerance, in the same mm units the curve itself is
   // drawn in (post accuracyScaling division). 0.25 (the old default) was
   // never actually exercised before quadraticBezierTo existed -- straight

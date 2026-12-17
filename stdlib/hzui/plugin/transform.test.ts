@@ -692,7 +692,7 @@ describe("the dialect import", () => {
 
   test("the generated boilerplate names imported symbols too", () => {
     const out = gen("@template [row]\n");
-    expect(out).toContain("fn XComponent(ui: UIContext, args: XArgs)");
+    expect(out).toContain("fn XComponent(ui: mut UIContext, args: XArgs)");
     expect(out).toContain("(instance: InstanceData<XArgs>)");
     expect(out).toContain("return (): DivProps => {");
     expect(out).toContain("style: mergeDivStyle({},");
@@ -862,7 +862,7 @@ describe("expose", () => {
     // belongs to the type a parent writes by hand.
     const out = child("focus: () => none;", "let focus = () => {};");
     expect(out).toContain("export ref struct X {");
-    expect(out).toContain("fn XComponent(ui: UIContext");
+    expect(out).toContain("fn XComponent(ui: mut UIContext");
   });
 
   test("the API is published once, at the end of setup, and cleared on unmount", () => {
@@ -870,7 +870,7 @@ describe("expose", () => {
       "focus: () => none;\nreset: () => none;",
       "let focus = () => {};\nlet reset = () => {};"
     );
-    expect(out).toContain("exposeRef?: ComponentRef<X>;");
+    expect(out).toContain("exposeRef?: mut ComponentRef<X>;");
     expect(out).toContain("__expose := X { focus: focus, reset: reset };");
     expect(out).toContain("ui.onUnmount(() => { __expose := null; });");
     // Written once during setup, so it must not affect template memoization.

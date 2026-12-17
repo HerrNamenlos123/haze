@@ -116,7 +116,7 @@ export ref struct SpawnOptions {
     configDir: str | none = none;
 
     // Additional `NAME=value` entries for the child's environment.
-    extraEnv: []str = [];
+    extraEnv: mut []str = [];
 
     // Ask the CLI to log to stderr. Verbose; useful when something is wrong.
     debug: bool = false;
@@ -134,7 +134,7 @@ export ref struct SpawnOptions {
     // ones this module always strips. Use it to hide an inherited
     // ANTHROPIC_API_KEY when the session should authenticate as a specific
     // stored account instead.
-    removeEnv: []str = [];
+    removeEnv: mut []str = [];
 }
 
 // ── In-process MCP servers ──────────────────────────────────────────────────
@@ -211,7 +211,7 @@ export ref struct PermissionRequest {
     decisionReason: str = "";
     raw: json.Node;
 
-    gate: AnswerGate;
+    gate: mut AnswerGate;
     respond: RespondFn;
 
     fn isAnswered(): bool {
@@ -342,7 +342,7 @@ export ref struct DialogRequest {
     dialogKind: str = "";
     toolUseId: str = "";
     payload: json.Node;
-    gate: AnswerGate;
+    gate: mut AnswerGate;
     respond: RespondFn;
 
     fn isAnswered(): bool {
@@ -377,7 +377,7 @@ export ref struct ElicitationRequest {
     url: str = "";
     elicitationId: str = "";
     requestedSchema: json.Node;
-    gate: AnswerGate;
+    gate: mut AnswerGate;
     respond: RespondFn;
 
     fn isAnswered(): bool {
@@ -453,7 +453,7 @@ export ref struct PendingControl {
 // usable. Separated from Session so those closures do not capture the whole
 // session (which would make every field they touch part of a cycle).
 export ref struct Transport {
-    proc: process.Process;
+    proc: mut process.Process;
     open: bool = true;
     // Every line written, when tracing is on. Set by Session.
     trace: TextCallback | none = none;
@@ -506,7 +506,7 @@ export ref struct Transport {
 
 export ref struct Session {
     options: SpawnOptions;
-    transport: Transport;
+    transport: mut Transport;
     conversation: mut Conversation;
 
     state: SessionState = SessionState.Starting;
@@ -520,9 +520,9 @@ export ref struct Session {
     initializeResult: InitializeResult | none = none;
 
     // Questions waiting for the caller. Answered entries are pruned by poll().
-    pendingPermissions: []PermissionRequest = [];
-    pendingDialogs: []DialogRequest = [];
-    pendingElicitations: []ElicitationRequest = [];
+    pendingPermissions: mut []PermissionRequest = [];
+    pendingDialogs: mut []DialogRequest = [];
+    pendingElicitations: mut []ElicitationRequest = [];
 
     // The last error text the CLI or the transport produced.
     lastError: str = "";
@@ -530,10 +530,10 @@ export ref struct Session {
     stderrTail: str = "";
 
     _stdoutBuffer: str = "";
-    _pending: []PendingControl = [];
+    _pending: mut []PendingControl = [];
     _hooks: []HookRegistration = [];
-    _hookIds: []str = [];
-    _handledRequestIds: []str = [];
+    _hookIds: mut []str = [];
+    _handledRequestIds: mut []str = [];
     _initializeRequestId: str = "";
     // Shutdown ladder. 0.0 means no shutdown has been asked for; poll() only
     // reads the clock once one has.
@@ -611,7 +611,7 @@ export ref struct Session {
             let hooks = newObject();
             // Group registrations by event, since the CLI's schema is
             // {Event: [{matcher, hookCallbackIds}]}.
-            let seenEvents: []str = [];
+            let seenEvents: mut []str = [];
             for registration in this._hooks {
                 let eventName = hookEventName(registration.event);
                 let known = false;
@@ -1183,7 +1183,7 @@ export ref struct Session {
     }
 
     mut fn resolveControl(id: str, payload: json.Node | none, errorMessage: str) {
-        let remaining: []PendingControl = [];
+        let remaining: mut []PendingControl = [];
         let matched = false;
         for entry in this._pending {
             if entry.requestId == id && !matched {
@@ -1212,7 +1212,7 @@ export ref struct Session {
 
     mut fn failAllPending(reason: str) {
         let pending = this._pending;
-        let empty: []PendingControl = [];
+        let empty: mut []PendingControl = [];
         this._pending = empty;
         for entry in pending {
             let onError = entry.onError;
@@ -1241,7 +1241,7 @@ export ref struct Session {
         // Bounded: only a redelivery of a *recent* request is plausible, and an
         // unbounded list would grow for the life of a long conversation.
         if this._handledRequestIds.length >= 256 {
-            let recent: []str = [];
+            let recent: mut []str = [];
             for (let i = this._handledRequestIds.length - 128; i < this._handledRequestIds.length; i++) {
                 recent.push(this._handledRequestIds[i]);
             }
@@ -1283,7 +1283,7 @@ export ref struct Session {
             inputNode = input;
         }
 
-        let suggestions: []PermissionSuggestion = [];
+        let suggestions: mut []PermissionSuggestion = [];
         for suggestion in getArray(request, "permission_suggestions") {
             suggestions.push(parsePermissionSuggestion(suggestion));
         }
@@ -1604,7 +1604,7 @@ export ref struct Session {
             }
         }
         if anyAnswered {
-            let remaining: []PermissionRequest = [];
+            let remaining: mut []PermissionRequest = [];
             for request in this.pendingPermissions {
                 if !request.gate.answered {
                     remaining.push(request);
@@ -1621,7 +1621,7 @@ export ref struct Session {
             }
         }
         if anyDialog {
-            let remaining: []DialogRequest = [];
+            let remaining: mut []DialogRequest = [];
             for dialog in this.pendingDialogs {
                 if !dialog.gate.answered {
                     remaining.push(dialog);
@@ -1638,7 +1638,7 @@ export ref struct Session {
             }
         }
         if anyElicitation {
-            let remaining: []ElicitationRequest = [];
+            let remaining: mut []ElicitationRequest = [];
             for elicitation in this.pendingElicitations {
                 if !elicitation.gate.answered {
                     remaining.push(elicitation);
@@ -1778,7 +1778,7 @@ export ref struct Session {
 // Builds the command line. The first three flags are what make the CLI speak
 // this protocol at all; everything after is optional.
 export fn buildArgv(options: SpawnOptions): []str {
-    let args: []str = [];
+    let args: mut []str = [];
 
     args.push("--output-format");
     args.push("stream-json");
@@ -1923,7 +1923,7 @@ export fn buildArgv(options: SpawnOptions): []str {
 // rebuilding all of them. `spawnEnvironment` merges this process's own
 // environment with the overrides below and drops the names in `remove`.
 export fn buildEnv(options: SpawnOptions): []str {
-    let overrides: []str = [];
+    let overrides: mut []str = [];
 
     overrides.push("CLAUDE_CODE_ENTRYPOINT=" + options.entrypoint);
 
@@ -1946,7 +1946,7 @@ export fn buildEnv(options: SpawnOptions): []str {
     // session -- which it is not. TRACEPARENT/TRACESTATE would make it join a
     // tracing context that belongs to the host. NODE_OPTIONS is inherited from
     // whatever launched the host and has broken CLI startup before.
-    let remove: []str = [
+    let remove: mut []str = [
         "CLAUDECODE",
         "CLAUDE_CODE_CHILD_SESSION",
         "TRACEPARENT",

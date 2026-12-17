@@ -158,7 +158,7 @@ export ref struct Switcher {
     // accounts by syncUsageAccounts, run by the host through tickUsage.
     usage: mut claude_usage.UsageTracker;
     // Bumped whenever the shown usage is computed again (showUsageAt).
-    usageRevision: rx.Reactive<int>;
+    usageRevision: mut rx.Reactive<int>;
     // The clocks at the last tickUsage, and at the last showUsageAt.
     tickNowMs: int = 0;
     tickMono: real = 0.0;
@@ -171,29 +171,29 @@ export ref struct Switcher {
     pick: (kind: PickKind) => bool;
     // The last image file picked for a new account, and it as the icon it
     // becomes (none when it is no image).
-    pickedIcon: rx.Reactive<str | none>;
-    pickedIconImage: rx.Reactive<image.Image | none>;
-    pickedFolder: rx.Reactive<str | none>;
+    pickedIcon: mut rx.Reactive<str | none>;
+    pickedIconImage: mut rx.Reactive<image.Image | none>;
+    pickedFolder: mut rx.Reactive<str | none>;
     // The account the open icon picker is for, none for the add form's.
     iconPickFor: str | none = none;
     // Every account id a row was shown for, by rowKey.
-    rowKeys: []str = [];
+    rowKeys: mut []str = [];
     // Why Claude Code's settings could not be made to match the active
     // account, none while they do. Separate from `problem`: it stays until a
     // write succeeds, whatever else the user does, because until then Claude
     // Code may be using another account than the one shown.
     claudeSettingsProblem: rx.Reactive<str | none>;
     // Bumped by the window's Retry.
-    claudeSettingsRetries: rx.Reactive<int>;
+    claudeSettingsRetries: mut rx.Reactive<int>;
     // none until the user chose the profile repo (settings.json is not there).
-    profileRepo: rx.Reactive<str | none>;
-    accounts: rx.ShallowReactive<[]Account>;
+    profileRepo: mut rx.Reactive<str | none>;
+    accounts: mut rx.ShallowReactive<[]Account>;
     // The id of the active account, none while no account is active.
-    active: rx.Reactive<str | none>;
+    active: mut rx.Reactive<str | none>;
     // Why the last thing the user asked for did not happen, or why the
     // accounts could not be read; none when everything is fine. The window
     // shows it where it happened.
-    problem: rx.Reactive<str | none>;
+    problem: mut rx.Reactive<str | none>;
     // accounts.json was read (or is not there yet). Until it was, nothing may
     // write to it, to an icon or to a token: saving over a file that was not
     // loaded would lose the accounts in it.
@@ -201,13 +201,13 @@ export ref struct Switcher {
     // icons/<id>.png of every listed account, decoded to iconSize x iconSize
     // RGBA. An account without one (the file is missing or no image) shows
     // an empty square.
-    icons: []IconEntry = [];
+    icons: mut []IconEntry = [];
     // Bumped whenever an icon may have changed (`icons` is not reactive), for
     // whoever shows them or caches their pixels on the GPU.
-    iconVersion: rx.Reactive<int>;
+    iconVersion: mut rx.Reactive<int>;
     // The tray icon's GNOME Shell extension was just installed or updated: the
     // window says so until OK (the shell loads it at the next login).
-    extensionNotice: rx.Reactive<ExtensionInstall>;
+    extensionNotice: mut rx.Reactive<ExtensionInstall>;
 
     fn showExtensionNotice(install: ExtensionInstall) {
         if install != ExtensionInstall.Unchanged {
@@ -460,7 +460,7 @@ export ref struct Switcher {
             return this.fail(f"{path}: {message}");
         }
 
-        let accounts: []Account = [];
+        let accounts: mut []Account = [];
         this.icons = [];
         for entry in stored {
             let tokenPath = this.tokenPath(entry.id);
@@ -671,7 +671,7 @@ export ref struct Switcher {
     // that changes one of those; the tracker ignores a call that changes
     // nothing.
     mut fn syncUsageAccounts() {
-        let tokens: []claude_usage.AccountToken = [];
+        let tokens: mut []claude_usage.AccountToken = [];
         for account in this.list() {
             if !account.hasToken {
                 continue;
@@ -911,7 +911,7 @@ export ref struct Switcher {
         if trimmed.length == 0 {
             return this.fail("The account needs a name");
         }
-        let stored: []StoredAccount = [];
+        let stored: mut []StoredAccount = [];
         for account in this.list() {
             stored.push(StoredAccount { id: account.id, name: account.id == id ? trimmed : account.name });
         }
@@ -962,7 +962,7 @@ export ref struct Switcher {
         if this.indexOf(id) < 0 {
             return true;
         }
-        let stored: []StoredAccount = [];
+        let stored: mut []StoredAccount = [];
         for account in this.list() {
             if account.id != id {
                 stored.push(StoredAccount { id: account.id, name: account.name });
@@ -1022,8 +1022,8 @@ export ref struct Switcher {
     }
 }
 
-fn storedOf(accounts: []Account): []StoredAccount {
-    let out: []StoredAccount = [];
+fn storedOf(accounts: []Account): mut []StoredAccount {
+    let out: mut []StoredAccount = [];
     for account in accounts {
         out.push(StoredAccount { id: account.id, name: account.name });
     }

@@ -133,7 +133,7 @@ struct ButtonEmits {
     }
 }
 
-fn ButtonComponent(ui: UIContext, args: ButtonArgs) {
+fn ButtonComponent(ui: mut UIContext, args: ButtonArgs) {
     ui.defineComponent(args.id, args, (instance: InstanceData<ButtonArgs>) => {
         let emits = ButtonEmits { instance: instance };
 

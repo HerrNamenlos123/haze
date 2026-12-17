@@ -49,7 +49,7 @@ labelFont: Computed<Bytes>;
     }
 }
 
-export fn FontsComponent(ui: UIContext, args: FontsArgs) {
+export fn FontsComponent(ui: mut UIContext, args: FontsArgs) {
     ui.defineComponent(args.id, args, (instance: InstanceData<FontsArgs>) => {
 
 #source "fonts.hzui:19" {

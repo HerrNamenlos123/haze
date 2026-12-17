@@ -373,25 +373,25 @@ static bool haze_sdl_owns_titlebar_press(void) {
 /* ---------- Trampoline function pointer types (must match Haze extern C type
  * declarations) ---------- */
 
-/* Each trampoline is an extern C function defined in sdl.hz. The first
-   argument is the context of the Haze code that called haze_sdl_pollEvents,
-   handed on by value; the trampoline runs the window's handlers under it. */
-typedef void (*HazeSdlKeyFn)(hzstd_context_t ctx, void *userdata, int scancode,
+/* Each trampoline is an extern C function with a Haze body in sdl.hz, so its
+   C form takes the context first: the one of the Haze code that called
+   haze_sdl_pollEvents, handed on. The window's handlers run with it. */
+typedef void (*HazeSdlKeyFn)(hzstd_context_t *ctx, void *userdata, int scancode,
                              bool repeat);
-typedef void (*HazeSdlResizeFn)(hzstd_context_t ctx, void *userdata, int width,
+typedef void (*HazeSdlResizeFn)(hzstd_context_t *ctx, void *userdata, int width,
                                 int height);
-typedef void (*HazeSdlMouseMoveFn)(hzstd_context_t ctx, void *userdata, float x,
+typedef void (*HazeSdlMouseMoveFn)(hzstd_context_t *ctx, void *userdata, float x,
                                    float y);
-typedef void (*HazeSdlMouseButtonFn)(hzstd_context_t ctx, void *userdata,
+typedef void (*HazeSdlMouseButtonFn)(hzstd_context_t *ctx, void *userdata,
                                      int button, float x, float y);
-typedef void (*HazeSdlMouseWheelFn)(hzstd_context_t ctx, void *userdata,
+typedef void (*HazeSdlMouseWheelFn)(hzstd_context_t *ctx, void *userdata,
                                     float x, float y, float mouseX,
                                     float mouseY);
-typedef void (*HazeSdlTextInputFn)(hzstd_context_t ctx, void *userdata,
+typedef void (*HazeSdlTextInputFn)(hzstd_context_t *ctx, void *userdata,
                                    const char *text);
 /* One trampoline for every pen and touch event -- see haze_sdl_dispatch_pen
    and haze_sdl_dispatch_finger for what each argument carries. */
-typedef void (*HazeSdlPointerFn)(hzstd_context_t ctx, void *userdata, int kind,
+typedef void (*HazeSdlPointerFn)(hzstd_context_t *ctx, void *userdata, int kind,
                                  int device, int64_t id, float x, float y,
                                  float pressure, int buttons);
 
@@ -1572,7 +1572,7 @@ static int haze_sdl_pen_buttons(SDL_PenInputFlags state) {
   return buttons;
 }
 
-static void haze_sdl_dispatch_pointer(hzstd_context_t ctx,
+static void haze_sdl_dispatch_pointer(hzstd_context_t *ctx,
                                       SDL_WindowID windowID, int kind,
                                       int device, int64_t id, float x, float y,
                                       float pressure, int buttons) {
@@ -1588,7 +1588,7 @@ static void haze_sdl_dispatch_pointer(hzstd_context_t ctx,
 }
 
 /* Returns whether the event was a pen event (and so is fully handled). */
-static bool haze_sdl_dispatch_pen(hzstd_context_t ctx, const SDL_Event *event) {
+static bool haze_sdl_dispatch_pen(hzstd_context_t *ctx, const SDL_Event *event) {
   switch (event->type) {
   case SDL_EVENT_PEN_AXIS:
     if (event->paxis.axis == SDL_PEN_AXIS_PRESSURE) {
@@ -1649,7 +1649,7 @@ static bool haze_sdl_dispatch_pen(hzstd_context_t ctx, const SDL_Event *event) {
 }
 
 /* Returns whether the event was a touch event (and so is fully handled). */
-static bool haze_sdl_dispatch_finger(hzstd_context_t ctx,
+static bool haze_sdl_dispatch_finger(hzstd_context_t *ctx,
                                      const SDL_Event *event) {
   int kind;
   switch (event->type) {
@@ -1725,7 +1725,7 @@ hzstd_int_t haze_sdl_layout_key(hzstd_int_t scancode, hzstd_int_t keycode)
   return scancode;
 }
 
-void haze_sdl_pollEvents(hzstd_context_t ctx) {
+void haze_sdl_pollEvents(hzstd_context_t *ctx) {
   SDL_Event event;
   while (SDL_PollEvent(&event)) {
     if (haze_sdl_dispatch_pen(ctx, &event) ||

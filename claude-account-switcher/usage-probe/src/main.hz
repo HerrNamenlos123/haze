@@ -28,7 +28,7 @@ fn readTokens(dir: str): Result<[]claude_usage.AccountToken, str> {
         return Result<[]claude_usage.AccountToken, str>.Err(f"{dir}: {entries}");
     }
     let list: []fs.DirEntry = entries;
-    let tokens: []claude_usage.AccountToken = [];
+    let tokens: mut []claude_usage.AccountToken = [];
     for entry in list {
         if !entry.isFile || !entry.name.endsWith(".token") {
             continue;

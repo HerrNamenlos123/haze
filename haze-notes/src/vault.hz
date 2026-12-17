@@ -307,9 +307,9 @@ ref struct WalkFolder {
     // The tree shows it: a keep file, or a note at any depth.
     shown: bool = false;
     // What it lists: its files at once, its folders once walked.
-    items: []WalkItem = [];
+    items: mut []WalkItem = [];
     // Its folders, by name, to walk in turn.
-    subfolders: []str = [];
+    subfolders: mut []str = [];
     nextSubfolder: int = 0;
 }
 
@@ -336,10 +336,10 @@ ref struct VaultWalk {
     everything: bool;
     arena: Arena;
     // The folders being walked, innermost last.
-    stack: []WalkFolder = [];
+    stack: mut []mut WalkFolder = [];
     top?: WalkFolder;
 
-    fn constructor(root: str, everything: bool, lastUsage: ArenaUsage): VaultWalk {
+    fn constructor(root: str, everything: bool, lastUsage: ArenaUsage): mut VaultWalk {
         let walk = VaultWalk {
             root: root,
             everything: everything,
@@ -355,7 +355,7 @@ ref struct VaultWalk {
 
     // Walks on until `deadline` (time.now()) has passed, at least one step.
     // True once the whole vault is walked.
-    fn step(deadline: real): bool {
+    mut fn step(deadline: real): bool {
         while this.stack.length > 0 {
             this.stepOnce();
             if time.now() >= deadline {
@@ -366,13 +366,13 @@ ref struct VaultWalk {
     }
 
     // All of it, now.
-    fn run() {
+    mut fn run() {
         while this.stack.length > 0 {
             this.stepOnce();
         }
     }
 
-    fn stepOnce() {
+    mut fn stepOnce() {
         let folder = this.stack[this.stack.length - 1];
         if !folder.listed {
             this.list(folder);
@@ -413,7 +413,7 @@ ref struct VaultWalk {
         }
     }
 
-    fn list(folder: WalkFolder) {
+    fn list(folder: mut WalkFolder) {
         folder.listed = true;
         if folder.depth > MAX_FOLDER_DEPTH {
             return;

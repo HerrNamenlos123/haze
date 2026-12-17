@@ -29,7 +29,7 @@ ref struct DrawRecord {
 }
 
 ref struct Recorder {
-    draws: []DrawRecord = [];
+    draws: mut []DrawRecord = [];
     // Clip most recently handed to setClip, in the same "minX,minY,maxX,maxY"
     // form used in assertions. Starts unclipped.
     current: str = "none";
@@ -80,8 +80,8 @@ fn recordingCallbacks(rec: mut Recorder): ui_layout.RenderCallbacks {
             });
         },
         renderText: (element: ui_layout.ffi.hzui_draw_text_element_t): void => {},
-        onBoundingBox: (element: ui_elements.Element, pos: Vec2, size: Vec2): void => {},
-        renderCanvas: (element: ui_elements.CanvasElement): void => {},
+        onBoundingBox: (element: mut ui_elements.Element, pos: Vec2, size: Vec2): void => {},
+        renderCanvas: (element: mut ui_elements.CanvasElement): void => {},
         renderBorder: (position: Vec2, size: Vec2, borderColor: Color, cornerRadius: ui_layout.CornerRadiusValues, borderWidth: ui_layout.ffi.hzui_border_widths_t): void => {},
         setClip: (clip: ui_layout.ResolvedClip): void => {
             rec.current = fmtClip(clip);
@@ -93,7 +93,7 @@ fn recordingCallbacks(rec: mut Recorder): ui_layout.RenderCallbacks {
 // child is deliberately far bigger than its parent so there is genuinely
 // something to clip -- and so that any layout disturbance shows up as a
 // changed size in the assertions.
-fn clippedTree(overflowX: ui_styling.Overflow, overflowY: ui_styling.Overflow): ui_elements.Element {
+fn clippedTree(overflowX: ui_styling.Overflow, overflowY: ui_styling.Overflow): mut ui_elements.Element {
     let inner = ui_elements.DivElement {
         id: 1,
         globalId: "root/clipper/inner",

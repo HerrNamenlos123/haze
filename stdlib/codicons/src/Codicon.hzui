@@ -34,11 +34,11 @@ if !codicon_ttf {
 @font codicons [do { assert(codicon_ttf); codicon_ttf }]
 
 if !codicon_metadata {
-    codicon_metadata = computed(() => {
+    codicon_metadata = computed((): []IconMeta => {
         let file = embed.text("resources/codicon.csv").trim();
         let lines = file.split("\n");
 
-        let meta: []IconMeta = [];
+        let meta: mut []IconMeta = [];
         meta.reserve(lines.length);
 
         // Every line is "slug,icon,code". Sliced at its two commas (views of

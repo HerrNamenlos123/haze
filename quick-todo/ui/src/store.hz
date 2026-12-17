@@ -29,9 +29,9 @@ export struct Note {
 const historyLimit = 500;
 
 export ref struct NotesStore {
-    notes: rx.ShallowReactive<[]Note>;
-    history: rx.ShallowReactive<[]Note>;
-    autostart: rx.Reactive<bool>;
+    notes: mut rx.ShallowReactive<[]Note>;
+    history: mut rx.ShallowReactive<[]Note>;
+    autostart: mut rx.Reactive<bool>;
     path: str;
     // The system side of the setting (the login entry), which is the host's:
     // this module only remembers what the user chose.
@@ -130,8 +130,8 @@ export ref struct NotesStore {
     }
 
     fn removeDone() {
-        let kept: []Note = [];
-        let done: []Note = [];
+        let kept: mut []Note = [];
+        let done: mut []Note = [];
         for note in this.list() {
             if note.done { done.push(note); } else { kept.push(note); }
         }
@@ -170,8 +170,8 @@ export ref struct NotesStore {
     }
 }
 
-fn copyNotes(notes: []Note): []Note {
-    let copy: []Note = [];
+fn copyNotes(notes: []Note): mut []Note {
+    let copy: mut []Note = [];
     for note in notes {
         copy.push(note);
     }
@@ -179,7 +179,7 @@ fn copyNotes(notes: []Note): []Note {
 }
 
 fn stored(notes: []Note): []StoredNote {
-    let out: []StoredNote = [];
+    let out: mut []StoredNote = [];
     for note in notes {
         out.push(StoredNote { text: note.text, done: note.done });
     }
@@ -187,7 +187,7 @@ fn stored(notes: []Note): []StoredNote {
 }
 
 fn withRemembered(history: []Note, removed: []Note): []Note {
-    let next: []Note = [];
+    let next: mut []Note = [];
     for note in removed {
         if note.text.trim().length > 0 {
             next.push(note);
@@ -230,11 +230,11 @@ export fn openNotes(path: str, applyAutostart: (enabled: bool) => none): Result<
         path: path,
         applyAutostart: applyAutostart,
     };
-    let notes: []Note = [];
+    let notes: mut []Note = [];
     for note in file.notes {
         notes.push(Note { id: store.newId(), text: note.text, done: note.done });
     }
-    let history: []Note = [];
+    let history: mut []Note = [];
     for note in file.history {
         history.push(Note { id: store.newId(), text: note.text, done: note.done });
     }

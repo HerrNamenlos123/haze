@@ -1,31 +1,30 @@
 // What the stdlib path tests (tests/stdlib-paths) share: a way to tell
 // contexts apart, and a log of what the Haze callbacks saw.
 //
-// Haze cannot see the context's one hidden field, `dummy`, so these read and
-// write it with inline C on a local copy, as testsuite/src/cases_context.hz
-// does. A test sets its own value, drives a C path inside a
-// `context.clone(() => { setDummy(n); ... })`, and every Haze callback the C
-// code reaches records `dummy()`: each must see n, the value of the code that
-// drove the path, and not the default context's 0 or the value its creator
-// ran under.
+// A context is told apart by a mark: a raw integer kept in its settings
+// (userBox2.fingerprint), read and written through the context pointer with
+// inline C, as testsuite/src/cases_context.hz does. A test sets its own value,
+// drives a C path inside a `context.clone(() => { setMark(n); ... })`, and
+// every Haze callback the C code reaches records `mark()`: each must see n,
+// the value of the code that drove the path, and not the default context's 0
+// or the value its creator ran under.
 
-// The `dummy` value of the caller's context.
-export fn dummy(): int {
-    let c = context;
+// The mark of the caller's context.
+export fn mark(): int {
+    let p = sys.contextPtr();
     let v = 0;
-    do unsafe { __c__("v = (hzstd_int_t)(intptr_t)c.dummy;"); };
+    do unsafe { __c__("v = ((hzstd_context_t *)p)->settings.userBox2.fingerprint;"); };
     return v;
 }
 
-// Changes the caller's context: modify a copy, assign it back whole.
-export fn setDummy(n: int) {
-    let c = context;
-    do unsafe { __c__("c.dummy = (void *)(intptr_t)n;"); };
-    context = c;
+// Changes the caller's context in place, through its pointer.
+export fn setMark(n: int) {
+    let p = sys.contextPtr();
+    do unsafe { __c__("((hzstd_context_t *)p)->settings.userBox2.fingerprint = n;"); };
 }
 
 export ref struct Log {
-    lines: []str = [];
+    lines: mut []str = [];
     failures: int = 0;
     checks: int = 0;
 

@@ -1,9 +1,9 @@
 
 export struct Queue {
     handle: mut ffi.WGPUQueueImpl;
-    rawCommands?: []ffi.WGPUCommandBufferImpl;
+    rawCommands?: mut []ffi.WGPUCommandBufferImpl;
 
-    fn submit(commands: []CommandBuffer | CommandBuffer) {
+    mut fn submit(commands: []CommandBuffer | CommandBuffer) {
         if !this.rawCommands {
             this.rawCommands = [];
         }

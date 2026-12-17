@@ -12,13 +12,13 @@ import text_document
 // options cannot disagree about what a match is.
 
 ref struct FindState {
-    query: rx.Reactive<str>;
-    matchCase: rx.Reactive<bool>;
-    wholeWord: rx.Reactive<bool>;
-    regex: rx.Reactive<bool>;
+    query: mut rx.Reactive<str>;
+    matchCase: mut rx.Reactive<bool>;
+    wholeWord: mut rx.Reactive<bool>;
+    regex: mut rx.Reactive<bool>;
     // vim's `?` searches backward, and then `n` keeps going backward and `N`
     // forward. Ctrl+F and `/` reset it.
-    backward: rx.Reactive<bool>;
+    backward: mut rx.Reactive<bool>;
 
     fn constructor(): mut FindState {
         let state = FindState {
@@ -93,7 +93,7 @@ fn compileFind(query: str, matchCase: bool, wholeWord: bool, isRegex: bool): Res
 
 // Empty matches (`^`, `a*`) are dropped: there is nothing to highlight or
 // select, and stepping onto one would never move.
-fn collectLineMatches(re: Regex, text: str, line: int, out: []FindMatch) {
+fn collectLineMatches(re: Regex, text: str, line: int, out: mut []FindMatch) {
     for m in regex.findAll(re, text) {
         if m.span.end > m.span.start {
             out.push(FindMatch { line: line, start: m.span.start, end: m.span.end });
@@ -110,7 +110,7 @@ fn findBefore(aLine: int, aCol: int, bLine: int, bCol: int): bool {
 // large file is scanned a slice per frame (see step), so typing a query never
 // freezes the editor; `done` says whether `matches` is the whole answer.
 ref struct FindScan {
-    matches: []FindMatch = [];
+    matches: mut []FindMatch = [];
     nextLine: int = 0;
     done: bool = true;
     // The findKey() and document version this scan is for.
@@ -228,7 +228,7 @@ fn findAdjacent(doc: text_document.Document, scan: FindScan, origin: Vec2i, forw
     }
     let re: Regex = compiled;
     let count = doc.lineCount();
-    let lineMatches: []FindMatch = [];
+    let lineMatches: mut []FindMatch = [];
     // count + 1 lines: the cursor's own line is visited twice, once for the
     // part on the near side of the cursor and once, after wrapping, for the
     // rest.

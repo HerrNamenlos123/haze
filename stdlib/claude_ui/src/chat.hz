@@ -27,23 +27,23 @@ export fn messageFingerprint(message: claude.Message): int {
 
 export struct Chat {
     session: mut claude.Session;
-    prompt: rx.Reactive<str>;
+    prompt: mut rx.Reactive<str>;
     // Changes whenever the conversation does. Its value means nothing.
-    revision: rx.Reactive<int>;
+    revision: mut rx.Reactive<int>;
     // Separate from `revision` because it changes once, at the handshake,
     // while `revision` changes on every token: anything derived from the
     // model list is then built once instead of per frame.
-    handshake: rx.Reactive<int>;
+    handshake: mut rx.Reactive<int>;
 
     // The address to open when this conversation is also being driven from
     // the web; empty when it is not, and a placeholder while connecting.
-    remote: rx.Reactive<str>;
+    remote: mut rx.Reactive<str>;
 
     // Refilled by visibleMessages(), never rebuilt. Do not hold across a call.
-    _visible: []claude.Message = [];
+    _visible: mut []claude.Message = [];
     _noModels: []claude.ModelInfo = [];
 
-    fn constructor(session: mut claude.Session, prompt: rx.Reactive<str>): Chat {
+    fn constructor(session: mut claude.Session, prompt: mut rx.Reactive<str>): Chat {
         return Chat {
             session: session,
             prompt: prompt,
@@ -197,10 +197,10 @@ fn stageRank(stage: claude.LoginStage): int {
 // sign-in screen needs no conversation behind it.
 export struct Login {
     flow: mut claude.LoginFlow;
-    code: rx.Reactive<str>;
-    revision: rx.Reactive<int>;
+    code: mut rx.Reactive<str>;
+    revision: mut rx.Reactive<int>;
 
-    fn constructor(flow: mut claude.LoginFlow, code: rx.Reactive<str>): Login {
+    fn constructor(flow: mut claude.LoginFlow, code: mut rx.Reactive<str>): Login {
         return Login {
             flow: flow,
             code: code,

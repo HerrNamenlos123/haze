@@ -1,6 +1,6 @@
 // ═══ Diagnostics: spans, shifting across edits, then a real tsserver ═════
 
-fn diagnosticAt(startLine: int, startColumn: int, endLine: int, endColumn: int): Diagnostic {
+fn diagnosticAt(startLine: int, startColumn: int, endLine: int, endColumn: int): mut Diagnostic {
     return Diagnostic { startLine: startLine, startColumn: startColumn, endLine: endLine, endColumn: endColumn };
 }
 
@@ -35,7 +35,7 @@ fn runDiagnosticsSelfTest(run: mut KeyTestRun): void {
         spanText(diagnosticSpanOnLine(diagnosticAt(1, 5, 2, 0), 2, 9)), "none");
 
     // ── Riding along with edits ──────────────────────────────────────────
-    let list: []Diagnostic = [diagnosticAt(1, 0, 1, 3), diagnosticAt(5, 0, 5, 3), diagnosticAt(9, 0, 10, 3)];
+    let list: []mut Diagnostic = [diagnosticAt(1, 0, 1, 3), diagnosticAt(5, 0, 5, 3), diagnosticAt(9, 0, 10, 3)];
     shiftDiagnostics(list, 3, 0, 2);
     run.check("two lines inserted above move what is below", linesText(list), "1-1;7-7;11-12;");
     shiftDiagnostics(list, 0, 1, 0);

@@ -218,7 +218,7 @@ export fn itemFromPath(path: str): Item {
 // paths in, a list of items out. Do this once, when the file list changes --
 // not once per keystroke.
 export fn itemsFromPaths(paths: []str): []Item {
-    let items: []Item = [];
+    let items: mut []Item = [];
     for path in paths {
         items.push(itemFromPath(path));
     }
@@ -228,8 +228,8 @@ export fn itemsFromPaths(paths: []str): []Item {
 // === Span bookkeeping =========================================
 
 // Turns ascending match offsets into merged highlight ranges.
-fn createSpans(positions: []int): []Span {
-    let spans: []Span = [];
+fn createSpans(positions: []int): mut []Span {
+    let spans: mut []Span = [];
     let open = false;
     let start = 0;
     let end = 0;
@@ -257,7 +257,7 @@ fn createSpans(positions: []int): []Span {
 fn normalizeSpans(spans: []Span): []Span {
     // Stable insertion sort: a query never has enough pieces for the O(n^2)
     // to matter, and stability keeps equal starts in the order the pieces ran.
-    let sorted: []Span = [];
+    let sorted: mut []Span = [];
     for span in spans {
         let at = sorted.length;
         while at > 0 && sorted[at - 1].start > span.start {
@@ -266,7 +266,7 @@ fn normalizeSpans(spans: []Span): []Span {
         sorted.insert(at, span);
     }
 
-    let merged: []Span = [];
+    let merged: mut []Span = [];
     let open = false;
     let start = 0;
     let end = 0;
@@ -340,7 +340,7 @@ fn scoreItemSingle(
             piece.normalized, piece.normalizedLowercase, allowScattered);
         if labelScore.score != 0 {
             let baseScore = LABEL_SCORE_THRESHOLD;
-            let spans: []Span = [];
+            let spans: mut []Span = [];
             if hasLabelPrefix(piece.normalized, item.label) {
                 // Among prefix matches, prefer the one the query covers most
                 // of: given "window", window.ts should beat windowActions.ts.
@@ -373,8 +373,8 @@ fn scoreItemSingle(
             piece.normalized, piece.normalizedLowercase, allowScattered);
         if combinedScore.score != 0 {
             let combinedSpans = createSpans(combinedScore.positions);
-            let labelSpans: []Span = [];
-            let descriptionSpans: []Span = [];
+            let labelSpans: mut []Span = [];
+            let descriptionSpans: mut []Span = [];
             for span in combinedSpans {
                 if span.start < prefixLength && span.end > prefixLength {
                     // Straddles the separator, so it becomes two highlights.
@@ -421,8 +421,8 @@ fn scoreItemMultiple(
     }
 
     let total = first.score;
-    let labelSpans: []Span = [];
-    let descriptionSpans: []Span = [];
+    let labelSpans: mut []Span = [];
+    let descriptionSpans: mut []Span = [];
     for span in first.labelSpans {
         labelSpans.push(span);
     }
@@ -477,11 +477,11 @@ fn scoreItemCore(
             ? query.pathNormalized == item.path
             : equalsIgnoreCase(query.pathNormalized, item.path);
         if identical {
-            let labelSpans: []Span = [];
+            let labelSpans: mut []Span = [];
             labelSpans.push(Span { start: 0, end: item.label.length });
             let descriptionSpans = workspace.noSpans;
             if item.description.length != 0 {
-                let owned: []Span = [];
+                let owned: mut []Span = [];
                 owned.push(Span { start: 0, end: item.description.length });
                 descriptionSpans = owned;
             }
@@ -698,7 +698,7 @@ fn sortHits(items: []Item, hits: []Hit, query: Query): []Hit {
     let current = hits;
     let width = 1;
     while width < count {
-        let next: []Hit = [];
+        let next: mut []Hit = [];
         let start = 0;
         while start < count {
             let middle = start + width;
@@ -759,7 +759,7 @@ fn scoreOf(hit: Hit): ItemScore {
 // ties included -- a hit is inserted AFTER every hit it does not beat, so
 // candidates the comparator cannot separate keep the caller's order.
 fn selectTop(items: []Item, hits: []Hit, query: Query, limit: int): []Hit {
-    let top: []Hit = [];
+    let top: mut []Hit = [];
     for hit in hits {
         let full = top.length >= limit;
         if full {
@@ -795,7 +795,7 @@ fn selectTop(items: []Item, hits: []Hit, query: Query, limit: int): []Hit {
 // Non-matching candidates are dropped; `options.limit` bounds the result
 // without affecting the ordering of what survives.
 export fn rank(items: []Item, query: Query, options: Options): []Hit {
-    let hits: []Hit = [];
+    let hits: mut []Hit = [];
     if query.normalized.length == 0 {
         return hits;
     }

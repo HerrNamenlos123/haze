@@ -44,7 +44,7 @@ ref struct State {
     }
 }
 
-fn newRef(): ui_components.ElementRef<ui_elements.DivElement> {
+fn newRef(): mut ui_components.ElementRef<ui_elements.DivElement> {
     return rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
 }
 
@@ -91,7 +91,7 @@ fn main(): int {
     let fRef = newRef();
 
     let ui = ui_components.UIContext({
-        ui: (ctx: ui_components.UIContext) => {
+        ui: (ctx: mut ui_components.UIContext) => {
             ctx.defineComponent(0, {} as TestArgs, (instance: ui_components.InstanceData<TestArgs>) => {
                 return (): ui_components.DivProps => {
                     let s = rx.get(scene);
@@ -158,8 +158,8 @@ fn main(): int {
     assert(root);
     if let children = root.raw.children {
         for child in children {
-            let element: ui_elements.Element = child;
-            if element is ui_elements.DivElement {
+            let element: mut ui_elements.Element = child;
+            if element is mut ui_elements.DivElement {
                 if element.id == 2 {
                     ui_components.applyRenderFeedback(element, Vec2(0.0, 30.0), Vec2(77.0, 5.0));
                 }

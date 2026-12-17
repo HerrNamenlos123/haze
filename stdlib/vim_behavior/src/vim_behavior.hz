@@ -114,7 +114,7 @@ export ref struct Jump {
 // cannot reach that document); it asks the host through
 // Vim.onJumpToDocument.
 export ref struct JumpList {
-    jumps: []Jump = [];
+    jumps: mut []Jump = [];
     // Past the end (== jumps.length) when not part-way through a traversal.
     index: int = 0;
 }
@@ -131,7 +131,7 @@ export ref struct Vim {
     pendingOperator: Operator = Operator.NoneOp;
     // The literal keys accumulated for the current command, used for
     // prefix matching ("g" then "g" -> gg) and for AwaitChar commands.
-    pendingKeys: []str = [];
+    pendingKeys: mut []str = [];
     // Counts: vim has two (3d2w == 6 words), multiplied together.
     count1: int = 0;
     count2: int = 0;
@@ -150,14 +150,14 @@ export ref struct Vim {
 
     // Keymaps, keyed by "<mode>\x00<lhs>" so one flat map serves every
     // mode without nesting maps.
-    remaps: LinearMap<str, Remap>;
+    remaps: mut LinearMap<str, Remap>;
     // Longest LHS currently registered, so the matcher knows how many
     // keys it may have to buffer before deciding a sequence can't match.
     maxRemapLength: int = 1;
 
     // Keys waiting to be matched against a possibly-longer remap LHS.
     // e.g. after " a" with " aa" mapped, we must wait for one more key.
-    remapBuffer: []str = [];
+    remapBuffer: mut []str = [];
 
     // Guard against runaway recursive remaps (vim uses maxmapdepth=1000).
     expansionDepth: int = 0;
@@ -181,7 +181,7 @@ export ref struct Vim {
     //
     // These track what was speculatively inserted so it can be removed
     // again. Empty/false whenever nothing is pending.
-    insertSpeculative: []str = [];
+    insertSpeculative: mut []str = [];
     hasSpeculative: bool = false;
     // When the pending chord started, by the engine's clock (seconds). The
     // timeout is measured from the FIRST key of the chord, like vim.
@@ -2304,7 +2304,7 @@ export ref struct Vim {
         if openChar == closeChar {
             // Quotes: pair them up left to right and take the first pair
             // that ends at or after the cursor.
-            let positions: []int = [];
+            let positions: mut []int = [];
             for (let i = 0; i < len; i++) {
                 if line.getAt(i) == openByte {
                     positions.push(i);
@@ -3060,7 +3060,7 @@ export ref struct Vim {
         list.jumps.push(Jump { pos: pos, document: this.document });
         // Full list: the OLDEST entry falls off, not the newest.
         if list.jumps.length > this.jumpListLimit() {
-            let kept: []Jump = [];
+            let kept: mut []Jump = [];
             for (let i = list.jumps.length - this.jumpListLimit(); i < list.jumps.length; i++) {
                 kept.push(list.jumps[i]);
             }
@@ -3078,7 +3078,7 @@ export ref struct Vim {
     // different lines (vim compares the buffer number too).
     mut fn cleanupJumpList() {
         let list = this.jumpList;
-        let kept: []Jump = [];
+        let kept: mut []Jump = [];
         let newIndex = -1;
         // `source` rather than vim's `from`: `from` is a reserved word here.
         for (let source = 0; source < list.jumps.length; source++) {
@@ -3123,7 +3123,7 @@ export ref struct Vim {
         // what <C-o> is for, and removing it would strand the traversal.
         if list.index == list.jumps.length {
             let here = this.ctx.cursor();
-            let survivors: []Jump = [];
+            let survivors: mut []Jump = [];
             for entry in list.jumps {
                 if entry.pos.y != here.y || entry.document != this.document {
                     survivors.push(entry);
@@ -3543,7 +3543,7 @@ export fn applyRemaps(vim: mut Vim, specs: []RemapSpec) {
 //
 // Note `<space>` is the leader here: `<space>aa` selects the whole file.
 export fn defaultVimrc(): []RemapSpec {
-    let specs: []RemapSpec = [];
+    let specs: mut []RemapSpec = [];
     specs.push(RemapSpec { mode: "i", lhs: "jk", rhs: "<Esc>" });
     specs.push(RemapSpec { mode: "n", lhs: "j", rhs: "jzz" });
     specs.push(RemapSpec { mode: "n", lhs: "k", rhs: "kzz" });
@@ -3587,7 +3587,7 @@ export fn startsWithStr(haystack: str, needle: str): bool {
 // ":m .-2<CR>==" -> [":","m"," ",".","-","2","<CR>","=","="]
 // "<C-d>zz"     -> ["<C-d>","z","z"]
 export fn parseKeys(spec: str): []str {
-    let keys: []str = [];
+    let keys: mut []str = [];
     let i = 0;
     while i < spec.length {
         // Advance by CHARACTERS so a mapping may contain non-ASCII (e.g.

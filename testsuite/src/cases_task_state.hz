@@ -193,7 +193,7 @@ fn main(): int {
             "task state: a recovered panic in a watcher callback restores the active watcher",
             """
 fn main(): int {
-    let sync: rx.WatchOptions = { scheduler: (job: rx.WatchJob): none => { job.run(); } };
+    let sync: rx.WatchOptions = { scheduler: (job: mut rx.WatchJob): none => { job.run(); } };
     let x = rx.reactive<int>(0);
     let w = rx.watch(() => x, (v, old) => {
         if v == 1 { sys.panic("in the callback"); }
@@ -232,7 +232,7 @@ fn main(): int {
 __c__("static hzstd_task_t other_task;");
 extern C fn otherSeesWatcher(): bool { return rx.activeWatcher() is rx.WatchHandle; }
 fn main(): int {
-    let sync: rx.WatchOptions = { scheduler: (job: rx.WatchJob): none => { job.run(); } };
+    let sync: rx.WatchOptions = { scheduler: (job: mut rx.WatchJob): none => { job.run(); } };
     let x = rx.reactive<int>(0);
     let seen: mut ref Box<str> = { value: "" };
     let p = sys.contextPtr();

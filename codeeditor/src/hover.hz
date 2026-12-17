@@ -19,7 +19,7 @@ ref struct HoverPlacement {
 // does not clear the caller's copy in this compiler, so a helper silently
 // folded every block into the next.
 fn parseHoverBlocks(payload: str): []HoverBlock {
-    let blocks: []HoverBlock = [];
+    let blocks: mut []HoverBlock = [];
     let fence = "```";
     let current = "";
     let currentHasLines = false;
@@ -46,7 +46,7 @@ fn parseHoverBlocks(payload: str): []HoverBlock {
     }
 
     if !sawFence {
-        let all: []HoverBlock = [];
+        let all: mut []HoverBlock = [];
         for block in blocks {
             all.push({ text: block.text, isCode: true });
         }

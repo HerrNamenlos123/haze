@@ -54,7 +54,7 @@ ref struct DocEntry {
     // (which only writes it when it actually flips -- see the guard at the
     // call site, without which every keystroke would re-notify the tab
     // strip).
-    dirty: rx.Reactive<bool>;
+    dirty: mut rx.Reactive<bool>;
 
     // The file changed on disk while this buffer had unsaved changes, and
     // the two have not been reconciled since.
@@ -69,13 +69,13 @@ ref struct DocEntry {
     // Cleared by the three things that genuinely reconcile the two: a write
     // (the buffer wins), a reload (the file wins), or the file turning out
     // to hold the same text as the buffer after all.
-    diverged: rx.Reactive<bool>;
+    diverged: mut rx.Reactive<bool>;
 
     // The modal is on screen for this document. Raised when the divergence
     // is first noticed, and again by any EXPLICIT save or close attempt
     // while it is unresolved -- a deliberate action gets an answer, an
     // automatic one is simply skipped.
-    conflict: rx.Reactive<bool>;
+    conflict: mut rx.Reactive<bool>;
 
     // Write the buffer. Returns false without writing when the file has
     // diverged, having raised the dialog instead -- so a caller that must
@@ -95,7 +95,7 @@ ref struct DocEntry {
 }
 
 ref struct DocumentRegistry {
-    entries: []DocEntry = [];
+    entries: mut []DocEntry = [];
 
     // Bumped when keyboard focus should go back to the active editor.
     //
@@ -105,7 +105,7 @@ ref struct DocumentRegistry {
     // dismissing the dialog would leave the window with nothing focused
     // and therefore no keyboard at all, exactly the way closing the last
     // tab used to. See followActiveFocus in codeui.hz, which reads it.
-    focusEpoch: rx.Reactive<int>;
+    focusEpoch: mut rx.Reactive<int>;
 
     // Bumped whenever the SET of entries changes.
     //
@@ -117,7 +117,7 @@ ref struct DocumentRegistry {
     // is drawing has become dirty. Reading this makes "an entry appeared"
     // an event the strip re-runs on, at which point it subscribes to the
     // real flags.
-    generation: rx.Reactive<int>;
+    generation: mut rx.Reactive<int>;
 
     fn constructor(): mut DocumentRegistry {
         let registry = DocumentRegistry {

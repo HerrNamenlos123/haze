@@ -35,7 +35,7 @@ ui.onFrame(() => {
 let rows = computed((): []str => {
     let needle = asciiLower(rx.get(query));
     let all: []str = rx.get(workspace().recents);
-    let out: []str = [];
+    let out: mut []str = [];
     for path in all {
         if needle.length == 0 || asciiLower(path).contains(needle) {
             out.push(path);

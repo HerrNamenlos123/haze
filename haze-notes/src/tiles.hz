@@ -132,7 +132,7 @@ ref struct Tile {
 
     // Repoints this (possibly recycled) tile at a square of a page. It has no
     // picture of that square yet.
-    fn assign(pageIndex: int, level: int, tx: int, ty: int) {
+    mut fn assign(pageIndex: int, level: int, tx: int, ty: int) {
         let size = tilemath.tileWorldSize(level);
         this.pageIndex = pageIndex;
         this.level = level;
@@ -164,7 +164,7 @@ ref struct Tile {
 // texture, so only a few are kept; trim() frees the rest.
 ref struct TilePool {
     gfx: mut renderer.gfx.Context;
-    free: []mut Tile = [];
+    free: mut []mut Tile = [];
 
     fn constructor(gfx: mut renderer.gfx.Context) {
         return TilePool { gfx: gfx };

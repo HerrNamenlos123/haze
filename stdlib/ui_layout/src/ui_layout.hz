@@ -31,7 +31,8 @@ namespace ffi {
     fn extractRawUnsafeStackrefPointer<T>(r: stackref T): cptr :: final {
         do unsafe {
             let p = none as cptr;
-            __c__("p = (void*)HZSTD_STACKREF_DEREF(char, r);");
+            let ctx = sys.contextPtr();
+            __c__("p = (void*)HZSTD_STACKREF_DEREF((hzstd_context_t *)ctx, char, r);");
             return p;
         };
     }
@@ -40,27 +41,27 @@ namespace ffi {
     // so `children` is called back from in there with the context this call
     // was given and `thunk`, the pointer that says whose children they are
     // (see hzui_declare_div_children).
-    extern C noemit fn hzui_clay_define_div_element(ctx: Context, children: extern C (ctx: Context, thunk: cptr) -> void, thunk: cptr, config: hzui_define_div_element_t): void :: final;
+    extern C noemit fn hzui_clay_define_div_element(children: (thunk: cptr) -> void, thunk: cptr, config: hzui_define_div_element_t): void :: final, context;
     // Clay measures the text while declaring it, so this takes the context the
-    // measuring runs under (see hzui_measure_text).
-    extern C noemit fn hzui_clay_define_text_element(ctx: Context, element: hzui_define_text_element_t): void :: final;
+    // measuring runs with (see hzui_measure_text).
+    extern C noemit fn hzui_clay_define_text_element(element: hzui_define_text_element_t): void :: final, context;
     extern C noemit fn hzui_clay_define_canvas_element(config: hzui_define_canvas_element_t): void :: final;
     extern C noemit fn hzui_clay_get_element_bounding_box(elementId: str): hzui_optional_bounding_box_t :: final;
 
     extern C noemit fn hzui_clay_init(
         width: int,
         height: int,
-        measureText: extern C (ctx: Context, userdata: cptr, request: hzui_measure_text_request_t) -> Vec2,
+        measureText: (userdata: cptr, request: hzui_measure_text_request_t) -> Vec2,
         measureTextUserdata: cptr,
     ): cptr :: final;
     extern C noemit fn hzui_clay_activate_context(clayContext: cptr): void :: final;
     extern C noemit fn hzui_clay_set_layout_dimensions(width: int, height: int): void :: final;
     extern C noemit fn Clay_BeginLayout(): void :: final;
-    // Clay_EndLayout, which measures text too: `ctx` is the context the
-    // measuring runs under (see ui.c).
-    extern C noemit fn hzui_clay_end_layout(ctx: Context): Clay_RenderCommandArray :: final;
-    // Calls `callbacks` once per render command, each with `ctx`.
-    extern C noemit fn Clay_RenderClayCommands(ctx: Context, callbacks: ClayCallbacks, commands: ref Clay_RenderCommandArray): void :: final;
+    // Clay_EndLayout, which measures text too, with this call's context (see
+    // ui.c).
+    extern C noemit fn hzui_clay_end_layout(): Clay_RenderCommandArray :: final, context;
+    // Calls `callbacks` once per render command, each with this call's context.
+    extern C noemit fn Clay_RenderClayCommands(callbacks: ClayCallbacks, commands: ref Clay_RenderCommandArray): void :: final, context;
 
     // A C value returned by Clay_EndLayout; Clay_RenderClayCommands takes its address.
     extern C noemit struct Clay_RenderCommandArray {};
@@ -76,17 +77,17 @@ namespace ffi {
     }
 
     extern C noemit struct ClayCallbacks {
-        renderFilledRect: extern C (ctx: Context, userdata: cptr, x: real, y: real, width: real, height: real, backgroundColor: Color, cornerRadius: CornerRadiusValues) -> void;
+        renderFilledRect: (userdata: cptr, x: real, y: real, width: real, height: real, backgroundColor: Color, cornerRadius: CornerRadiusValues) -> void;
         renderFilledRectUserdata: cptr;
-        renderText: extern C (ctx: Context, userdata: cptr, element: hzui_draw_text_element_t) -> void;
+        renderText: (userdata: cptr, element: hzui_draw_text_element_t) -> void;
         renderTextUserdata: cptr;
-        renderCustom: extern C (ctx: Context, userdata: cptr, elementPtr: cptr, x: real, y: real, w: real, h: real) -> void;
+        renderCustom: (userdata: cptr, elementPtr: cptr, x: real, y: real, w: real, h: real) -> void;
         renderCustomUserdata: cptr;
-        applyBoundingBox: extern C (ctx: Context, userdata: cptr, elementKind: hzui_element_kind_t, elementPtr: cptr, x: real, y: real, w: real, h: real) -> void;
+        applyBoundingBox: (userdata: cptr, elementKind: hzui_element_kind_t, elementPtr: cptr, x: real, y: real, w: real, h: real) -> void;
         applyBoundingBoxUserdata: cptr;
-        renderBorder: extern C (ctx: Context, userdata: cptr, x: real, y: real, width: real, height: real, borderColor: Color, cornerRadius: CornerRadiusValues, borderWidth: hzui_border_widths_t) -> void;
+        renderBorder: (userdata: cptr, x: real, y: real, width: real, height: real, borderColor: Color, cornerRadius: CornerRadiusValues, borderWidth: hzui_border_widths_t) -> void;
         renderBorderUserdata: cptr;
-        setClip: extern C (ctx: Context, userdata: cptr, elementPtr: cptr) -> void;
+        setClip: (userdata: cptr, elementPtr: cptr) -> void;
         setClipUserdata: cptr;
     };
 
@@ -527,7 +528,7 @@ fn defineSpacer(ownerId: str, idOffset: int, mainAxisIsWidth: bool): void :: fin
     let growAxis: ffi.hzui_sizing_axis_t = { type: ffi.hzui_sizing_type_t.hzui_sizing_grow, value: 0.0 };
     let fitAxis: ffi.hzui_sizing_axis_t = { type: ffi.hzui_sizing_type_t.hzui_sizing_fit, value: 0.0 };
 
-    ffi.hzui_clay_define_div_element(context, hzui_declare_no_children, none as cptr, {
+    ffi.hzui_clay_define_div_element(hzui_declare_no_children, none as cptr, {
         id: ownerId,
         idOffset: idOffset,
         backgroundColor: Color(0.0, 0.0, 0.0, 0.0),
@@ -554,7 +555,7 @@ export struct FontEntry {
 export struct ContextOpts {
     width: int;
     height: int;
-    fonts: []FontEntry;
+    fonts: mut []FontEntry;
     getFontLineHeight: (fontId: int, fontSize: real) => real;
     // Real glyph-advance measurement for one text run, supplied by whichever
     // font backend the composition root wired up (see ui_runtime) -- this
@@ -576,7 +577,7 @@ export type MeasureTextCB = (fontId: int, fontSize: real, text: str) => Vec2;
 // (inheriting from ancestors down the tree), since that can only be resolved
 // while walking the tree, not by looking at one element in isolation.
 export opaque ref struct LayoutContext {
-    fonts: []FontEntry;
+    fonts: mut []FontEntry;
     getFontLineHeight: (fontId: int, fontSize: real) => real;
     // Kept alive for as long as this LayoutContext lives: Clay holds onto the
     // raw userdata pointer we hand it in hzui_clay_init and calls back into
@@ -629,14 +630,14 @@ export opaque ref struct LayoutContext {
     }
 
     export ref struct TreeTraverseContext {
-        fontFamilyStack: []str = [];
-        fontSizeStack: []real = [];
-        fontWeightStack: []real = [];
-        lineHeightStack: []ui_styling.LineHeight = [];
-        textColorStack: []Color = [];
+        fontFamilyStack: mut []str = [];
+        fontSizeStack: mut []real = [];
+        fontWeightStack: mut []real = [];
+        lineHeightStack: mut []ui_styling.LineHeight = [];
+        textColorStack: mut []Color = [];
         // Stack of Clay ids for enclosing Relative/Absolute/Fixed/anchored
         // ancestors, nearest last -- see resolveFloating's doc comment.
-        positioningContext: []str = [];
+        positioningContext: mut []str = [];
 
         // Reset for a fresh traversal. clear() keeps each stack's capacity, so
         // a reused context stops allocating entirely after the first frame --
@@ -894,7 +895,7 @@ export opaque ref struct LayoutContext {
             thunk = ffi.extractRawUnsafeStackrefPointer(child);
         };
 
-        ffi.hzui_clay_define_div_element(context, hzui_declare_margin_box_child, thunk, {
+        ffi.hzui_clay_define_div_element(hzui_declare_margin_box_child, thunk, {
             id: elementId,
             idOffset: ID_OFFSET_MARGIN_BOX,
             backgroundColor: Color(0.0, 0.0, 0.0, 0.0),
@@ -992,7 +993,7 @@ export opaque ref struct LayoutContext {
             }
 
             ffi.hzui_clay_define_div_element(
-                context, hzui_declare_div_children, thunk,
+                hzui_declare_div_children, thunk,
                 {
                     id: elementId,
                     idOffset: ID_OFFSET_ELEMENT,
@@ -1054,7 +1055,6 @@ export opaque ref struct LayoutContext {
             }
 
             ffi.hzui_clay_define_text_element(
-                context,
                 {
                     text: element.text,
                     color: this.getCurrentTextColor(ctx),
@@ -1101,15 +1101,15 @@ export opaque ref struct LayoutContext {
         }
     }
 
-    fn render(element: rx.Computed<ui_elements.Element>, callbacks: RenderCallbacks) {
+    fn render(element: rx.Computed<mut ui_elements.Element>, callbacks: RenderCallbacks) {
         this.render(rx.get(element), callbacks);
     }
 
-    fn render(element: rx.Reactive<ui_elements.Element>, callbacks: RenderCallbacks) {
+    fn render(element: rx.Reactive<mut ui_elements.Element>, callbacks: RenderCallbacks) {
         this.render(rx.get(element), callbacks);
     }
 
-    fn render(element: ui_elements.Element, callbacks: RenderCallbacks) {
+    fn render(element: mut ui_elements.Element, callbacks: RenderCallbacks) {
         ffi.hzui_clay_activate_context(this.clayContextPtr);
         ffi.Clay_BeginLayout();
 
@@ -1139,7 +1139,7 @@ export opaque ref struct LayoutContext {
 
         ctx.validateEmpty();
 
-        let clayRenderCommands = ffi.hzui_clay_end_layout(context);
+        let clayRenderCommands = ffi.hzui_clay_end_layout();
 
         // Raw pointer to the stack value above, taken in C: unsafe by construction and
         // only ever handed to Clay_RenderClayCommands below, within this frame.
@@ -1176,7 +1176,7 @@ export opaque ref struct LayoutContext {
             // this call's context, which C hands to every trampoline.
             let callbacksPtr = ffi.extractRawUnsafeStackrefPointer(dispatch);
 
-            ffi.Clay_RenderClayCommands(context, {
+            ffi.Clay_RenderClayCommands({
                 renderFilledRect: hzui_render_filled_rect,
                 renderFilledRectUserdata: callbacksPtr,
                 renderText: hzui_render_text,
@@ -1219,7 +1219,7 @@ export type RenderBorderCB = (position: Vec2, size: Vec2, borderColor: Color, co
 // parameter below, and inlined directly (same shape) on
 // RenderCallbacks.onBoundingBox, which exports fine since ref struct field types
 // go through the correctly-mangling code path.
-type BoundingBoxCB = (element: ui_elements.Element, position: Vec2, size: Vec2) => void;
+type BoundingBoxCB = (element: mut ui_elements.Element, position: Vec2, size: Vec2) => void;
 
 // Supplementary to the render-command-driven onBoundingBox calls inside
 // Clay_RenderClayCommands (renderer.c only invokes those for
@@ -1247,7 +1247,7 @@ type BoundingBoxCB = (element: ui_elements.Element, position: Vec2, size: Vec2) 
 // creation time (see DivElement.globalId's own comment), so the IDs
 // queried here are guaranteed to match what Clay actually has without
 // re-deriving or re-allocating them.
-fn applyBoundingBoxesRecursive(element: ui_elements.Element, callback: BoundingBoxCB): void :: final {
+fn applyBoundingBoxesRecursive(element: mut ui_elements.Element, callback: BoundingBoxCB): void :: final {
     // A hidden subtree has no boxes to hand back (it was never declared to
     // Clay), and must not be given any: feeding it stale geometry is exactly
     // what would make an invisible element look laid out. ui_position/
@@ -1255,7 +1255,7 @@ fn applyBoundingBoxesRecursive(element: ui_elements.Element, callback: BoundingB
     if ui_elements.isDisplayNone(element) {
         return;
     }
-    if element is ui_elements.DivElement {
+    if element is mut ui_elements.DivElement {
         if element.style.backgroundColor.a == 0.0 {
             let result = ffi.hzui_clay_get_element_bounding_box(element.globalId);
             if result.found {
@@ -1362,8 +1362,8 @@ fn drawOutline(
 export struct RenderCallbacks {
     renderFilledRectangle: RenderFilledRectCB;
     renderText: RenderTextCB;
-    renderCanvas: (element: ui_elements.CanvasElement) => void;
-    onBoundingBox: (element: ui_elements.Element, position: Vec2, size: Vec2) => void;
+    renderCanvas: (element: mut ui_elements.CanvasElement) => void;
+    onBoundingBox: (element: mut ui_elements.Element, position: Vec2, size: Vec2) => void;
     renderBorder: RenderBorderCB;
     // Called immediately before each draw callback above, with the clip
     // already resolved for that specific element -- intersected through
@@ -1540,53 +1540,44 @@ struct DispatchState {
 
 // Every function from here down is called by C: Clay's render-command
 // dispatch (renderer.c), its text measuring and its children declarations
-// (ui.c). C carries no context, so each one is an `extern C` function that is
-// handed the context of the Haze code that made the Clay call (the
-// LayoutContext.render or element declaration on the stack below it) and
-// runs its Haze code under it.
+// (ui.c). Each is an `extern C` function, so C hands it the context of the
+// Haze code that made the Clay call (the LayoutContext.render or element
+// declaration on the stack below it), and its Haze code runs with it.
 
-extern C fn hzui_set_clip(ctx: Context, userdata: cptr, elementPtr: cptr): void {
+extern C fn hzui_set_clip(userdata: cptr, elementPtr: cptr): void {
     do unsafe {
         let state: ref DispatchState = uninitialized;
         __c__("state = userdata;");
         // A command with no userData belongs to no element (e.g. a spacer)
         // and is never clipped; lookupClip returns an inactive clip for it.
-        Context.init(ctx, () => {
-            state.callbacks.setClip(lookupClip(state.clips, elementPtr));
-        });
+        state.callbacks.setClip(lookupClip(state.clips, elementPtr));
     };
 }
 
-extern C fn hzui_render_filled_rect(ctx: Context, userdata: cptr, x: real, y: real, width: real, height: real, backgroundColor: Color, cornerRadius: CornerRadiusValues): void {
+extern C fn hzui_render_filled_rect(userdata: cptr, x: real, y: real, width: real, height: real, backgroundColor: Color, cornerRadius: CornerRadiusValues): void {
     do unsafe {
         // userdata is the DispatchState on render()'s own frame (see the
         // comment there), not a box: no separate allocation needed to
         // reinterpret it back.
         let state: ref DispatchState = uninitialized;
         __c__("state = userdata;");
-        Context.init(ctx, () => {
-            state.callbacks.renderFilledRectangle(Vec2(x, y), Vec2(width, height), backgroundColor, cornerRadius);
-        });
+        state.callbacks.renderFilledRectangle(Vec2(x, y), Vec2(width, height), backgroundColor, cornerRadius);
     };
 }
 
-extern C fn hzui_render_border(ctx: Context, userdata: cptr, x: real, y: real, width: real, height: real, borderColor: Color, cornerRadius: CornerRadiusValues, borderWidth: ffi.hzui_border_widths_t): void {
+extern C fn hzui_render_border(userdata: cptr, x: real, y: real, width: real, height: real, borderColor: Color, cornerRadius: CornerRadiusValues, borderWidth: ffi.hzui_border_widths_t): void {
     do unsafe {
         let state: ref DispatchState = uninitialized;
         __c__("state = userdata;");
-        Context.init(ctx, () => {
-            state.callbacks.renderBorder(Vec2(x, y), Vec2(width, height), borderColor, cornerRadius, borderWidth);
-        });
+        state.callbacks.renderBorder(Vec2(x, y), Vec2(width, height), borderColor, cornerRadius, borderWidth);
     };
 }
 
-extern C fn hzui_render_text(ctx: Context, userdata: cptr, element: ffi.hzui_draw_text_element_t): void {
+extern C fn hzui_render_text(userdata: cptr, element: ffi.hzui_draw_text_element_t): void {
     do unsafe {
         let state: ref DispatchState = uninitialized;
         __c__("state = userdata;");
-        Context.init(ctx, () => {
-            state.callbacks.renderText(element);
-        });
+        state.callbacks.renderText(element);
     };
 }
 
@@ -1594,15 +1585,13 @@ extern C fn hzui_render_text(ctx: Context, userdata: cptr, element: ffi.hzui_dra
 // hzui_clay_init) whenever it needs to measure a word/line -- potentially
 // many times per unique text run, though Clay caches results by
 // text+font+size across frames. Clay measures while a text element is
-// declared and inside Clay_EndLayout; `ctx` is the context of whichever of
+// declared and inside Clay_EndLayout; C hands it the context of whichever of
 // those two calls is running (see ui.c).
-extern C fn hzui_measure_text(ctx: Context, userdata: cptr, request: ffi.hzui_measure_text_request_t): Vec2 {
+extern C fn hzui_measure_text(userdata: cptr, request: ffi.hzui_measure_text_request_t): Vec2 {
     do unsafe {
         let callable: ref Box<MeasureTextCB> = uninitialized;
         __c__("callable = userdata;");
-        return Context.init(ctx, (): Vec2 => {
-            return callable.value(request.fontId, request.fontSize, request.text);
-        });
+        return callable.value(request.fontId, request.fontSize, request.text);
     };
 }
 
@@ -1610,16 +1599,14 @@ extern C fn hzui_measure_text(ctx: Context, userdata: cptr, request: ffi.hzui_me
 // definition ever emits (see hzui_clay_define_canvas_element's `.custom`
 // config) -- so elementPtr is always already a CanvasElement's own pointer,
 // no union/tag needed to tell it apart from Div/Text.
-extern C fn hzui_render_custom(ctx: Context, userdata: cptr, elementPtr: cptr, x: real, y: real, w: real, h: real): void {
+extern C fn hzui_render_custom(userdata: cptr, elementPtr: cptr, x: real, y: real, w: real, h: real): void {
     do unsafe {
         let state: ref DispatchState = uninitialized;
         __c__("state = userdata;");
 
-        let canvasElement: ui_elements.CanvasElement = uninitialized;
+        let canvasElement: mut ui_elements.CanvasElement = uninitialized;
         __c__("canvasElement = elementPtr;");
-        Context.init(ctx, () => {
-            state.callbacks.renderCanvas(canvasElement);
-        });
+        state.callbacks.renderCanvas(canvasElement);
     };
 }
 
@@ -1638,29 +1625,23 @@ extern C fn hzui_render_custom(ctx: Context, userdata: cptr, elementPtr: cptr, x
 // knows it for free, from the Clay render command type it's dispatching on),
 // so this can safely reinterpret elementPtr as the right concrete type and
 // let Haze's own upcast turn that into the `Element` union `callable` wants.
-extern C fn hzui_apply_bounding_box(ctx: Context, userdata: cptr, elementKind: ffi.hzui_element_kind_t, elementPtr: cptr, x: real, y: real, w: real, h: real): void {
+extern C fn hzui_apply_bounding_box(userdata: cptr, elementKind: ffi.hzui_element_kind_t, elementPtr: cptr, x: real, y: real, w: real, h: real): void {
     do unsafe {
         let state: ref DispatchState = uninitialized;
         __c__("state = userdata;");
 
         if elementKind == ffi.hzui_element_kind_t.hzui_element_kind_div {
-            let divElement: ui_elements.DivElement = uninitialized;
+            let divElement: mut ui_elements.DivElement = uninitialized;
             __c__("divElement = elementPtr;");
-            Context.init(ctx, () => {
-                state.callbacks.onBoundingBox(divElement, Vec2(x, y), Vec2(w, h));
-            });
+            state.callbacks.onBoundingBox(divElement, Vec2(x, y), Vec2(w, h));
         } else if elementKind == ffi.hzui_element_kind_t.hzui_element_kind_text {
-            let textElement: ui_elements.TextElement = uninitialized;
+            let textElement: mut ui_elements.TextElement = uninitialized;
             __c__("textElement = elementPtr;");
-            Context.init(ctx, () => {
-                state.callbacks.onBoundingBox(textElement, Vec2(x, y), Vec2(w, h));
-            });
+            state.callbacks.onBoundingBox(textElement, Vec2(x, y), Vec2(w, h));
         } else {
-            let canvasElement: ui_elements.CanvasElement = uninitialized;
+            let canvasElement: mut ui_elements.CanvasElement = uninitialized;
             __c__("canvasElement = elementPtr;");
-            Context.init(ctx, () => {
-                state.callbacks.onBoundingBox(canvasElement, Vec2(x, y), Vec2(w, h));
-            });
+            state.callbacks.onBoundingBox(canvasElement, Vec2(x, y), Vec2(w, h));
         }
     };
 }
@@ -1713,26 +1694,22 @@ struct MarginBoxChild {
 // The `children` of hzui_clay_define_div_element: C calls one of these from
 // inside the CLAY() block that opens the element, with the context the define
 // call was given and the thunk it was handed with it.
-extern C fn hzui_declare_div_children(ctx: Context, thunk: cptr): void {
+extern C fn hzui_declare_div_children(thunk: cptr): void {
     do unsafe {
         let children: ref DivChildren = uninitialized;
         __c__("children = thunk;");
-        Context.init(ctx, () => {
-            children.declare();
-        });
+        children.declare();
     };
 }
 
-extern C fn hzui_declare_margin_box_child(ctx: Context, thunk: cptr): void {
+extern C fn hzui_declare_margin_box_child(thunk: cptr): void {
     do unsafe {
         let child: ref MarginBoxChild = uninitialized;
         __c__("child = thunk;");
-        Context.init(ctx, () => {
-            child.declare();
-        });
+        child.declare();
     };
 }
 
 // A space-between spacer has no children (see defineSpacer).
-extern C fn hzui_declare_no_children(ctx: Context, thunk: cptr): void {
+extern C fn hzui_declare_no_children(thunk: cptr): void {
 }

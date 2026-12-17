@@ -59,7 +59,7 @@ export struct TextInputCaretBox {
 }
 
 @props
-text: Reactive<str>;
+text: mut Reactive<str>;
 placeholder: str = "";
 enabled: bool = true;
 multiline: bool = false;
@@ -310,7 +310,7 @@ let wrapWidth = computed((): real => props.multiline ? viewportWidth() : 0.0);
 // Every row the box draws, top to bottom. A single-line box, or one not laid
 // out yet, draws each line as one row.
 let visualRows = computed((): []TextInputVisualRow => {
-    let result: []TextInputVisualRow = [];
+    let result: mut []TextInputVisualRow = [];
     let width: real = rx.get(wrapWidth);
     for (let i = 0; i < lines.length; i++) {
         let length = lineAt(i).length;
@@ -407,7 +407,7 @@ let showPlaceholder = computed(() => line.length == 0 && props.placeholder.lengt
 // selection containing a space can disagree by a kern pair -- under a pixel,
 // at the highlight's right edge only.
 let rows = computed((): []TextInputRow => {
-    let result: []TextInputRow = [];
+    let result: mut []TextInputRow = [];
     for (let r = 0; r < visualRows.length; r++) {
         let row = rowAt(r);
         let text = String(lineAt(row.line));

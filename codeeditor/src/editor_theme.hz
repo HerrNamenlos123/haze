@@ -5,7 +5,7 @@ ref struct TokenColorSettings {
 
 ref struct TokenColor {
     name?: str;
-    scope: str | []str;
+    scope: str | mut []str;
     settings: TokenColorSettings;
 }
 
@@ -94,10 +94,10 @@ fn hashScope(s: str): int {
 // `hasColors` separates "no theme rule for this scope" (a real answer) from
 // "not in the table", without which every unstyled scope rescans forever.
 ref struct ScopeColorCache {
-    used: []bool = [];
-    keys: []str = [];
-    colors: []Color = [];
-    hasColors: []bool = [];
+    used: mut []bool = [];
+    keys: mut []str = [];
+    colors: mut []Color = [];
+    hasColors: mut []bool = [];
     count: int = 0;
 
     fn constructor() {
@@ -111,10 +111,10 @@ ref struct ScopeColorCache {
     }
 
     mut fn reset(capacity: int): void {
-        let used: []bool = [];
-        let keys: []str = [];
-        let colors: []Color = [];
-        let hasColors: []bool = [];
+        let used: mut []bool = [];
+        let keys: mut []str = [];
+        let colors: mut []Color = [];
+        let hasColors: mut []bool = [];
         used.reserve(capacity);
         keys.reserve(capacity);
         colors.reserve(capacity);
@@ -203,7 +203,7 @@ ref struct EditorTheme {
     semanticEnabled: bool = false;
     cache: mut ScopeColorCache;
     // Folded into the per-line run stamps, so a reload invalidates them all.
-    generation: rx.Reactive<int>;
+    generation: mut rx.Reactive<int>;
 
     fn constructor(): mut EditorTheme {
         return EditorTheme {
@@ -225,9 +225,9 @@ ref struct EditorTheme {
             return;
         }
 
-        let compiled: []CompiledTokenColor = [];
+        let compiled: mut []CompiledTokenColor = [];
         for tokenColor in parsed.tokenColors {
-            let selectors: []str = [];
+            let selectors: mut []str = [];
             if tokenColor.scope is str {
                 for part in tokenColor.scope.split(",") {
                     selectors.push(part.trim());

@@ -46,7 +46,7 @@ ref struct SearchFile {
     rel: str;
     name: str;
     dir: str;
-    matches: []SearchMatch = [];
+    matches: mut []SearchMatch = [];
     collapsed: bool = false;
 }
 
@@ -59,34 +59,34 @@ struct SearchRow {
 fn searchResultLimit(): int { return 20000; }
 
 ref struct SearchState {
-    query: rx.Reactive<str>;
-    matchCase: rx.Reactive<bool>;
-    wholeWord: rx.Reactive<bool>;
-    regex: rx.Reactive<bool>;
-    includes: rx.Reactive<str>;
-    excludes: rx.Reactive<str>;
-    showDetails: rx.Reactive<bool>;
+    query: mut rx.Reactive<str>;
+    matchCase: mut rx.Reactive<bool>;
+    wholeWord: mut rx.Reactive<bool>;
+    regex: mut rx.Reactive<bool>;
+    includes: mut rx.Reactive<str>;
+    excludes: mut rx.Reactive<str>;
+    showDetails: mut rx.Reactive<bool>;
 
-    files: []SearchFile = [];
+    files: []mut SearchFile = [];
     // Bumped whenever `files`, or a file's collapsed flag, changes.
-    revision: rx.Reactive<int>;
-    message: rx.Reactive<str>;
-    running: rx.Reactive<bool>;
+    revision: mut rx.Reactive<int>;
+    message: mut rx.Reactive<str>;
+    running: mut rx.Reactive<bool>;
     // The selected row of the results list, -1 for none.
-    selected: rx.Reactive<int>;
+    selected: mut rx.Reactive<int>;
     // Bumped to make the view focus its input (Ctrl+Shift+F).
-    focusSerial: rx.Reactive<int>;
+    focusSerial: mut rx.Reactive<int>;
     // The active editor's single-line selection, kept current by EditorView:
     // what Ctrl+Shift+F seeds the query with.
     editorSelection: str = "";
 
     root: str = "";
-    proc: process.Process | none = none;
+    proc: mut process.Process | none = none;
     // The running search's results, collected apart from `files` so that
     // typing never blanks the list: they replace `files` only once the search
     // is done, or once it has run long enough that showing progress beats
     // showing the old answer (see publishSearch).
-    building: []SearchFile = [];
+    building: mut []mut SearchFile = [];
     buildTotal: int = 0;
     published: bool = true;
     startedAt: real = 0.0;
@@ -229,7 +229,7 @@ fn startSearch(s: mut SearchState, now: real) {
         s.message := "Could not run rg (ripgrep). Is it installed?";
         return;
     }
-    let proc: process.Process = spawned;
+    let proc: mut process.Process = spawned;
     s.proc = proc;
     s.running := true;
 }
@@ -454,7 +454,7 @@ fn pumpSearch(now: real, byteBudget: int) {
 }
 
 fn searchRows(s: SearchState): []SearchRow {
-    let rows: []SearchRow = [];
+    let rows: mut []SearchRow = [];
     for (let f = 0; f < s.files.length; f++) {
         rows.push(SearchRow { file: f, match: -1 });
         let file = s.files[f];

@@ -54,13 +54,13 @@ export ref struct Document {
     // `mut` so `lines[i].insert(...)` edits in place rather than
     // producing a copy. The array itself is only ever inserted into or
     // removed from -- never rebuilt.
-    lines: mut []String = [];
+    lines: mut []mut String = [];
 
     // Bumped on every change. A renderer can compare this instead of
     // diffing content to know whether anything happened at all.
     version: int = 0;
 
-    _listeners: []ChangeListener = [];
+    _listeners: mut []ChangeListener = [];
 
     fn constructor(): mut Document {
         let doc = Document {};
@@ -71,7 +71,7 @@ export ref struct Document {
     // Replace the whole document. Used on file load; deliberately the
     // only operation that is allowed to be O(document).
     mut fn setText(text: str) {
-        let newLines: mut []String = [];
+        let newLines: mut []mut String = [];
         for part in text.split("\n") {
             newLines.push(String(part));
         }

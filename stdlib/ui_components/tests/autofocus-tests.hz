@@ -26,14 +26,14 @@ ref struct State {
 
 fn main(): int {
     let state = State {};
-    let aRef: ui_components.ElementRef<ui_elements.DivElement> =
+    let aRef: mut ui_components.ElementRef<ui_elements.DivElement> =
         rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
-    let bRef: ui_components.ElementRef<ui_elements.DivElement> =
+    let bRef: mut ui_components.ElementRef<ui_elements.DivElement> =
         rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
-    let pendingText: []str = [];
+    let pendingText: mut []str = [];
 
     let ui = ui_components.UIContext({
-        ui: (ctx: ui_components.UIContext) => {
+        ui: (ctx: mut ui_components.UIContext) => {
             ctx.defineComponent(0, {} as TestArgs, (instance: ui_components.InstanceData<TestArgs>) => {
                 return (): ui_components.DivProps => {
                     // autofocus, declared -- no elementRef, no onMounted needed.
@@ -54,7 +54,7 @@ fn main(): int {
         keyboard: {
             keyEdgesThisFrame: (): []ui_components.KeyEdge => { return []; },
             textInputThisFrame: (): []str => {
-                let out: []str = [];
+                let out: mut []str = [];
                 for t in pendingText { out.push(t); }
                 pendingText.clear();
                 return out;

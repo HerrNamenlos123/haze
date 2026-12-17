@@ -170,7 +170,7 @@ fn newCommand(args: []str): int {
             width = width * doc.data.pageHeightMm / height;
             height = doc.data.pageHeightMm;
         }
-        let shape: Shape = ImageShape { variant: "Image", position: Vec2(0.0, 0.0), size: Vec2(width, height), png: picture.png };
+        let shape: mut Shape = ImageShape { variant: "Image", position: Vec2(0.0, 0.0), size: Vec2(width, height), png: picture.png };
         doc.data.pages[0].shapes.push(shape);
     }
     let folder = parentFolder(target);

@@ -15,7 +15,7 @@ revision: int = 0;
 // Read and cleared when an answer carries prose. Pass the composer's own
 // handle: what is typed there becomes the denial's reason or the plan's
 // comments, so there is one place to type and the draft is as safe as it.
-feedback: Reactive<str>;
+feedback: mut Reactive<str>;
 
 bg: str = "#1F1F1F";
 borderColor: str = "#454545";
@@ -29,8 +29,8 @@ fontSize: real = 13.0;
 let questions = computed((): []claude.QuestionSpec => props.request.questions());
 
 // One chosen label per question, by position.
-let noAnswers: []str = [];
-let answers = shallowReactive<[]str>(noAnswers);
+let noAnswers: mut []str = [];
+let answers = shallowReactive<mut []str>(noAnswers);
 
 let chosen = (index: int): str => {
     let current: []str = rx.get(answers);
@@ -38,7 +38,7 @@ let chosen = (index: int): str => {
 };
 
 let choose = (index: int, label: str) => {
-    let current: []str = rx.get(answers);
+    let current: mut []str = rx.get(answers);
     while current.length <= index {
         current.push("");
     }
@@ -68,9 +68,9 @@ let takeFeedback = (): str => {
 let sendAnswers = () => {
     let specs: []claude.QuestionSpec = questions;
     let current: []str = rx.get(answers);
-    let replies: []claude.QuestionAnswer = [];
+    let replies: mut []claude.QuestionAnswer = [];
     for (let i = 0; i < specs.length; i++) {
-        let labels: []str = [];
+        let labels: mut []str = [];
         if i < current.length && current[i].length > 0 {
             labels.push(current[i]);
         }

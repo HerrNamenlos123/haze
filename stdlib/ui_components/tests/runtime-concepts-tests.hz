@@ -27,7 +27,7 @@ ref struct State {
     mouseY: real = 500.0;
     now: real = 1000.0;
     leftHeld: bool = false;
-    edges: []ui_components.PointerEdge = [];
+    edges: mut []ui_components.PointerEdge = [];
     log: str = "";
     regions: int = -1;
     holes: int = -1;
@@ -59,7 +59,7 @@ ref struct State {
     }
 }
 
-fn newRef(): ui_components.ElementRef<ui_elements.DivElement> {
+fn newRef(): mut ui_components.ElementRef<ui_elements.DivElement> {
     return rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null);
 }
 
@@ -80,7 +80,7 @@ fn main(): int {
     let innerRef = newRef();
 
     let ui = ui_components.UIContext({
-        ui: (ctx: ui_components.UIContext) => {
+        ui: (ctx: mut ui_components.UIContext) => {
             ctx.defineComponent(0, {} as TestArgs, (instance: ui_components.InstanceData<TestArgs>) => {
                 let first = (e: ui_components.PointerEvent) => { state.log = state.log + "first;"; };
                 let second = (e: ui_components.PointerEvent) => { state.log = state.log + "second;"; };
@@ -124,7 +124,7 @@ fn main(): int {
             middleHeld: (): bool => { return false; },
             rightHeld: (): bool => { return false; },
             edgesThisFrame: (): []ui_components.PointerEdge => {
-                let out: []ui_components.PointerEdge = [];
+                let out: mut []ui_components.PointerEdge = [];
                 for e in state.edges { out.push(e); }
                 state.edges.clear();
                 return out;

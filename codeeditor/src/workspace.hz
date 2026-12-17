@@ -98,20 +98,20 @@ fn folderNameOf(path: str): str {
 
 ref struct WorkspaceState {
     // Absolute path of the open folder, "" when none is open.
-    path: rx.Reactive<str>;
+    path: mut rx.Reactive<str>;
     // Its last segment, for the title bar. Derived, but stored rather than
     // recomputed so the bar does not re-split a path every frame.
-    name: rx.Reactive<str>;
+    name: mut rx.Reactive<str>;
     // Most recently used first. Includes the currently open workspace at
     // index 0 whenever one is open.
-    recents: rx.ShallowReactive<[]str>;
+    recents: mut rx.ShallowReactive<[]str>;
 
     // Bumped whenever the language servers are replaced. Every editor tab
     // watches this and re-announces its document to the new servers -- see
     // lspGenerationSeen in EditorView. Without it, tabs that were already
     // open would keep believing they had told the servers about themselves
     // and would sit there with no semantic support at all.
-    lspGeneration: rx.Reactive<int>;
+    lspGeneration: mut rx.Reactive<int>;
 
     fn constructor(): mut WorkspaceState {
         let state = WorkspaceState {
@@ -144,7 +144,7 @@ fn hasWorkspace(): bool {
 // ── Persistence ──────────────────────────────────────────────────────────
 
 fn splitLines(joined: str): []str {
-    let result: []str = [];
+    let result: mut []str = [];
     for line in joined.split("\n") {
         if line.length > 0 {
             result.push(line);
@@ -205,7 +205,7 @@ fn rememberRecent(path: str) {
     if path.length == 0 {
         return;
     }
-    let updated: []str = [path];
+    let updated: mut []str = [path];
     // Bound to a typed local first: iterating the result of rx.get() on a
     // shallow-reactive array directly does not lower (the compiler wants a
     // plain array datatype in a for-each). Same reason codeui.hz always
@@ -224,7 +224,7 @@ fn rememberRecent(path: str) {
 // Where this build's copy of vue-language-server and the TypeScript SDK
 // live. Repo-relative; the bridge resolves them against the working
 // directory. Unrelated to the project being EDITED, which is `projectRoot`.
-fn createLspBridge(projectRoot: str): VueLspBridge | none {
+fn createLspBridge(projectRoot: str): mut VueLspBridge | none {
     if projectRoot.length == 0 {
         return none;
     }
@@ -239,7 +239,7 @@ fn createLspBridge(projectRoot: str): VueLspBridge | none {
         fmt.println("[workspace] language server failed to start: ", bridge.message);
         return none;
     }
-    let started: VueLspBridge = bridge;
+    let started: mut VueLspBridge = bridge;
     return started;
 }
 
@@ -315,7 +315,7 @@ fn promptForWorkspace() {
 
 ref struct WorkspaceSession {
     active: str = "";
-    files: []str = [];
+    files: mut []str = [];
 }
 
 fn maxRememberedSessions(): int {
@@ -350,7 +350,7 @@ fn storeWorkspaceSession(path: str, files: []str, active: str) {
     for file in files {
         line = line + "\t" + file;
     }
-    let lines: []str = [line];
+    let lines: mut []str = [line];
     let saved = cache.data.sessions;
     if saved {
         for other in (saved as str).split("\n") {

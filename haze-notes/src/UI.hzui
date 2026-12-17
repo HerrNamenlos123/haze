@@ -44,8 +44,8 @@ struct IndexCache {
 ref struct VaultSession {
     id: int;
     path: str;
-    cache: CacheFile<VaultCache>;
-    indexCache: CacheFile<IndexCache>;
+    cache: mut CacheFile<VaultCache>;
+    indexCache: mut CacheFile<IndexCache>;
     // An entry its Workspace shows in the tree when it mounts: the note the
     // app was started with, in the session it was started in.
     reveal: str = "";
@@ -95,7 +95,7 @@ let cache = CacheFile<GlobalCache>(globalCachePath());
 
 // Remembered vaults, the one opened last at the end.
 let rememberVault = (dir: str) => {
-    let known: []str = [];
+    let known: mut []str = [];
     if let dirs = rx.get(cache.data.knownVaultDirs) {
         for d in dirs {
             if d != dir {
@@ -109,7 +109,7 @@ let rememberVault = (dir: str) => {
 
 // Forgets a remembered vault -- one that is not there any more.
 let forgetVault = (dir: str) => {
-    let known: []str = [];
+    let known: mut []str = [];
     if let dirs = rx.get(cache.data.knownVaultDirs) {
         for d in dirs {
             if d != dir {
@@ -156,7 +156,7 @@ onFrame(() => {
 
 // Most recent first, for the welcome screen.
 let recentVaults = computed((): []str => {
-    let recent: []str = [];
+    let recent: mut []str = [];
     if let dirs = rx.get(cache.data.knownVaultDirs) {
         for (let i = dirs.length - 1; i >= 0; i--) {
             recent.push(dirs[i]);
@@ -170,9 +170,9 @@ let recentVaults = computed((): []str => {
 // is written: another instance's write of the cache may write it again, and
 // opening the vault that is already open writes the same path -- neither may
 // tear the open note down.
-let sessionCount: ref Box<int> = { value: 0 };
-let currentSession: ref Box<VaultSession | none> = { value: none };
-let session = computed((): VaultSession | none => {
+let sessionCount: mut ref Box<int> = { value: 0 };
+let currentSession: mut ref Box<mut VaultSession | none> = { value: none };
+let session = computed((): mut VaultSession | none => {
     let dir = rx.get(cache.data.currentVaultDir);
     if !dir {
         currentSession.value = none;
@@ -195,7 +195,7 @@ let session = computed((): VaultSession | none => {
 // The vault a session replaces is written out and let go. Not inside the
 // computed above: a computed must not write state. (Indexing is the
 // Workspace's: from the cache at once, walked again once the app settled.)
-let activeSession: ref Box<VaultSession | none> = { value: none };
+let activeSession: mut ref Box<mut VaultSession | none> = { value: none };
 ui.watch(() => rx.get(session), (value, old) => {
     let next = rx.get(session);
     if let p = activeSession.value {
@@ -219,7 +219,7 @@ if props.startVault.length > 0 {
 }
 
 let sessions = computed((): []VaultSession => {
-    let list: []VaultSession = [];
+    let list: mut []VaultSession = [];
     if let s = rx.get(session) {
         list.push(s);
     }

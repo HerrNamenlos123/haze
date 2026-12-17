@@ -288,7 +288,7 @@ export ref struct Context {
     // The active editing mode. See Mode. The engine only uses this to
     // decide caret clamping and selection tracking; behaviors own the
     // transitions.
-    mode: rx.Reactive<Mode>;
+    mode: mut rx.Reactive<Mode>;
 
     // The cursor is BETWEEN characters in Insert mode and ON a character
     // in Normal/Visual modes (see modeClampsToLastChar).
@@ -311,12 +311,12 @@ export ref struct Context {
     // snaps it, so the sticky column is stored raw (preserving the user's
     // intended reach across short lines) and only ever *applied* aligned.
     _desiredCursorPosition: Vec2i = {};
-    cursorPosition: rx.Reactive<Vec2i>;
+    cursorPosition: mut rx.Reactive<Vec2i>;
 
     // none => no selection, cursorPosition is just a caret.
     // Otherwise the selection spans from this anchor to the (active)
     // cursorPosition, in whichever order the user dragged/shift-moved it.
-    selectionAnchor: rx.Reactive<Vec2i | none>;
+    selectionAnchor: mut rx.Reactive<Vec2i | none>;
 
     // --- Pointer selection granularity (see SelectionGranularity) ---
     //
@@ -347,7 +347,7 @@ export ref struct Context {
 
     // What the engine would like the viewport to do next. The host reads
     // and clears this. See ScrollIntent.
-    scrollIntent: rx.Reactive<ScrollIntent>;
+    scrollIntent: mut rx.Reactive<ScrollIntent>;
 
     // Optional input behavior (Vim, Helix, ...). none => the engine
     // applies default textbox handling to input itself.
@@ -362,13 +362,13 @@ export ref struct Context {
     // future multi-cursor edits) instead of correct-per-operation.
     // Swapping in a piece table later requires no interface change:
     // nothing outside these three methods touches the stacks.
-    _undoStack: []UndoEntry = [];
-    _redoStack: []UndoEntry = [];
+    _undoStack: mut []mut UndoEntry = [];
+    _redoStack: mut []UndoEntry = [];
     _txDepth: int = 0;
     // The undo entry being accumulated by the transaction in progress.
     // `_txOpen` says whether anything has actually been edited yet, so a
     // transaction that changes nothing leaves no undo step behind.
-    _txEntry: UndoEntry = {};
+    _txEntry: mut UndoEntry = {};
     _txOpen: bool = false;
     _txCursorBefore: Vec2i = {};
     // Depth of an "undo group": everything typed between
@@ -1245,7 +1245,7 @@ export ref struct Context {
     // when several changes land in one undo block.
     mut fn _recordEdit(startLine: int, endLine: int, insertedLines: int) {
         if !this._txOpen {
-            let saved: []str = [];
+            let saved: mut []str = [];
             for (let y = startLine; y <= endLine; y++) {
                 saved.push(this.args.getLine(y).cloneString());
             }
@@ -1270,7 +1270,7 @@ export ref struct Context {
         let entry = this._txEntry;
         let coveredEnd = entry.startLine + entry.insertedCount - 1;
         if startLine < entry.startLine {
-            let prefix: []str = [];
+            let prefix: mut []str = [];
             for (let y = startLine; y < entry.startLine; y++) {
                 prefix.push(this.args.getLine(y).cloneString());
             }
@@ -1356,12 +1356,12 @@ export ref struct Context {
     // Swap the lines currently occupying an entry's range for the ones it
     // saved, and return the inverse entry (what was just replaced), which
     // is what makes undo and redo the same operation in both directions.
-    mut fn _applyUndoEntry(entry: UndoEntry): UndoEntry {
+    mut fn _applyUndoEntry(entry: UndoEntry): mut UndoEntry {
         let lineCount = this.args.getLineCount();
         let firstLine = clamp<int>(entry.startLine, 0, lineCount - 1);
         let lastLine = clamp<int>(entry.startLine + entry.insertedCount - 1, firstLine, lineCount - 1);
 
-        let current: []str = [];
+        let current: mut []str = [];
         for (let y = firstLine; y <= lastLine; y++) {
             current.push(this.args.getLine(y).cloneString());
         }
@@ -2074,7 +2074,7 @@ export ref struct UndoEntry {
     // How many lines the edit removed from that position...
     removedCount: int = 0;
     // ...and the text of those lines, to put back on undo.
-    removedLines: []str = [];
+    removedLines: mut []str = [];
     // How many lines the edit put there instead (needed to find the
     // range to take back out when undoing).
     insertedCount: int = 0;

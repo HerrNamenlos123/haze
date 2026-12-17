@@ -33,7 +33,7 @@ fn measureStub(fontId: int, fontSize: real, text: str): Vec2 {
 
 ref struct Recorder {
     // Every rect drawn this frame, as "x,y,WxH".
-    boxes: []str = [];
+    boxes: mut []str = [];
 
     failures: int = 0;
     checks: int = 0;
@@ -73,8 +73,8 @@ fn recordingCallbacks(rec: mut Recorder): ui_layout.RenderCallbacks {
             rec.boxes.push(f"{r(position.x)},{r(position.y)}|{r(size.x)}x{r(size.y)}");
         },
         renderText: (element: ui_layout.ffi.hzui_draw_text_element_t): void => {},
-        onBoundingBox: (element: ui_elements.Element, pos: Vec2, size: Vec2): void => {},
-        renderCanvas: (element: ui_elements.CanvasElement): void => {},
+        onBoundingBox: (element: mut ui_elements.Element, pos: Vec2, size: Vec2): void => {},
+        renderCanvas: (element: mut ui_elements.CanvasElement): void => {},
         renderBorder: (position: Vec2, size: Vec2, borderColor: Color, cornerRadius: ui_layout.CornerRadiusValues, borderWidth: ui_layout.ffi.hzui_border_widths_t): void => {},
         setClip: (clip: ui_layout.ResolvedClip): void => {},
     };
@@ -96,7 +96,7 @@ fn makeContext(): ui_layout.LayoutContext {
 // multiplied by the wrong dimension (height instead of width, or the
 // parent's size instead of the element's own) produces a visibly wrong
 // number rather than an accidentally-correct one.
-fn translatedTree(tx: real, ty: real, position: ui_styling.Position): ui_elements.Element {
+fn translatedTree(tx: real, ty: real, position: ui_styling.Position): mut ui_elements.Element {
     let box = ui_elements.DivElement {
         id: 0,
         globalId: "root/box",
@@ -179,7 +179,7 @@ fn main(): int {
     // untranslated slot as far as everything else is concerned. Here a
     // translated ABSOLUTE box sits alongside two in-flow siblings; the
     // siblings must land exactly where they would with no translate at all.
-    let makeFlowTree = (tx: real, ty: real): ui_elements.Element => {
+    let makeFlowTree = (tx: real, ty: real): mut ui_elements.Element => {
         let floater = ui_elements.DivElement {
             id: 0,
             globalId: "root/floater",

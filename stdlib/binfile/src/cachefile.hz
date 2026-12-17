@@ -91,7 +91,7 @@ export fn trackField<F>(field: F): rx.Computed<none> {
 
 export ref struct CacheFile<T> {
     // The value. Write to it like to any reactive; every change is noticed.
-    data: rx.Reactive<T>;
+    data: mut rx.Reactive<T>;
     _path: str;
     _lockPath: str;
     _options: CacheFileOptions;
@@ -102,9 +102,9 @@ export ref struct CacheFile<T> {
     _generation: int = 0;
     // Per top-level field of T, in T.fields order: a computed reading all of
     // it (trackField). Dirty means changed since it was last read here.
-    _trackers: []rx.Computed<none> = [];
+    _trackers: mut []rx.Computed<none> = [];
     // Per top-level field: changed here and not written yet.
-    _pending: []bool = [];
+    _pending: mut []bool = [];
     // When the first and the last change not written yet were noticed, or -1.
     _firstChange: real = -1.0;
     _lastChange: real = -1.0;
@@ -118,7 +118,7 @@ export ref struct CacheFile<T> {
     // no file, or one that cannot be read (damaged, or holding what T cannot
     // take; said once on stdout). Nothing is written before something
     // changes.
-    fn constructor(path: str, options: CacheFileOptions = {}): CacheFile<T> {
+    fn constructor(path: str, options: CacheFileOptions = {}): mut CacheFile<T> {
         let initial = T {};
         let generation = 0;
         if let record = CacheFile<T>._read(path) {
@@ -150,7 +150,7 @@ export ref struct CacheFile<T> {
 
     // Writes what changed, once it has settled. Call it once per frame (or
     // as often as the program can); it costs nothing while nothing changed.
-    fn flush() {
+    mut fn flush() {
         if this._closed {
             return;
         }
@@ -167,7 +167,7 @@ export ref struct CacheFile<T> {
 
     // Writes what changed now, settled or not, waiting for the lock up to
     // lockWaitSeconds. False when it could not be written.
-    fn flushNow(): bool {
+    mut fn flushNow(): bool {
         if this._closed {
             return false;
         }
@@ -182,7 +182,7 @@ export ref struct CacheFile<T> {
     // no longer watched, so other processes' writes stop being read into
     // `data`. A cache that is replaced (another vault opened) has to be
     // closed, or it watches its file for the life of the process.
-    fn close() {
+    mut fn close() {
         if this._closed {
             return;
         }
@@ -196,7 +196,7 @@ export ref struct CacheFile<T> {
 
     // Marks every field changed since its tracker last ran, and reads the
     // tracker again so the next change is noticed too.
-    fn _collectChanges() {
+    mut fn _collectChanges() {
         let changed = false;
         for (let i = 0; i < this._trackers.length; i++) {
             let tracker = this._trackers[i];
@@ -224,7 +224,7 @@ export ref struct CacheFile<T> {
     // Takes what another process wrote into `data`: every field this one has
     // not changed. In place (rx.assign), so whatever holds a field's cell
     // keeps reading the live one.
-    fn _takeOthers(record: CacheRecord<T>) {
+    mut fn _takeOthers(record: CacheRecord<T>) {
         let i = 0;
         for comptime field in T.fields {
             if !this._pending[i] {
@@ -239,7 +239,7 @@ export ref struct CacheFile<T> {
         this._generation = record.generation;
     }
 
-    fn _fileChanged() {
+    mut fn _fileChanged() {
         if this._closed || this._isOwnWriteOnDisk() {
             return;
         }
@@ -255,7 +255,7 @@ export ref struct CacheFile<T> {
     // Writes the value, merged with the file (see the top). False when it
     // was not written: the lock was busy, or the write failed; what changed
     // stays to be written later.
-    fn _write(wait: bool): bool {
+    mut fn _write(wait: bool): bool {
         let locked = wait ? fs.lockFile(this._lockPath, this._options.lockWaitSeconds) : fs.tryLockFile(this._lockPath);
         if !locked {
             // Busy: tried again at the next flush. Anything else is said,
@@ -267,7 +267,7 @@ export ref struct CacheFile<T> {
             }
             return false;
         }
-        let lock: fs.FileLock = locked;
+        let lock: mut fs.FileLock = locked;
         if let record = CacheFile<T>._read(this._path) {
             if !this._isOwn(record) {
                 this._takeOthers(record);

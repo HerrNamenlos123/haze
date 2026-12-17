@@ -453,7 +453,7 @@ export function compose(filepath: string, source: string): string {
     push(`    // generated: where this component publishes its API. Excluded`);
     push(`    // from operator!= below -- it is written once, during setup,`);
     push(`    // and never participates in whether the template re-runs.`);
-    push(`    exposeRef?: ComponentRef<${exposeName}>;`);
+    push(`    exposeRef?: mut ComponentRef<${exposeName}>;`);
   }
   if (propsSec) {
     push("");
@@ -588,7 +588,7 @@ export function compose(filepath: string, source: string): string {
     templateSec !== undefined &&
     templateMountsTag(templateSec.body, templateSec.bodyStartLine, comp);
   push(
-    `${exported ? "export " : ""}fn ${fnName}(ui: UIContext, args: ${argsName})${recursive ? ": void :: final" : ""} {`
+    `${exported ? "export " : ""}fn ${fnName}(ui: mut UIContext, args: ${argsName})${recursive ? ": void :: final" : ""} {`
   );
   push(
     `    ui.defineComponent(args.id, args, (instance: InstanceData<${argsName}>) => {`
@@ -618,7 +618,7 @@ export function compose(filepath: string, source: string): string {
     push(`            let __exposeOpt = instance.props().exposeRef;`);
     push(`            if __exposeOpt is not none {`);
     push(
-      `                let __expose: ComponentRef<${exposeName}> = __exposeOpt;`
+      `                let __expose: mut ComponentRef<${exposeName}> = __exposeOpt;`
     );
     push(
       `                __expose := ${exposeName} { ${exposeNames

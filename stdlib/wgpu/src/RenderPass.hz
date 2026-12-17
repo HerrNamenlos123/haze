@@ -82,7 +82,7 @@ fn toFFI(v: RenderPassEncoder): mut ffi.WGPURenderPassEncoderImpl :: final {
 
 export struct RenderPassDescriptor {
     debugLabel?: str;
-    colorAttachments: []RenderPassColorAttachment = [];
+    colorAttachments: mut []RenderPassColorAttachment = [];
     depthStencilAttachment: RenderPassDepthStencilAttachment | none = none;
     occlusionQuerySet: QuerySet | none = none;
     timestampWrites: RenderPassTimestampWrites | none = none;

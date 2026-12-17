@@ -17,11 +17,12 @@
 //   TTF_Font** fonts;
 // } Clay_SDL3RendererData;
 
-// Every callback is an extern C function defined in Haze (ui_layout.hz), and
-// each is handed the context Clay_RenderClayCommands was given, so it runs its
-// Haze code under the context of the code that is rendering.
+// Every callback is an extern C function with a Haze body (ui_layout.hz), so
+// its C form takes the context first; each is handed
+// the context Clay_RenderClayCommands was given, so its Haze code runs with
+// the context of the code that is rendering.
 typedef struct {
-  void (*renderFilledRect)(hzstd_context_t ctx,
+  void (*renderFilledRect)(hzstd_context_t *ctx,
                            void* userdata,
                            double x,
                            double y,
@@ -30,11 +31,11 @@ typedef struct {
                            hzstd_color_t backgroundColor,
                            hzui_corner_radius_values_t cornerRadius);
   void* renderFilledRectUserdata;
-  void (*renderText)(hzstd_context_t ctx, void* userdata, hzui_draw_text_element_t element);
+  void (*renderText)(hzstd_context_t *ctx, void* userdata, hzui_draw_text_element_t element);
   void* renderTextUserdata;
-  void (*renderCustom)(hzstd_context_t ctx, void* userdata, void* elementPtr, double x, double y, double w, double h);
+  void (*renderCustom)(hzstd_context_t *ctx, void* userdata, void* elementPtr, double x, double y, double w, double h);
   void* renderCustomUserdata;
-  void (*applyBoundingBox)(hzstd_context_t ctx,
+  void (*applyBoundingBox)(hzstd_context_t *ctx,
                            void* userdata,
                            hzui_element_kind_t elementKind,
                            void* elementPtr,
@@ -43,7 +44,7 @@ typedef struct {
                            double w,
                            double h);
   void* applyBoundingBoxUserdata;
-  void (*renderBorder)(hzstd_context_t ctx,
+  void (*renderBorder)(hzstd_context_t *ctx,
                        void* userdata,
                        double x,
                        double y,
@@ -59,11 +60,11 @@ typedef struct {
   // before this dispatch started; this just selects the right one per
   // command, because Clay's command stream is flat and z-sorted and so
   // carries no subtree structure a clip stack could follow.
-  void (*setClip)(hzstd_context_t ctx, void* userdata, void* elementPtr);
+  void (*setClip)(hzstd_context_t *ctx, void* userdata, void* elementPtr);
   void* setClipUserdata;
 } ClayCallbacks;
 
-void Clay_RenderClayCommands(hzstd_context_t ctx, ClayCallbacks callbacks, Clay_RenderCommandArray* rcommands)
+void Clay_RenderClayCommands(hzstd_context_t *ctx, ClayCallbacks callbacks, Clay_RenderCommandArray* rcommands)
 {
   for (size_t i = 0; i < rcommands->length; i++) {
     Clay_RenderCommand* rcmd = Clay_RenderCommandArray_Get(rcommands, i);

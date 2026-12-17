@@ -472,7 +472,7 @@ fn main(): int {
                     a.commitWindowRegions();
                 },
             },
-            ui: (ui: ui_components.UIContext) => { claude_account_switcher_ui.RootComponent(ui, { id: 0, activation: activation, onQuit: () => { quitApp(); } }); },
+            ui: (ui: mut ui_components.UIContext) => { claude_account_switcher_ui.RootComponent(ui, { id: 0, activation: activation, onQuit: () => { quitApp(); } }); },
         });
 
         // Opens the window at the tray icon on the accounts, read again, and

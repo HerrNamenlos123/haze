@@ -220,7 +220,7 @@ fn testImages() {
 }
 
 // A read that does not wait is polled, the way a frame loop would.
-fn finish(reading: clipboard.PngRead) {
+fn finish(reading: mut clipboard.PngRead) {
     let deadline = time.now() + 5.0;
     while !reading.done() && time.now() < deadline {
         time.sleep(0.001);
@@ -236,7 +236,7 @@ fn finishEncode(encoding: image.PngEncode) {
 
 // 64x64 RGBA: past the size the image module encodes on the calling thread.
 fn bigPicture(): image.Image {
-    let rgba: []int = [];
+    let rgba: mut []int = [];
     for (let y = 0; y < 64; y++) {
         for (let x = 0; x < 64; x++) {
             rgba.push(x * 4);

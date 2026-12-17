@@ -23,7 +23,7 @@ fn indentWidthNarrow(): int { return 2; }
 fn indentWidthWide(): int { return 4; }
 
 ref struct EditorSettings {
-    indentWidth: rx.Reactive<int>;
+    indentWidth: mut rx.Reactive<int>;
 
     fn constructor(): mut EditorSettings {
         let created = EditorSettings {

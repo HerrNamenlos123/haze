@@ -41,11 +41,11 @@ export ref struct UsageTracker {
     usagePath: str;
     claudeConfig: str | none;
     settings: TrackerSettings = TrackerSettings {};
-    file: UsageFile = UsageFile {};
+    file: mut UsageFile = UsageFile {};
     tokens: []AccountToken = [];
     // 0 or 1 entries: a `mut Probe | none` field cannot be narrowed back to
     // a mutable receiver.
-    probes: []mut Probe = [];
+    probes: mut []mut Probe = [];
     probingId: str = "";
     lastRequestMono: real = -1000000.0;
     lastFeedMono: real = -1000000.0;
@@ -67,7 +67,7 @@ export ref struct UsageTracker {
             tracker.fileProblem = f"{read}";
         }
         else {
-            let existing: UsageFile | none = read;
+            let existing: mut UsageFile | none = read;
             if let f = existing {
                 tracker.file = f;
             }
@@ -82,7 +82,7 @@ export ref struct UsageTracker {
     mut fn setAccounts(accounts: []AccountToken, active: str | none) {
         let previous = this.file.active;
         this.tokens = accounts;
-        let kept: []AccountUsage = [];
+        let kept: mut []mut AccountUsage = [];
         for t in accounts {
             if let existing = this.file.account(t.id) {
                 kept.push(existing);
@@ -189,7 +189,7 @@ export ref struct UsageTracker {
     }
 
     // The account's state for the window; none for an id it does not know.
-    fn usage(id: str): AccountUsage | none {
+    fn usage(id: str): mut AccountUsage | none {
         return this.file.account(id);
     }
 

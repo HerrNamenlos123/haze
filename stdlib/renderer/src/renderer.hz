@@ -173,11 +173,11 @@ const fontAtlasSize = 2048;
 
 export ref struct TextRenderer {
     fs: fontstash.FontStash;
-    glyphBuffer: []fontstash.Glyph;
+    glyphBuffer: mut []fontstash.Glyph;
     defaultFont: int;
 
     fn constructor() {
-        let glyphBuffer: []fontstash.Glyph = [];
+        let glyphBuffer: mut []fontstash.Glyph = [];
         glyphBuffer.reserve(1024);
 
         // Must stay in lockstep with the GPU-side font atlas texture in
@@ -276,7 +276,7 @@ fn buildMipChain(pixels: Bytes, width: int, height: int, premultiply: bool): []M
 fn mipLevelsOf(chain: cptr): []MipLevel {
     let count = 0;
     __c__("count = ((haze_mip_chain_t *)chain)->count;");
-    let levels: []MipLevel = [];
+    let levels: mut []MipLevel = [];
     for (let i = 0; i < count; i++) {
         let index = i;
         let pixels = Bytes();
@@ -296,7 +296,7 @@ fn mipLevelsOf(chain: cptr): []MipLevel {
 }
 
 // A texture of `levels`, a mip chain made by buildMipChain or mipLevelsOf.
-fn uploadMipChain(gfx: Context, levels: []MipLevel, width: int, height: int): Texture {
+fn uploadMipChain(gfx: mut Context, levels: []MipLevel, width: int, height: int): Texture {
     let texture = gfx.device.createTexture({
         usage: wgpu.TextureUsage.TextureBinding | wgpu.TextureUsage.CopyDst,
         size: { width: width, height: height, depthOrArrayLayers: 1 },
@@ -344,7 +344,7 @@ fn uploadMipChain(gfx: Context, levels: []MipLevel, width: int, height: int): Te
 // A texture whose mip chain is being built on a worker thread -- see
 // Context.createRGBATextureAsync.
 export opaque ref struct PendingTexture {
-    gfx: Context;
+    gfx: mut Context;
     // The haze_mip_chain_t, until the texture is made from it.
     chain: cptr;
     // The pixels the worker reads.
@@ -353,7 +353,7 @@ export opaque ref struct PendingTexture {
     height: int;
     texture?: Texture;
 
-    static fn start(gfx: Context, pixels: Bytes, width: int, height: int, premultiply: bool): PendingTexture {
+    static fn start(gfx: mut Context, pixels: Bytes, width: int, height: int, premultiply: bool): mut PendingTexture {
         let chain = none as cptr;
         __c__("""
             haze_mip_chain_t *started = haze_mip_chain_new((const uint8_t *)pixels.basePtr + pixels.offset, width, height, premultiply);
@@ -372,7 +372,7 @@ export opaque ref struct PendingTexture {
     // The texture, or none while its mip chain is still being built. The
     // first call to find the chain done uploads it -- a copy, a few ms for a
     // megapixel -- and lets go of the CPU-side pixels.
-    fn poll(): Texture | none {
+    mut fn poll(): Texture | none {
         if let texture = this.texture {
             return texture;
         }
@@ -477,7 +477,7 @@ export opaque ref struct Context {
     // Depth buffers, and the multisampled color buffers of canvases that
     // always clear, keyed by size, format and sample count -- see
     // acquireAttachment.
-    sharedAttachments: []mut SharedAttachment = [];
+    sharedAttachments: mut []mut SharedAttachment = [];
 
     fn constructor(options: ContextOptions) {
         let startTime = time.now();
@@ -884,7 +884,7 @@ export opaque ref struct Context {
         };
     }
 
-    fn allocTextureId(): int {
+    mut fn allocTextureId(): int {
         this.nextTextureId += 1;
         return this.nextTextureId;
     }
@@ -949,7 +949,7 @@ export opaque ref struct Context {
     // sampled from -- the shared default sampler intentionally leaves
     // those at their zero-mip-only defaults since every other texture in
     // this renderer (font atlas, tile composites) only ever has one level.
-    fn createRGBATexture(pixels: Bytes, width: int, height: int, premultiply: bool = false): Texture {
+    mut fn createRGBATexture(pixels: Bytes, width: int, height: int, premultiply: bool = false): Texture {
         return uploadMipChain(this, buildMipChain(pixels, width, height, premultiply), width, height);
     }
 
@@ -957,7 +957,7 @@ export opaque ref struct Context {
     // filtering -- tens of ms for a megapixel in an unoptimized build -- run
     // on a worker thread, and PendingTexture.poll() hands out the texture once
     // they are done. `pixels` must not change until then.
-    fn createRGBATextureAsync(pixels: Bytes, width: int, height: int, premultiply: bool = false): PendingTexture {
+    mut fn createRGBATextureAsync(pixels: Bytes, width: int, height: int, premultiply: bool = false): mut PendingTexture {
         assert(pixels.length >= width * height * 4, "createRGBATextureAsync: fewer pixels than width x height");
         return PendingTexture.start(this, pixels, width, height, premultiply);
     }
@@ -1231,7 +1231,7 @@ export opaque ref struct Canvas {
         return canvas;
     }
 
-    fn createMsaaColor() {
+    mut fn createMsaaColor() {
         if this.msaaSamples <= 1 {
             return;
         }
@@ -1242,7 +1242,7 @@ export opaque ref struct Canvas {
         }
     }
 
-    fn releaseMsaaColor() {
+    mut fn releaseMsaaColor() {
         if let own = this.msaaColor {
             releaseRenderTexture(own);
             this.msaaColor = none;
@@ -1266,7 +1266,7 @@ export opaque ref struct Canvas {
 
     // The canvas's own picture and what samples it -- everything that
     // depends on its size, apart from the attachments.
-    fn releaseOffscreenTargets() {
+    mut fn releaseOffscreenTargets() {
         if let cached = this.cachedTexture {
             cached.release();
             this.cachedTexture = none;
@@ -1298,7 +1298,7 @@ export opaque ref struct Canvas {
     // only shown (a cached tile): its picture is in its texture, while the
     // buffer goes on holding every triangle that went into it. Not before the
     // frame that drew it has been presented.
-    fn releaseMeshVertexBuffer() {
+    mut fn releaseMeshVertexBuffer() {
         if let b = this.meshVertexBuffer {
             b.release();
             this.meshVertexBuffer = none;
@@ -1309,7 +1309,7 @@ export opaque ref struct Canvas {
     // Frees every GPU resource this canvas holds; it must not be used again.
     // Anything that recorded a draw of its asTexture() has to have committed
     // first.
-    fn destroy() {
+    mut fn destroy() {
         if this.destroyed {
             return;
         }
@@ -1332,21 +1332,21 @@ export opaque ref struct Canvas {
     // mat4.perspective) combined with a view matrix to render this canvas as
     // part of a real 3D scene -- switching between the two is the entire
     // "switch to 3D" step, nothing else about how shapes are drawn changes.
-    fn setViewProj(viewProj: mat4.Mat4f) {
+    mut fn setViewProj(viewProj: mat4.Mat4f) {
         this.viewProj = viewProj;
     }
 
     // Resets this canvas to the default 2D pixel-space projection (top-left
     // origin, y-down, one unit per logical pixel) that every draw call used
     // before any camera was set.
-    fn clearViewProj() {
+    mut fn clearViewProj() {
         this.viewProj = none;
     }
 
     // Four free floats handed to the active post effect's PostEffectParams
     // (extraX/Y/Z/W) every commit -- e.g. mouse position for an interactive
     // distortion. Meaningless without CanvasOptions.postEffect set.
-    fn setPostEffectExtra(x: real, y: real, z: real = 0.0, w: real = 0.0) {
+    mut fn setPostEffectExtra(x: real, y: real, z: real = 0.0, w: real = 0.0) {
         this.postEffectExtraX = x;
         this.postEffectExtraY = y;
         this.postEffectExtraZ = z;
@@ -1379,7 +1379,7 @@ export opaque ref struct Canvas {
     //
     // The old targets are released, so -- as for destroy() -- anything that
     // recorded a draw of this canvas's asTexture() has to have committed first.
-    fn resize(size: CanvasSize) {
+    mut fn resize(size: CanvasSize) {
         assert(!this.destroyed, "Canvas.resize() after destroy()");
         // The post effect's output target (if any) is recreated at the new
         // size on the next commit().
@@ -1406,7 +1406,7 @@ export opaque ref struct Canvas {
 
     // See onScreen. Coming back on screen loses the contents: see
     // needsRedraw().
-    fn setOnScreen(onScreen: bool) {
+    mut fn setOnScreen(onScreen: bool) {
         if onScreen && !this.onScreen {
             this.contentsLost = true;
         }
@@ -1426,7 +1426,7 @@ export opaque ref struct Canvas {
         return this.contentsLost;
     }
 
-    fn currentView(): Result<wgpu.TextureView, str> {
+    mut fn currentView(): Result<wgpu.TextureView, str> {
         if this.surface {
             // Acquired once per frame; every commit() until present() draws
             // into the same one.
@@ -1464,7 +1464,7 @@ export opaque ref struct Canvas {
         return this.offscreenView;
     }
 
-    fn releaseSurfaceTexture() {
+    mut fn releaseSurfaceTexture() {
         if let view = this.surfaceView {
             view.release();
             this.surfaceView = none;
@@ -1475,7 +1475,7 @@ export opaque ref struct Canvas {
         }
     }
 
-    fn present() {
+    mut fn present() {
         if this.surface {
             if !this.surface.present() {
                 fmt.println("gfx: surface present failed");
@@ -1489,7 +1489,7 @@ export opaque ref struct Canvas {
     // Exposes this canvas's render target as a sampleable Texture, so another
     // Renderer/Canvas can draw it (e.g. a UI panel rendered offscreen and then
     // composited into the main window). Only valid for offscreen canvases.
-    fn asTexture(): Texture {
+    mut fn asTexture(): Texture {
         assert(!this.surface, "Canvas.asTexture() is only valid for offscreen canvases");
         assert(!this.destroyed, "Canvas.asTexture() after destroy()");
 
@@ -1570,7 +1570,7 @@ export opaque ref struct Frame {
     // Whether `encoder` still needs releasing -- present() releases it, a
     // reset() without a present() in between has to.
     encoderLive: bool = true;
-    pendingPresents: []mut Canvas = [];
+    pendingPresents: mut []mut Canvas = [];
 
     fn constructor(gfx: mut Context) {
         let encoder = gfx.device.createCommandEncoder();
@@ -1598,7 +1598,7 @@ export opaque ref struct Frame {
     // Canvases were drawn) as a single command buffer, then presents every
     // surface-backed Canvas that was drawn. Call exactly once, after all of
     // this frame's Renderer.commit() calls.
-    fn present() {
+    mut fn present() {
         let commandBuffer = this.encoder.finish();
         this.encoder.release();
         this.encoderLive = false;
@@ -1764,7 +1764,7 @@ export fn intersectClipBoxes(parent: Vec4f, child: Vec4f): Vec4f {
 export opaque ref struct Renderer {
     canvas: mut Canvas;
     frame: mut Frame;
-    primitives: []PrimitiveInstance = [];
+    primitives: mut []PrimitiveInstance = [];
 
     // Stack of screen-space scissor boxes. Every primitive emitted while
     // the stack is non-empty carries its top entry and is clipped to it
@@ -1774,20 +1774,20 @@ export opaque ref struct Renderer {
     // This is per-instance data rather than a render-pass scissor
     // precisely so that clipping costs nothing in draw calls: a
     // scrolling list with a hundred clipped children is still one batch.
-    _clipStack: []Vec4f = [];
-    meshVertices: []MeshVertex = [];
-    textureRuns: []TextureRun = [];
+    _clipStack: mut []Vec4f = [];
+    meshVertices: mut []MeshVertex = [];
+    textureRuns: mut []TextureRun = [];
     // This frame's transform pool, shared by every draw call this Renderer
     // makes. Index 0 is always the identity transform, so the overwhelmingly
     // common "no transform" case never has to grow this array.
-    transforms: []mat4.Mat4f = [];
+    transforms: mut []mat4.Mat4f = [];
 
     // Two one-element arrays commit() has to hand to wgpu every frame. They
     // are pure argument buffers -- written immediately before the call, read
     // by it, never retained -- so they are filled in place here rather than
     // built fresh, which is two allocations a frame for a single element each.
-    _globalsScratch: []Globals = [];
-    _colorAttachmentScratch: []wgpu.RenderPassColorAttachment = [];
+    _globalsScratch: mut []Globals = [];
+    _colorAttachmentScratch: mut []wgpu.RenderPassColorAttachment = [];
 
     fn constructor(frame: mut Frame, canvas: mut Canvas) {
         let r = Renderer { canvas: canvas, frame: frame };
@@ -1807,7 +1807,7 @@ export opaque ref struct Renderer {
     // keeps each array's capacity, so after the first few frames a reused
     // Renderer allocates nothing at all -- which is the whole point, since the
     // arrays are rebuilt from scratch every frame either way.
-    fn reset(frame: mut Frame, canvas: mut Canvas) {
+    mut fn reset(frame: mut Frame, canvas: mut Canvas) {
         this.retarget(frame, canvas);
         this.primitives.clear();
         this._clipStack.clear();
@@ -1822,7 +1822,7 @@ export opaque ref struct Renderer {
     // outside of one -- a UI canvas's context (ui_components.CanvasWrapper.
     // getContext) records whenever, and is committed in whichever frame comes
     // next.
-    fn retarget(frame: mut Frame, canvas: mut Canvas) {
+    mut fn retarget(frame: mut Frame, canvas: mut Canvas) {
         this.canvas = canvas;
         this.frame = frame;
     }

@@ -28,7 +28,7 @@ export fn encodeNote(doc: DocumentFile): Bytes {
 }
 
 export fn decodeNote(data: Bytes): DocumentFile | binfile.Error {
-    let file = binfile.read<DocumentBody, Page>(hznoteFormat(), data);
+    let file = binfile.read<mut DocumentBody, mut Page>(hznoteFormat(), data);
     if file is binfile.Error {
         return file;
     }
@@ -44,15 +44,15 @@ export fn decodeNote(data: Bytes): DocumentFile | binfile.Error {
 export const comptime shapesMimeType = "application/x-haze-notes-shapes";
 
 struct ShapesOnClipboard {
-    shapes: []Shape;
+    shapes: []mut Shape;
 }
 
-export fn encodeShapes(shapes: []Shape): Bytes {
+export fn encodeShapes(shapes: []mut Shape): Bytes {
     let noPages: []Page = [];
     return binfile.write<ShapesOnClipboard, Page>(hznoteFormat(), ShapesOnClipboard { shapes: shapes }, noPages);
 }
 
-export fn decodeShapes(data: Bytes): []Shape | binfile.Error {
+export fn decodeShapes(data: Bytes): []mut Shape | binfile.Error {
     let file = binfile.read<ShapesOnClipboard, Page>(hznoteFormat(), data);
     if file is binfile.Error {
         return file;

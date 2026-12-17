@@ -188,7 +188,7 @@ export ref struct ContentBlock {
     result?: ContentBlock;
     // For a ToolUse block that is a REPL: the inner calls reported through
     // `tool_progress`.
-    progress: []ToolProgressEntry = [];
+    progress: mut []mut ToolProgressEntry = [];
 
     // Milliseconds between the block starting and completing; 0 while running.
     // Drives "Thought for 8s" and per-tool timings.
@@ -236,7 +236,7 @@ export fn flattenContent(node: json.Node): str {
     if !isArray(node) {
         return "";
     }
-    let parts: []str = [];
+    let parts: mut []str = [];
     for element in elements(node) {
         let kind = getStringOr(element, "type", "");
         if kind == "text" {
@@ -263,7 +263,7 @@ export fn flattenContent(node: json.Node): str {
 
 // Parses one content block. Total: an unrecognised `type` yields a block of
 // kind Unknown that still carries `raw`.
-export fn parseContentBlock(node: json.Node): ContentBlock {
+export fn parseContentBlock(node: json.Node): mut ContentBlock {
     let kind = blockKindFromName(getStringOr(node, "type", ""));
     let block = ContentBlock { kind: kind, raw: node };
 
@@ -322,8 +322,8 @@ export fn parseContentBlock(node: json.Node): ContentBlock {
 
 // `message.content`, which the CLI may send either as a bare string (synthetic
 // messages and compaction summaries do) or as an array of blocks.
-export fn parseContentBlocks(node: json.Node): []ContentBlock {
-    let blocks: []ContentBlock = [];
+export fn parseContentBlocks(node: json.Node): mut []mut ContentBlock {
+    let blocks: mut []mut ContentBlock = [];
 
     let text = asStr(node);
     if text {
@@ -490,10 +490,10 @@ export ref struct AccountInfo {
 // richest message in the protocol: slash commands, model list, account, the
 // permission mode actually in force, and the CLI's pid.
 export ref struct InitializeResult {
-    commands: []SlashCommand = [];
-    models: []ModelInfo = [];
+    commands: mut []SlashCommand = [];
+    models: mut []ModelInfo = [];
     unavailableModels: []str = [];
-    agents: []AgentInfo = [];
+    agents: mut []AgentInfo = [];
     account?: AccountInfo;
     pid: int = 0;
     currentPermissionMode: PermissionMode = PermissionMode.Default;
@@ -639,7 +639,7 @@ export ref struct PermissionRule {
 export ref struct PermissionSuggestion {
     kind: SuggestionKind = SuggestionKind.Unknown;
     // AddRules
-    rules: []PermissionRule = [];
+    rules: mut []PermissionRule = [];
     behavior: str = "allow";
     // AddDirectories
     directories: []str = [];
@@ -728,7 +728,7 @@ export fn permissionSuggestionToJson(suggestion: PermissionSuggestion, destinati
 // "Yes, and don't ask again" button.
 export fn permissionSuggestionLabel(suggestion: PermissionSuggestion, destination: SuggestionDestination): str {
     if suggestion.kind == SuggestionKind.AddRules {
-        let names: []str = [];
+        let names: mut []str = [];
         for rule in suggestion.rules {
             names.push(rule.text());
         }
@@ -843,7 +843,7 @@ export ref struct TurnResult {
     apiDurationMillis: int = 0;
     numTurns: int = 0;
     usage: Usage = {};
-    modelUsage: []ModelUsage = [];
+    modelUsage: mut []ModelUsage = [];
     fastModeState: str = "";
     raw?: json.Node;
 }
@@ -900,7 +900,7 @@ export ref struct InitInfo {
     permissionMode: PermissionMode = PermissionMode.Default;
     tools: []str = [];
     slashCommands: []str = [];
-    mcpServers: []McpServerStatus = [];
+    mcpServers: mut []McpServerStatus = [];
     apiKeySource: str = "";
     analyticsDisabled: bool = false;
     fastModeState: str = "";

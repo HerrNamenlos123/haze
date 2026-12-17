@@ -23,7 +23,7 @@ fn main(): int {
                 { name: "roboto", id: font },
             ],
             mousePos: () => a.mousePos(),
-            ui: (ui: ui_components.UIContext) => { UI(ui); },
+            ui: (ui: mut ui_components.UIContext) => { UI(ui); },
         });
 
         while let frame = a.nextFrame() {

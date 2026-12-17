@@ -54,19 +54,19 @@ export ref struct ScrollbarStyle {
 // frames, and reads/writes it like a DOM element's scroll properties.
 export ref struct ScrollState {
     // Current scroll offset in pixels. The DOM's scrollTop/scrollLeft.
-    scrollTop: rx.Reactive<real>;
-    scrollLeft: rx.Reactive<real>;
+    scrollTop: mut rx.Reactive<real>;
+    scrollLeft: mut rx.Reactive<real>;
 
     // Full content size. The DOM's scrollHeight/scrollWidth. The host
     // sets these -- it is the only side that knows how big the content
     // is (line count x line height, for a text editor).
-    scrollHeight: rx.Reactive<real>;
-    scrollWidth: rx.Reactive<real>;
+    scrollHeight: mut rx.Reactive<real>;
+    scrollWidth: mut rx.Reactive<real>;
 
     // Viewport size, measured from the container element each frame.
     // The DOM's clientHeight/clientWidth.
-    clientHeight: rx.Reactive<real>;
-    clientWidth: rx.Reactive<real>;
+    clientHeight: mut rx.Reactive<real>;
+    clientWidth: mut rx.Reactive<real>;
 
     overflowY: Overflow = Overflow.Auto;
     overflowX: Overflow = Overflow.Auto;
@@ -148,7 +148,7 @@ export ref struct ScrollState {
     // tree every frame and defeat the frame gate entirely (see
     // UIContext.process), turning an idle scroll container into a permanent
     // full rebuild.
-    fn assign(cell: rx.Reactive<real>, value: real) {
+    fn assign(cell: mut rx.Reactive<real>, value: real) {
         if rx.get(cell) != value {
             cell := value;
         }

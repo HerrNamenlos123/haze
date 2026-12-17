@@ -64,7 +64,7 @@ ref struct ResultOut {
 
 ref struct Output {
     count: int = 0;
-    results: []ResultOut = [];
+    results: mut []ResultOut = [];
 }
 
 // Feed one key sequence through the Vim behavior.
@@ -118,7 +118,7 @@ fn runCase(spec: CaseSpec): ResultOut {
     let out = ResultOut { id: spec.id, ok: true };
     let state = StateOut {};
 
-    let resultLines: []str = [];
+    let resultLines: mut []str = [];
     for (let i = 0; i < doc.lineCount(); i++) {
         resultLines.push(doc.lineText(i));
     }
@@ -148,7 +148,7 @@ fn runCase(spec: CaseSpec): ResultOut {
         if isLinewise && regText.length > 0 {
             regText = regText.slice(0, regText.length - 1);
         }
-        let regLines: []str = [];
+        let regLines: mut []str = [];
         for part in regText.split("\n") {
             regLines.push(part);
         }

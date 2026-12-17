@@ -544,7 +544,7 @@ export ref struct PngRead {
 
     // Whether result() is there. This is also what moves the read along, so
     // it has to be polled.
-    fn done(): bool {
+    mut fn done(): bool {
         if this.reading {
             if !clipboard_ffi.haze_clipboard_read_image_done(this.job) {
                 return false;
@@ -558,7 +558,7 @@ export ref struct PngRead {
         return true;
     }
 
-    fn take(found: clipboard_ffi.haze_clipboard_image_t) {
+    mut fn take(found: clipboard_ffi.haze_clipboard_image_t) {
         if found.status != 0 {
             this.failure = errorOf(found.status, found.message);
             return;
@@ -576,7 +576,7 @@ export ref struct PngRead {
     }
 
     // What readPng() would have returned. Panics before done().
-    fn result(): Result<Bytes, Error> {
+    mut fn result(): Result<Bytes, Error> {
         if !this.done() {
             sys.panic("PngRead.result() before the image is read -- check done() first");
         }
@@ -611,7 +611,7 @@ export ref struct PngRead {
 //     more per megapixel.
 //
 // Poll done() (once a frame, say), then take the result().
-export fn readPngAsync(): PngRead {
+export fn readPngAsync(): mut PngRead {
     return PngRead { job: clipboard_ffi.haze_clipboard_read_image_start(CLIPBOARD) };
 }
 

@@ -285,7 +285,7 @@ export fn nextPermissionMode(current: PermissionMode, options: ModeCycleOptions)
         return PermissionMode.Default;
     }
 
-    let cycle: []PermissionMode = [PermissionMode.Default, PermissionMode.AcceptEdits, PermissionMode.Plan];
+    let cycle: mut []PermissionMode = [PermissionMode.Default, PermissionMode.AcceptEdits, PermissionMode.Plan];
     if options.allowAuto {
         cycle.push(PermissionMode.Auto);
     }

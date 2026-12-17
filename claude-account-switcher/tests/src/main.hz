@@ -53,11 +53,11 @@ ref struct Sim {
     now: real = 1.0;
     pass: int = 0;
     textDraws: []TextDraw = [];
-    drawingTexts: []TextDraw = [];
+    drawingTexts: mut []TextDraw = [];
     rectDraws: []RectDraw = [];
-    drawingRects: []RectDraw = [];
+    drawingRects: mut []RectDraw = [];
     // What the store asked the host to pick, and what the test answers.
-    picks: []claude_account_switcher_ui.PickKind = [];
+    picks: mut []claude_account_switcher_ui.PickKind = [];
     pickBusy: bool = false;
     answer: str = "";
     checks: int = 0;
@@ -831,7 +831,7 @@ fn scenarioResize(sim: mut Sim) {
 
 ref struct Window {
     sim: mut Sim;
-    ui: ui_components.UIContext;
+    ui: mut ui_components.UIContext;
     layout: ui_layout.LayoutContext;
 
     mut fn frame() {
@@ -850,7 +850,7 @@ ref struct Window {
             renderText: (element: ui_layout.ffi.hzui_draw_text_element_t): void => {
                 sim.drawingTexts.push({ text: element.text, x: element.position.x, y: element.position.y, w: element.size.x, h: element.size.y, color: element.color.hex() });
             },
-            onBoundingBox: (element: ui_elements.Element, pos: Vec2, size: Vec2): void => {
+            onBoundingBox: (element: mut ui_elements.Element, pos: Vec2, size: Vec2): void => {
                 ui_components.applyRenderFeedback(element, pos, size, sim.pass);
             },
             renderCanvas: (element: ui_elements.CanvasElement): void => {},
@@ -925,7 +925,7 @@ fn openWindow(sim: mut Sim, activation: rx.Reactive<int>): mut Window {
     });
     layout.setLayoutSize(WIDTH, HEIGHT);
     let ui = ui_components.UIContext({
-        ui: (ui: ui_components.UIContext) => {
+        ui: (ui: mut ui_components.UIContext) => {
             claude_account_switcher_ui.RootComponent(ui, { id: 0, activation: activation });
         },
         mousePos: () => sim.mouse,

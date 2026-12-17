@@ -19,7 +19,7 @@ ref struct State {
     checks: int = 0;
     failures: int = 0;
 
-    fn check(name: str, ok: bool) {
+    mut fn check(name: str, ok: bool) {
         this.checks = this.checks + 1;
         if !ok {
             this.failures = this.failures + 1;
@@ -39,7 +39,7 @@ fn screenSaverAllowed(): bool {
 // The offscreen driver, whatever the environment says: these tests never show
 // a window on a real display. Set before every init, because SDL_Quit forgets
 // every hint.
-fn initOffscreen(s: State, name: str): bool {
+fn initOffscreen(s: mut State, name: str): bool {
     do unsafe {
         __c__("SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, \"offscreen\", SDL_HINT_OVERRIDE);");
     };
@@ -61,11 +61,11 @@ fn initOffscreen(s: State, name: str): bool {
     return true;
 }
 
-fn beforeInit(s: State) {
+fn beforeInit(s: mut State) {
     s.check("before init: keepScreenAwake is an error", !sdl.keepScreenAwake(true));
 }
 
-fn initLeavesTheScreenSaverAllowed(s: State) {
+fn initLeavesTheScreenSaverAllowed(s: mut State) {
     if !initOffscreen(s, "default") { return; }
     s.check("default: init leaves the screen saver allowed", screenSaverAllowed());
     let window = sdl.createWindow({ title: "screen-saver-tests", size: { width: 320, height: 200 }, hidden: true });
@@ -80,7 +80,7 @@ fn initLeavesTheScreenSaverAllowed(s: State) {
     sdl.terminate();
 }
 
-fn switchedOnAndOff(s: State) {
+fn switchedOnAndOff(s: mut State) {
     if !initOffscreen(s, "switch") { return; }
     let on = sdl.keepScreenAwake(true);
     s.check("switch: on keeps the screen awake", !screenSaverAllowed());
@@ -110,7 +110,7 @@ fn switchedOnAndOff(s: State) {
     sdl.terminate();
 }
 
-fn terminateEndsIt(s: State) {
+fn terminateEndsIt(s: mut State) {
     if !initOffscreen(s, "terminate") { return; }
     sdl.keepScreenAwake(true);
     sdl.terminate();
@@ -122,7 +122,7 @@ fn terminateEndsIt(s: State) {
 // SDL_VIDEO_ALLOW_SCREENSAVER=0 in the environment would have SDL disable the
 // screen saver at init again: the environment beats a hint set at normal
 // priority.
-fn environmentCannotTurnItOn(s: State) {
+fn environmentCannotTurnItOn(s: mut State) {
     do unsafe {
         __c__("SDL_SetEnvironmentVariable(SDL_GetEnvironment(), \"SDL_VIDEO_ALLOW_SCREENSAVER\", \"0\", true);");
     };

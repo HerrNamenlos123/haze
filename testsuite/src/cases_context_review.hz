@@ -85,7 +85,7 @@ fn tReactive(t: mut Checks) {
     });
     t.check("for over computeds evaluates each under the loop's context", fromLoop == 71);
 
-    let sync: rx.WatchOptions = { scheduler: (job: rx.WatchJob): none => { job.run(); } };
+    let sync: rx.WatchOptions = { scheduler: (job: mut rx.WatchJob): none => { job.run(); } };
 
     let r = rx.reactive<int>(1);
     let seen: mut ref Box<int> = { value: -1 };

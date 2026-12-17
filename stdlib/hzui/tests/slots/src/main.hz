@@ -21,10 +21,10 @@ import ui_elements
 //   bun run src/main.ts run --dir stdlib/hzui/tests/slots --quiet
 
 ref struct TestState {
-    tool: rx.Reactive<int>;
-    rows: rx.ShallowReactive<[]str>;
-    title: rx.Reactive<str>;
-    unrelated: rx.Reactive<int>;
+    tool: mut rx.Reactive<int>;
+    rows: mut rx.ShallowReactive<[]str>;
+    title: mut rx.Reactive<str>;
+    unrelated: mut rx.Reactive<int>;
 }
 
 // How often each Panel's template ran, by name. Plain counters: a global
@@ -53,7 +53,7 @@ fn totalRuns(): int {
     return paletteRuns + stripRuns + staticRuns + otherRuns;
 }
 
-fn collectTexts(el: ui_elements.Element, out: []str) :: final {
+fn collectTexts(el: ui_elements.Element, out: mut []str) :: final {
     if el is ui_elements.DivElement {
         if let children = el.children {
             for c in children {
@@ -88,7 +88,7 @@ fn main(): int {
         unrelated: rx.reactive<int>(0),
     };
     let ui = ui_components.UIContext({
-        ui: (ctx: ui_components.UIContext) => {
+        ui: (ctx: mut ui_components.UIContext) => {
             RootComponent(ctx, { id: 0, state: state });
         },
         mousePos: (): Vec2 => Vec2(0.0, 0.0),
@@ -98,7 +98,7 @@ fn main(): int {
     // One frame; what the tree shows afterwards, as one line.
     let frame = (): str => {
         let tree = ui.process();
-        let texts: []str = [];
+        let texts: mut []str = [];
         if tree {
             collectTexts(tree, texts);
         }

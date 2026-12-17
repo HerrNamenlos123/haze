@@ -7,7 +7,7 @@ import renderer
 // `view`). They belong to that component: unsaved work and an export in
 // flight are finished before the app goes, and when the component unmounts
 // (then the renderer's GPU resources go too).
-fn noteEditor(ui: ui_components.UIContext, gfx: mut renderer.gfx.Context, canvasRef: ui_components.CanvasRef): EditorControls {
+fn noteEditor(ui: ui_components.UIContext, gfx: mut renderer.gfx.Context, canvasRef: ui_components.CanvasRef): mut EditorControls {
     let documentRenderer = DocumentRenderer(gfx);
     // The renderer's state is plain data the canvas cannot track, so every
     // change to it says so. The redraw happens once, at the canvas's step of
@@ -22,7 +22,7 @@ fn noteEditor(ui: ui_components.UIContext, gfx: mut renderer.gfx.Context, canvas
     // that was unmounted before that (another vault was opened) has written
     // its work already, and must not write it again: the note may have been
     // opened and changed since, and this copy is stale.
-    let closed: ref Box<bool> = { value: false };
+    let closed: mut ref Box<bool> = { value: false };
     onExit(() => {
         if closed.value { return; }
         controls.finishSaves();

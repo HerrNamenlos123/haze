@@ -5,9 +5,9 @@ __c__("#include <SDL3/SDL.h>");
 
 // SDL's event pump: sdl.pollEvents() hands the poller's context to
 // haze_sdl_pollEvents, which forwards it to every dispatch trampoline
-// (`extern C` functions in sdl.hz that enter Haze with Context.init). The
-// handlers are registered under one context and the events polled under
-// another: each handler must run under the poller's.
+// (`extern C` functions with Haze bodies in sdl.hz, which take it first). The
+// handlers are registered with one context and the events polled with
+// another: each handler must run with the poller's.
 
 fn pushEvents(window: sdl.Window) {
     let handle = window.handle;
@@ -55,25 +55,25 @@ fn sdlEvents(log: mut pathcheck.Log) {
     }
 
     context.clone(() => {
-        pathcheck.setDummy(11);
-        window.onKeyDown((e: sdl.KeyEvent) => { log.note(f"sdl keyDown {pathcheck.dummy()}"); return false; });
-        window.onKeyUp((e: sdl.KeyEvent) => { log.note(f"sdl keyUp {pathcheck.dummy()}"); return false; });
-        window.onMouseMove((e: sdl.MouseMoveEvent) => { log.note(f"sdl mouseMove {pathcheck.dummy()}"); return false; });
-        window.onMouseDown((e: sdl.MouseButtonEvent) => { log.note(f"sdl mouseDown {pathcheck.dummy()}"); return false; });
-        window.onMouseUp((e: sdl.MouseButtonEvent) => { log.note(f"sdl mouseUp {pathcheck.dummy()}"); return false; });
-        window.onMouseWheel((e: sdl.MouseWheelEvent) => { log.note(f"sdl wheel {pathcheck.dummy()}"); return false; });
-        window.onTextInput((e: sdl.TextInputEvent) => { log.note(f"sdl text {e.text} {pathcheck.dummy()}"); return false; });
-        window.onResize((e: sdl.ResizeEvent) => { log.note(f"sdl resize {pathcheck.dummy()}"); return false; });
-        window.onPointer((e: sdl.PointerEvent) => { log.note(f"sdl pointer {pathcheck.dummy()}"); return false; });
+        pathcheck.setMark(11);
+        window.onKeyDown((e: sdl.KeyEvent) => { log.note(f"sdl keyDown {pathcheck.mark()}"); return false; });
+        window.onKeyUp((e: sdl.KeyEvent) => { log.note(f"sdl keyUp {pathcheck.mark()}"); return false; });
+        window.onMouseMove((e: sdl.MouseMoveEvent) => { log.note(f"sdl mouseMove {pathcheck.mark()}"); return false; });
+        window.onMouseDown((e: sdl.MouseButtonEvent) => { log.note(f"sdl mouseDown {pathcheck.mark()}"); return false; });
+        window.onMouseUp((e: sdl.MouseButtonEvent) => { log.note(f"sdl mouseUp {pathcheck.mark()}"); return false; });
+        window.onMouseWheel((e: sdl.MouseWheelEvent) => { log.note(f"sdl wheel {pathcheck.mark()}"); return false; });
+        window.onTextInput((e: sdl.TextInputEvent) => { log.note(f"sdl text {e.text} {pathcheck.mark()}"); return false; });
+        window.onResize((e: sdl.ResizeEvent) => { log.note(f"sdl resize {pathcheck.mark()}"); return false; });
+        window.onPointer((e: sdl.PointerEvent) => { log.note(f"sdl pointer {pathcheck.mark()}"); return false; });
     });
 
     pushEvents(window);
-    pathcheck.setDummy(7);
+    pathcheck.setMark(7);
     context.clone(() => {
-        pathcheck.setDummy(42);
+        pathcheck.setMark(42);
         sdl.pollEvents();
     });
-    log.check("sdl: the poller's own context is back after the clone", pathcheck.dummy() == 7);
+    log.check("sdl: the poller's own context is back after the clone", pathcheck.mark() == 7);
     log.check("sdl: keyDown under the poller's context", log.allMarked("sdl keyDown", 42));
     log.check("sdl: keyUp under the poller's context", log.allMarked("sdl keyUp", 42));
     log.check("sdl: mouseMove under the poller's context", log.allMarked("sdl mouseMove", 42));

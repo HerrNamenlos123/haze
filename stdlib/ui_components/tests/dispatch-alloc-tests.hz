@@ -38,14 +38,14 @@ ref struct Input {
     leftHeld: bool = false;
     rightHeld: bool = false;
     wheelY: real = 0.0;
-    edges: []ui_components.PointerEdge = [];
-    keys: []ui_components.KeyEdge = [];
-    texts: []str = [];
+    edges: mut []ui_components.PointerEdge = [];
+    keys: mut []ui_components.KeyEdge = [];
+    texts: mut []str = [];
     // What the host hands over each frame: reused, so the zero-allocation
     // check measures the framework and not this harness.
-    frameEdges: []ui_components.PointerEdge = [];
-    frameKeys: []ui_components.KeyEdge = [];
-    frameTexts: []str = [];
+    frameEdges: mut []ui_components.PointerEdge = [];
+    frameKeys: mut []ui_components.KeyEdge = [];
+    frameTexts: mut []str = [];
 }
 
 ref struct Counter {
@@ -54,7 +54,7 @@ ref struct Counter {
     stopAtOuterCapture: bool = false;
 }
 
-fn level(ctx: ui_components.UIContext, depth: int, everywhere: bool, c: Counter, refs: []ui_components.ElementRef<ui_elements.DivElement>): void :: final {
+fn level(ctx: mut ui_components.UIContext, depth: int, everywhere: bool, c: mut Counter, refs: []mut ui_components.ElementRef<ui_elements.DivElement>): void :: final {
     let children = (): void => {
         if depth < LEVELS - 1 {
             level(ctx, depth + 1, everywhere, c, refs);
@@ -96,9 +96,9 @@ fn level(ctx: ui_components.UIContext, depth: int, everywhere: bool, c: Counter,
 }
 
 ref struct Harness {
-    ui: ui_components.UIContext;
-    input: Input;
-    counter: Counter;
+    ui: mut ui_components.UIContext;
+    input: mut Input;
+    counter: mut Counter;
     // KeyEdge is a ref struct: made once, handed over every round.
     keyDown: ui_components.KeyEdge;
     keyUp: ui_components.KeyEdge;
@@ -107,12 +107,12 @@ ref struct Harness {
 fn makeHarness(everywhere: bool): Harness {
     let input = Input {};
     let counter = Counter {};
-    let refs: []ui_components.ElementRef<ui_elements.DivElement> = [];
+    let refs: mut []mut ui_components.ElementRef<ui_elements.DivElement> = [];
     for (let i = 0; i < LEVELS; i++) {
         refs.push(rx.shallowReactive<ui_components.ElementWrapper<ui_elements.DivElement> | null>(null));
     }
     let ui = ui_components.UIContext({
-        ui: (ctx: ui_components.UIContext) => {
+        ui: (ctx: mut ui_components.UIContext) => {
             ctx.defineComponent(0, {} as TestArgs, (instance: ui_components.InstanceData<TestArgs>) => {
                 return (): ui_components.DivProps => {
                     level(ctx, 0, everywhere, counter, refs);

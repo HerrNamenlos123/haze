@@ -292,7 +292,7 @@ fn parseKeyStroke(spec: str): KeyStroke {
 // "ctrl+k ctrl+o" -> two strokes. Empty when any part fails to parse, so a
 // malformed rule is dropped whole instead of silently binding a prefix.
 fn parseChord(spec: str): []KeyStroke {
-    let strokes: []KeyStroke = [];
+    let strokes: mut []KeyStroke = [];
     for part in spec.split(" ") {
         if part.trim().length == 0 {
             continue;
@@ -364,7 +364,7 @@ fn whenTruthy(value: str): bool {
 // application pushes into this whenever the thing a key means could have
 // changed -- focus moved, the vim mode changed, a tab opened.
 ref struct WhenContext {
-    values: LinearMap<str, str> = {};
+    values: mut LinearMap<str, str> = {};
 
     fn constructor(): mut WhenContext {
         let ctx = WhenContext {};
@@ -419,7 +419,7 @@ fn isWhenIdentByte(b: u8): bool {
 }
 
 fn tokenizeWhen(src: str): []WhenToken {
-    let tokens: []WhenToken = [];
+    let tokens: mut []WhenToken = [];
     let buf = String(src);
     let n = buf.length();
     let i = 0;
@@ -578,7 +578,7 @@ fn evalWhen(expr: WhenExpr, ctx: WhenContext): bool {
 ref struct WhenParser {
     tokens: []WhenToken = [];
     pos: int = 0;
-    nodes: []WhenNode = [];
+    nodes: mut []WhenNode = [];
     error: str = "";
 
     fn constructor(tokens: []WhenToken): mut WhenParser {
@@ -717,8 +717,8 @@ fn parseWhen(source: str): WhenExpr {
 // json.stringify() for its value type, and a closure cannot be serialized
 // (H7015). The lookup is the same linear scan either way.
 ref struct CommandRegistry {
-    ids: []str = [];
-    handlers: []CommandFn = [];
+    ids: mut []str = [];
+    handlers: mut []CommandFn = [];
 
     fn constructor(): mut CommandRegistry {
         let registry = CommandRegistry {};
@@ -831,7 +831,7 @@ ref struct Keymap {
     // whenever its `when` also holds. This is what lets a keymap be layered
     // -- defaults first, then a user's overrides on top -- without either
     // layer knowing about the other.
-    bindings: []Keybinding = [];
+    bindings: mut []Keybinding = [];
 
     // Strokes accepted so far towards a multi-stroke chord. Empty when no
     // chord is in progress.
@@ -839,7 +839,7 @@ ref struct Keymap {
 
     // Rules whose `when` clause did not parse, so a keymap can be
     // sanity-checked instead of quietly misbehaving.
-    problems: []str = [];
+    problems: mut []str = [];
 
     fn constructor(): mut Keymap {
         let keymap = Keymap {};
@@ -883,7 +883,7 @@ ref struct Keymap {
     // An empty `command` removes every rule for the chord regardless of
     // what it was bound to.
     mut fn removeBinding(chord: []KeyStroke, command: str): void {
-        let kept: []Keybinding = [];
+        let kept: mut []Keybinding = [];
         for binding in this.bindings {
             let sameChord = binding.chord.length == chord.length
                 && chordStartsWith(binding.chord, chord);
@@ -931,7 +931,7 @@ ref struct Keymap {
             return DispatchResult { outcome: DispatchOutcome.Pending };
         }
 
-        let sequence: []KeyStroke = [];
+        let sequence: mut []KeyStroke = [];
         for stroke in this.pending {
             sequence.push(stroke);
         }
@@ -997,7 +997,7 @@ ref struct Keybindings {
 
     // The half-entered chord, as a reactive so a status bar can simply
     // render it. "" whenever no chord is in progress.
-    chordHint: rx.Reactive<str>;
+    chordHint: mut rx.Reactive<str>;
 
     fn constructor(): mut Keybindings {
         let keys = Keybindings {

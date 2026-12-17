@@ -9,7 +9,7 @@ export ref struct IconTexture {
     accountId: str = "";
     version: int = -1;
 
-    fn draw(r: mut renderer.gfx.Renderer, accountId: str, version: int, icon: image.Image, size: real) {
+    mut fn draw(r: mut renderer.gfx.Renderer, accountId: str, version: int, icon: image.Image, size: real) {
         if this.accountId != accountId || this.version != version {
             this.release();
             this.texture = r.canvas.gfx.createRGBATexture(icon.pixels, icon.width, icon.height, true);
@@ -25,7 +25,7 @@ export ref struct IconTexture {
         }
     }
 
-    fn release() {
+    mut fn release() {
         if let texture = this.texture {
             texture.release();
         }

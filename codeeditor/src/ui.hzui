@@ -19,7 +19,7 @@ ref struct OpenTab {
 
 let cache = appCache();
 
-let openTabs = rx.shallowReactive<[]OpenTab>([]);
+let openTabs = rx.shallowReactive<mut []OpenTab>([]);
 let activeKey = reactive<int>(-1);
 let nextKey = reactive<int>(0);
 
@@ -92,7 +92,7 @@ let openFile = (path: str, preview: bool) => {
     }
     let key = rx.get(nextKey);
     nextKey := key + 1;
-    let tabs: []OpenTab = rx.get(openTabs);
+    let tabs: mut []OpenTab = rx.get(openTabs);
     let previous = rx.get(navigation().previewKey);
     let at = preview && previous >= 0 ? indexOfKey(previous) : -1;
     // The old preview makes way, in its place -- unless it cannot close (a
@@ -127,7 +127,7 @@ let closeTab = (key: int) => {
         return;
     }
 
-    let tabs: []OpenTab = rx.get(openTabs);
+    let tabs: mut []OpenTab = rx.get(openTabs);
     tabs.remove(index);
     openTabs := tabs;
     pinTab(key);
@@ -242,7 +242,7 @@ let pickRecent = (path: str) => {
 let otherRecents = computed((): []str => {
     let current: str = rx.get(workspace().path);
     let all: []str = rx.get(workspace().recents);
-    let out: []str = [];
+    let out: mut []str = [];
     for path in all {
         if path != current { out.push(path); }
     }
@@ -331,7 +331,7 @@ let restoreTabs = (files: []str, active: str) => {
 };
 
 let openTabPaths = (): []str => {
-    let paths: []str = [];
+    let paths: mut []str = [];
     let tabs: []OpenTab = rx.get(openTabs);
     for tab in tabs {
         paths.push(tab.path);
@@ -378,7 +378,7 @@ ui.watch(() => rx.get(workspace().path), (path: str, previous: str | none) => {
 // not start keeping a second, staler copy of the answer.
 let tabItems = computed((): []ui_widgets.TabItem => {
     rx.get(documents().generation);
-    let items: []ui_widgets.TabItem = [];
+    let items: mut []ui_widgets.TabItem = [];
     let tabs: []OpenTab = rx.get(openTabs);
     for tab in tabs {
         items.push(ui_widgets.TabItem {

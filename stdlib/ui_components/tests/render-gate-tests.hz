@@ -61,7 +61,7 @@ fn main(): int {
     let irrelevant = rx.reactive<int>(0);
 
     let ui = ui_components.UIContext({
-        ui: (ctx: ui_components.UIContext) => {
+        ui: (ctx: mut ui_components.UIContext) => {
             ctx.defineComponent(0, {} as TestArgs, (instance: ui_components.InstanceData<TestArgs>) => {
                 let cref = ctx.canvasRef();
                 state.canvasRef = cref;

@@ -25,28 +25,28 @@ import vim_behavior
 ref struct NavigationState {
     // Absolute path of the file the caret should end up in. "" when there
     // is no outstanding request.
-    path: rx.Reactive<str>;
+    path: mut rx.Reactive<str>;
     // 0-based line within it.
-    line: rx.Reactive<int>;
+    line: mut rx.Reactive<int>;
     // 0-based UTF-16 code units into that line -- NOT a byte column.
     //
     // The conversion needs the target line's TEXT, which only exists once
     // the file is open, so the raw offset travels and the destination
     // converts. See DefinitionTarget in vue_lsp_bridge.hz.
-    utf16Offset: rx.Reactive<int>;
+    utf16Offset: mut rx.Reactive<int>;
     // Bumped on every request. What actually makes a component act, so that
     // jumping twice to the same position fires twice.
-    serial: rx.Reactive<int>;
+    serial: mut rx.Reactive<int>;
     // A search result names its target in BYTES and selects it: byteStart
     // replaces utf16Offset when it is >= 0, and byteEnd ends the selection.
-    byteStart: rx.Reactive<int>;
-    byteEnd: rx.Reactive<int>;
+    byteStart: mut rx.Reactive<int>;
+    byteEnd: mut rx.Reactive<int>;
     // Open the target in the preview tab rather than a kept one.
-    preview: rx.Reactive<bool>;
+    preview: mut rx.Reactive<bool>;
     // VS Code's preview tab: the one tab that the next preview replaces, -1
     // for none. It stops being one (is pinned) when it is double-clicked,
     // edited or saved, or opened again without `preview`.
-    previewKey: rx.Reactive<int>;
+    previewKey: mut rx.Reactive<int>;
 
     fn constructor(): mut NavigationState {
         let state = NavigationState {

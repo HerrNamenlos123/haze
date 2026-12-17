@@ -56,7 +56,7 @@ fn diagnosticSpanOnLine(diagnostic: Diagnostic, line: int, lineLength: int): Col
 // text: `removed` lines starting at `startLine` were replaced by `inserted`
 // lines. Everything below moves with its lines; anything on the replaced
 // lines stays on what replaced them.
-fn shiftDiagnostics(diagnostics: []Diagnostic, startLine: int, removed: int, inserted: int): void {
+fn shiftDiagnostics(diagnostics: []mut Diagnostic, startLine: int, removed: int, inserted: int): void {
     let delta = inserted - removed;
     let editEnd = startLine + removed;
     let lastNewLine = startLine + (inserted > 0 ? inserted : 1) - 1;

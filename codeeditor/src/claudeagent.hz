@@ -8,11 +8,11 @@ ref struct AgentState {
     chat: claude_ui.Chat | none = none;
     login: claude_ui.Login | none = none;
     error: str = "";
-    prompt: rx.Reactive<str>;
-    code: rx.Reactive<str>;
+    prompt: mut rx.Reactive<str>;
+    code: mut rx.Reactive<str>;
     // 0 not started, 1 failed, 2 live. Reactive because it is what the panel
     // switches on.
-    ready: rx.Reactive<int>;
+    ready: mut rx.Reactive<int>;
 
     fn constructor(): mut AgentState {
         return AgentState {
