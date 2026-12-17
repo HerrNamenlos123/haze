@@ -1,0 +1,107 @@
+// REGRESSION TEST -- a fixed array is a value: `mut [N]T` takes a copy.
+//
+// `let big: mut [3]Rec = createStaticArray<Rec, 3>(...)` was H4001 ("A value
+// of this type cannot become 'mut [3]Rec'"): plain to mut is refused for
+// every type, and only value structs had their `mut` normalised away
+// (makeTypeUse), although a fixed array is just as much a value: it lives
+// where it is stored, is copied on every assignment and call, and lowers to
+// the same C type with or without `mut`. The array's own `mut` changes
+// nothing about its elements: reference elements keep their rights.
+
+namespace cases_fixed_array_value_mut {
+
+    export fn register(s: mut testsuite.Suite) {
+
+        s.run(
+            "fixed array: a plain [N]T becomes 'mut [N]T' as a copy (fresh values, locals, parameters)",
+            """
+struct Rec {
+    key: int = 0;
+}
+
+fn recs(): [3]Rec {
+    return [Rec { key: 1 }, Rec { key: 2 }, Rec { key: 3 }];
+}
+
+fn bumped(a: mut [3]int): [3]int {
+    a[0] = a[0] + 10;
+    return a;
+}
+
+fn main(): int {
+    let big: mut [3]Rec = recs();
+    big[1] = Rec { key: 20 };
+
+    let a: [3]int = [1, 2, 3];
+    let b: mut [3]int = a;
+    b[0] = 9;
+
+    let c = bumped(a);
+
+    let k: const [2]int = [7, 8];
+    let d: mut [2]int = k;
+    d[1] = 0;
+
+    fmt.println(f"{big[0].key} {big[1].key} {big[2].key} {a[0]} {b[0]} {c[0]} {a[0]} {k[1]} {d[1]}");
+    return 0;
+}
+""",
+            "1 20 3 1 9 11 1 8 0",
+        );
+
+        s.run(
+            "fixed array: 'mut [N]R' of references copies the references, which still reach the same objects",
+            """
+ref struct R {
+    x: int = 0;
+}
+
+fn main(): int {
+    let r: mut R = R { x: 1 };
+    let orig: [2]mut R = [r, r];
+    let copy: mut [2]mut R = orig;
+    copy[0].x = 5;
+    copy[1] = R { x: 7 };
+    fmt.println(f"{r.x} {orig[1].x} {copy[1].x}");
+    return 0;
+}
+""",
+            "5 5 7",
+        );
+
+        s.compileFails(
+            "fixed array: 'mut' on the array gives its plain reference elements no 'mut'",
+            """
+ref struct R {
+    x: int = 0;
+}
+
+fn main(): int {
+    let r = R { x: 1 };
+    let orig: [2]R = [r, r];
+    let copy: mut [2]R = orig;
+    copy[0].x = 5;
+    return 0;
+}
+""",
+            [testsuite.exactCount(errorcodes.Code.WriteThroughNonMutReference, 1)],
+        );
+
+        s.compileFails(
+            "fixed array: plain reference elements do not become 'mut' elements",
+            """
+ref struct R {
+    x: int = 0;
+}
+
+fn main(): int {
+    let r = R { x: 1 };
+    let orig: [2]R = [r, r];
+    let copy: mut [2]mut R = orig;
+    return 0;
+}
+""",
+            [testsuite.exactCount(errorcodes.Code.NoSuitableConversionFound, 1)],
+        );
+    }
+}

@@ -464,15 +464,20 @@ export function makeTypeUse(
 ) {
   const effective = effectiveStorageClass(sr, typeId, storage);
 
-  // `mut` on a value struct is meaningless: nothing can be mutated *through* a
-  // copy, and a value can always be mutated in place where it lives. Normalise
-  // it away so `mut Foo` (e.g. a struct literal, which is created Mut) and
-  // `Foo` are one interned use -- union members and conversions compare uses
-  // by identity. `const` stays: deep immutability is meaningful on a value.
+  // `mut` on a value is meaningless: nothing can be mutated *through* a copy,
+  // and a value can always be mutated in place where it lives. Normalise it
+  // away so `mut Foo` (e.g. a struct literal, which is created Mut) and `Foo`
+  // are one interned use -- union members and conversions compare uses by
+  // identity. Fixed arrays and tuples are such values (copied on every
+  // assignment and call); their elements keep their own mutability in the
+  // element types. `const` stays: deep immutability is meaningful on a value.
+  const variant = sr.typeDefNodes.get(typeId).variant;
   if (
     mutability === EDatatypeMutability.Mut &&
     effective === EStorageClass.Value &&
-    sr.typeDefNodes.get(typeId).variant === Semantic.ENode.StructDatatype
+    (variant === Semantic.ENode.StructDatatype ||
+      variant === Semantic.ENode.FixedArrayDatatype ||
+      variant === Semantic.ENode.TupleDatatype)
   ) {
     mutability = EDatatypeMutability.Default;
   }
@@ -546,8 +551,10 @@ export function makeStackArrayDatatypeAvailable(
 
 /**
  * The tuple type of these elements (docs/tuples.md). Interned like the
- * arrays: by each element's definition and storage class, in order, so
- * `(int, str)` is one type wherever it is written.
+ * arrays: by each element's definition, storage class and mutability, in
+ * order, so `(int, str)` is one type wherever it is written, and `(R, int)`
+ * and `(mut R, int)` are two (leaving mutability out made them one, shaped by
+ * whichever was seen first).
  */
 export function makeTupleDatatypeAvailable(
   sr: Semantic.Context,
@@ -568,7 +575,8 @@ export function makeTupleDatatypeAvailable(
       const cached = sr.typeUseNodes.get(sr.e.resolveAlias(cachedId));
       return (
         cached.type === resolved[i].type &&
-        cached.storage === resolved[i].storage
+        cached.storage === resolved[i].storage &&
+        cached.mutability === resolved[i].mutability
       );
     });
     if (same) {

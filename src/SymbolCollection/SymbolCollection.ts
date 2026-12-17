@@ -2258,7 +2258,7 @@ function collectSymbol(
           statements: [],
           unsafe: false,
           emittedExpr: null,
-          symbols: new Set(),
+          symbols: new Set<Collect.SymbolId>(),
         });
         functionSymbol.signatureScope = signatureScopeId;
         defineContextVariable(cc, signatureScopeId, functionSymbol.sourceloc);

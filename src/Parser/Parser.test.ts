@@ -534,7 +534,7 @@ describe("extern C function types, in both parsers", () => {
     expect(type.params.length).toBe(1);
     expect(type.ellipsis).toBe(true);
     expect(type.requires.pure).toBe(true);
-    expect(type.sourceloc.start).toEqual({ line: 1, column: 9 });
+    expect(type.sourceloc?.start).toEqual({ line: 1, column: 9 });
   });
 
   test("as every function type, `-> A | B` returns A | B", async () => {
@@ -1105,7 +1105,7 @@ describe("tuples, in both parsers (docs/tuples.md)", () => {
     expect(nodesOf(ast, "CallableTypeExpr").length).toBe(2);
     expect(nodesOf(ast, "FunctionTypeExpr").length).toBe(1);
     expect(
-      nodesOf(ast, "TupleTypeExpr").map((n) => (n["elements"] as []).length)
+      nodesOf(ast, "TupleTypeExpr").map((n) => (n["elements"] as unknown[]).length)
     ).toEqual([2, 2, 0]);
   });
 
@@ -1115,17 +1115,17 @@ describe("tuples, in both parsers (docs/tuples.md)", () => {
     );
     expect(nodesOf(ast, "LambdaExpr").length).toBe(4);
     expect(
-      nodesOf(ast, "TupleTypeExpr").map((n) => (n["elements"] as []).length)
+      nodesOf(ast, "TupleTypeExpr").map((n) => (n["elements"] as unknown[]).length)
     ).toEqual([2, 2]);
     expect(
-      nodesOf(ast, "TupleLiteralExpr").map((n) => (n["elements"] as []).length)
+      nodesOf(ast, "TupleLiteralExpr").map((n) => (n["elements"] as unknown[]).length)
     ).toEqual([2]);
   });
 
   test("calls keep their argument lists; a tuple argument has its own parentheses", async () => {
     const ast = await parseBoth("fn f() { g((1, 2)); g(1, 2); }");
     const calls = nodesOf(ast, "ExprCallExpr");
-    expect(calls.map((c) => (c["arguments"] as []).length)).toEqual([1, 2]);
+    expect(calls.map((c) => (c["arguments"] as unknown[]).length)).toEqual([1, 2]);
     expect(nodesOf(ast, "TupleLiteralExpr").length).toBe(1);
   });
 

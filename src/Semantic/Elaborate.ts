@@ -1934,7 +1934,7 @@ export class SemanticElaborator {
   callExpr(
     collectedCall: Collect.ExprCallExpr,
     inference: Semantic.Inference
-  ): [Semantic.Expression, Semantic.ExprId] {
+  ): readonly [Semantic.Expression, Semantic.ExprId] {
     const { call, temporaries } = this.expandSpreadArguments(collectedCall);
     if (temporaries.length === 0) {
       return this.expandedCallExpr(call, inference);
@@ -1988,7 +1988,7 @@ export class SemanticElaborator {
   private expandedCallExpr(
     callExpr: Collect.ExprCallExpr,
     inference: Semantic.Inference
-  ): [Semantic.Expression, Semantic.ExprId] {
+  ): readonly [Semantic.Expression, Semantic.ExprId] {
     const collectedExpr = this.sr.cc.exprNodes.get(callExpr.calledExpr);
 
     // Detect if the callee is a non-generic struct type called with generic args.
@@ -12850,7 +12850,7 @@ export class SemanticElaborator {
   // original's members, their private flags and its opaque flag. Null for
   // every other type.
   structOrDeepClone(
-    typeDef: Semantic.TypeDefSymbol
+    typeDef: Semantic.TypeDef
   ): Semantic.StructDatatypeDef | null {
     if (typeDef.variant === Semantic.ENode.StructDatatype) {
       return typeDef;
@@ -18013,7 +18013,7 @@ export class SemanticElaborator {
     collectedExpr: Collect.MemberAccessExpr,
     callExpr: Collect.ExprCallExpr,
     inference: Semantic.Inference
-  ): [Semantic.Expression, Semantic.ExprId] | null {
+  ): readonly [Semantic.Expression, Semantic.ExprId] | null {
     const name = collectedExpr.memberName;
     if (ARRAY_BUILTIN_METHODS.has(name)) {
       return null;
@@ -18189,7 +18189,7 @@ export class SemanticElaborator {
     callExpr: Collect.ExprCallExpr,
     objectId: Semantic.ExprId,
     inference: Semantic.Inference
-  ): [Semantic.Expression, Semantic.ExprId] | null {
+  ): readonly [Semantic.Expression, Semantic.ExprId] | null {
     const name = collectedExpr.memberName;
     const fixedName = `fixedArray${name.charAt(0).toUpperCase()}${name.slice(1)}`;
     const fixedId = Semantic.tryFindBuiltinSymbolByName(

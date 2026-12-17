@@ -73,6 +73,9 @@ fn main(): int {
     cases_recursive_optional_array.register(suite);
     cases_union_alias_widening.register(suite);
     cases_union_mutability_widening.register(suite);
+    cases_for_in_iterable_once.register(suite);
+    cases_fixed_array_value_mut.register(suite);
+    cases_tuple_value_mut.register(suite);
     cases_profiling.register(suite);
     cases_profiling_stacks.register(suite);
     cases_value_equality.register(suite);

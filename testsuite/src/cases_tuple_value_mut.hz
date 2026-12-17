@@ -1,0 +1,125 @@
+// REGRESSION TEST -- a tuple is a value: `mut (A, B)` takes a copy.
+//
+// `let t: mut (int, str) = pair();` was H4001 ("A value of this type cannot
+// become 'mut (int, str)'"): plain to mut is refused for every type, and
+// makeTypeUse normalised `mut` away only for value structs and fixed arrays,
+// although a tuple is a value like a plain struct (docs/tuples.md): copied on
+// assignment, argument passing and return. The tuple's own `mut` changes
+// nothing about its elements: reference elements keep their rights, and
+// tuple types now differ by their elements' mutability, as arrays do (S0-28).
+
+namespace cases_tuple_value_mut {
+
+    export fn register(s: mut testsuite.Suite) {
+
+        s.run(
+            "tuple: a plain (A, B) becomes 'mut (A, B)' as a copy (fresh values, locals, parameters)",
+            """
+fn pair(): (int, str) {
+    return (1, "a");
+}
+
+fn bumped(t: mut (int, str)): (int, str) {
+    t[0] = t[0] + 10;
+    return t;
+}
+
+fn main(): int {
+    let fresh: mut (int, str) = pair();
+    fresh[1] = "b";
+
+    let a: (int, str) = (2, "c");
+    let b: mut (int, str) = a;
+    b[0] = 9;
+
+    let c = bumped(a);
+
+    let k: const (int, int) = (7, 8);
+    let d: mut (int, int) = k;
+    d[1] = 0;
+
+    fmt.println(f"{fresh[0]} {fresh[1]} {a[0]} {b[0]} {c[0]} {a[0]} {k[1]} {d[1]}");
+    return 0;
+}
+""",
+            "1 b 2 9 12 2 8 0",
+        );
+
+        s.run(
+            "tuple: 'mut (R, int)' of references copies the references, which still reach the same objects",
+            """
+ref struct R {
+    x: int = 0;
+}
+
+fn main(): int {
+    let r: mut R = R { x: 1 };
+    let orig: (mut R, int) = (r, 3);
+    let copy: mut (mut R, int) = orig;
+    copy[0].x = 5;
+    copy[0] = R { x: 7 };
+    fmt.println(f"{r.x} {orig[0].x} {copy[0].x}");
+    return 0;
+}
+""",
+            "5 5 7",
+        );
+
+        s.compileFails(
+            "tuple: 'mut' on the tuple gives its plain reference elements no 'mut'",
+            """
+ref struct R {
+    x: int = 0;
+}
+
+fn main(): int {
+    let r = R { x: 1 };
+    let orig: (R, int) = (r, 3);
+    let copy: mut (R, int) = orig;
+    copy[0].x = 5;
+    return 0;
+}
+""",
+            [testsuite.exactCount(errorcodes.Code.WriteThroughNonMutReference, 1)],
+        );
+
+        s.compileFails(
+            "tuple: plain reference elements do not become 'mut' elements",
+            """
+ref struct R {
+    x: int = 0;
+}
+
+fn main(): int {
+    let r = R { x: 1 };
+    let orig: (R, int) = (r, 3);
+    let copy: mut (mut R, int) = orig;
+    return 0;
+}
+""",
+            [testsuite.exactCount(errorcodes.Code.TupleValueDoesNotConvert, 1)],
+        );
+
+        // Tuple types were interned by each element's type and storage, not
+        // its mutability, so `(R, int)` and `(mut R, int)` were one type,
+        // shaped by whichever the compiler saw first: a plain reference became
+        // a `mut` one by assignment, without any `mut` on the tuple.
+        s.compileFails(
+            "tuple: tuple types differ by their elements' mutability",
+            """
+ref struct R {
+    x: int = 0;
+}
+
+fn main(): int {
+    let r = R { x: 1 };
+    let orig: (R, int) = (r, 3);
+    let copy: (mut R, int) = orig;
+    copy[0].x = 5;
+    return 0;
+}
+""",
+            [testsuite.exactCount(errorcodes.Code.TupleValueDoesNotConvert, 1)],
+        );
+    }
+}

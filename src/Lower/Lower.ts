@@ -4997,21 +4997,19 @@ function lowerStatement(
         arrayType.variant === Semantic.ENode.FixedArrayDatatype ||
           arrayType.variant === Semantic.ENode.DynamicArrayDatatype
       );
+      // Lowered once: the statements the iterable hoists (an `attempt`'s
+      // labels, its side effects) must come out once.
       const flattenedArrayStatements: Lowered.StatementId[] = [];
+      const [loweredArray, loweredArrayId] = lowerExpr(
+        lr,
+        semanticForeachStmt.arrayExpr,
+        flattenedArrayStatements,
+        instanceInfo
+      );
       const [_arrayVar, arrayVarId] = storeInTempVarAndGet(
         lr,
-        lowerExpr(
-          lr,
-          semanticForeachStmt.arrayExpr,
-          flattenedArrayStatements,
-          instanceInfo
-        )[0].type,
-        lowerExpr(
-          lr,
-          semanticForeachStmt.arrayExpr,
-          flattenedArrayStatements,
-          instanceInfo
-        )[1],
+        loweredArray.type,
+        loweredArrayId,
         semanticForeachStmt.sourceloc,
         flattenedArrayStatements
       );

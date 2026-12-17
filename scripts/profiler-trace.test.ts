@@ -74,7 +74,8 @@ function spawnLine(n: number): number {
   throw new Error("no such spawn");
 }
 
-type Ev = { name: string; ph: string; tid: number; ts: number; dur?: number; args?: any };
+// The engine's own event type; `args` stays open, the tests read the payload.
+type Ev = TraceEngine.Types.Events.Event & { args?: any };
 let root = "";
 let events: Ev[] = [];
 let data: any;
@@ -107,7 +108,11 @@ beforeAll(async () => {
   events = trace.traceEvents;
   const model = TraceEngine.TraceModel.Model.createWithAllHandlers();
   await model.parse(events, { metadata: trace.metadata });
-  data = model.parsedTrace(0).data;
+  const parsed = model.parsedTrace(0);
+  if (parsed === null) {
+    throw new Error("the trace engine parsed no trace");
+  }
+  data = parsed.data;
   rmSync(root, { recursive: true, force: true });
 }, 300_000);
 
@@ -119,7 +124,7 @@ describe("the profiler's trace in DevTools' trace engine", () => {
     const threads = TraceEngine.Handlers.Threads.threadsInTrace(data);
     const main = threads.find((t: any) => t.tid === 1);
     expect(main?.name).toBe("CrRendererMain");
-    expect(main?.type).toBe("MAIN_THREAD");
+    expect(main?.type).toBe(TraceEngine.Handlers.Threads.ThreadType.MAIN_THREAD);
   });
 
   test("every task run is a bar labelled with the task and where it was spawned", () => {

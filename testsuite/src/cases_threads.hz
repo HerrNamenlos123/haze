@@ -960,8 +960,7 @@ fn main(): int {
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    let capturedOut = (attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") });
-    for line in capturedOut.split("\\n") {
+    for line in (attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).split("\\n") {
         if line.startsWith("RESULT ") { fmt.println(line); }
     }
     fmt.println(f"{r.exitCode}");

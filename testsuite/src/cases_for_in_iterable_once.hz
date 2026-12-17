@@ -1,0 +1,75 @@
+// REGRESSION TEST -- a for-in loop's iterable is evaluated once.
+//
+// Lowering a for-in loop lowered its iterable twice (once for its type, once
+// for its value), and both lowerings put the statements the iterable hoists
+// into the code before the loop. An `attempt` expression hoists its labels,
+// so an `attempt` iterable emitted them twice and clang refused the C
+// ("redefinition of label '__attempt_error_label_N'"); any hoisted side
+// effect of the iterable would have run twice.
+
+namespace cases_for_in_iterable_once {
+
+    export fn register(s: mut testsuite.Suite) {
+
+        s.run(
+            "for-in: an attempt as the iterable is evaluated once, Ok and else paths",
+            """
+ref struct Counter {
+    calls: int = 0;
+}
+
+fn words(c: mut Counter, ok: bool): Result<str, str> {
+    c.calls = c.calls + 1;
+    if ok {
+        return Result<str, str>.Ok("a,b,c");
+    }
+    return Result<str, str>.Err("no");
+}
+
+fn numbers(c: mut Counter, ok: bool): Result<[]int, str> {
+    c.calls = c.calls + 1;
+    if ok {
+        let result: mut []int = [];
+        result.push(4);
+        result.push(5);
+        return Result<[]int, str>.Ok(result);
+    }
+    return Result<[]int, str>.Err("no");
+}
+
+fn noNumbers(): []int {
+    return [];
+}
+
+fn main(): int {
+    let c: mut Counter = Counter {};
+    let joined = "";
+    for w in (attempt { words(c, true)?! } else { "x" }).split(",") {
+        joined = joined + w;
+    }
+    fmt.println(f"{joined} {c.calls}");
+
+    joined = "";
+    for w in (attempt { words(c, false)?! } else { "x,y" }).split(",") {
+        joined = joined + w;
+    }
+    fmt.println(f"{joined} {c.calls}");
+
+    let sum = 0;
+    for n in attempt { numbers(c, true)?! } else { noNumbers() } {
+        sum = sum + n;
+    }
+    fmt.println(f"{sum} {c.calls}");
+
+    let count = 0;
+    for n in attempt { numbers(c, false)?! } else { noNumbers() } {
+        count = count + 1;
+    }
+    fmt.println(f"{count} {c.calls}");
+    return 0;
+}
+""",
+            "abc 1\nxy 2\n9 3\n0 4",
+        );
+    }
+}

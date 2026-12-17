@@ -1,0 +1,10 @@
+{
+  // Its own package (package.json here); check with `bunx tsc -p .` in this
+  // folder after `bun install`.
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "types": ["bun"]
+  },
+  "include": ["."],
+  "exclude": ["node_modules"]
+}

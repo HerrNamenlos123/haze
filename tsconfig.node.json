@@ -1,0 +1,13 @@
+{
+  // The compiler without Bun's types: it must also run under Node
+  // (scripts/build.js bundles it for Node), so a Bun API it uses unguarded is
+  // a type error here. A Bun-only fast path declares its own optional `Bun`
+  // (src/ModuleCompiler/FileStamps.ts).
+  //   bunx tsc -p tsconfig.node.json
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": ["src"],
+  "exclude": ["src/**/*.test.ts", "src/Lsp/TestClient.ts", "**/__haze__", "**/node_modules"]
+}

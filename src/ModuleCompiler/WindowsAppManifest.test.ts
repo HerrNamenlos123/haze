@@ -40,7 +40,7 @@ function llvmRc(
   name: string,
   rc: string,
   files: Record<string, string | Uint8Array>
-): Buffer {
+): Buffer<ArrayBuffer> {
   for (const [file, content] of Object.entries(files)) {
     writeFileSync(join(dir, file), content);
   }

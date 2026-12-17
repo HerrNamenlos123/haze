@@ -84,7 +84,7 @@ export function matchesPrefix(word: string, wordToMatchAgainst: string): IMatch[
 export function isUpper(code: number): boolean {
 	return CharCode.A <= code && code <= CharCode.Z;
 }
-export function createFuzzyMatches(score: undefined | FuzzyScore): IMatch[] {
+export function createFuzzyMatches(score: undefined | FilterFuzzyScore): IMatch[] {
 	if (typeof score === 'undefined') {
 		return [];
 	}
@@ -237,15 +237,15 @@ const enum Arrow { Diag = 1, Left = 2, LeftLeft = 3 }
  * 3. `<match_pos_1>`
  * 4. `<match_pos_0>` etc
  */
-export type FuzzyScore = [score: number, wordStart: number, ...matches: number[]];
+export type FilterFuzzyScore = [score: number, wordStart: number, ...matches: number[]];
 
-export namespace FuzzyScore {
+export namespace FilterFuzzyScore {
 	/**
 	 * No matches and value `-100`
 	 */
-	export const Default: FuzzyScore = ([-100, 0]);
+	export const Default: FilterFuzzyScore = ([-100, 0]);
 
-	export function isDefault(score?: FuzzyScore): score is [-100, 0] {
+	export function isDefault(score?: FilterFuzzyScore): score is [-100, 0] {
 		return !score || (score.length === 2 && score[0] === -100 && score[1] === 0);
 	}
 }
@@ -261,10 +261,10 @@ export abstract class FuzzyScoreOptions {
 }
 
 export interface FuzzyScorer {
-	(pattern: string, lowPattern: string, patternPos: number, word: string, lowWord: string, wordPos: number, options?: FuzzyScoreOptions): FuzzyScore | undefined;
+	(pattern: string, lowPattern: string, patternPos: number, word: string, lowWord: string, wordPos: number, options?: FuzzyScoreOptions): FilterFuzzyScore | undefined;
 }
 
-export function fuzzyScore(pattern: string, patternLow: string, patternStart: number, word: string, wordLow: string, wordStart: number, options: FuzzyScoreOptions = FuzzyScoreOptions.default): FuzzyScore | undefined {
+export function fuzzyScore(pattern: string, patternLow: string, patternStart: number, word: string, wordLow: string, wordStart: number, options: FuzzyScoreOptions = FuzzyScoreOptions.default): FilterFuzzyScore | undefined {
 
 	const patternLen = pattern.length > _maxLen ? _maxLen : pattern.length;
 	const wordLen = word.length > _maxLen ? _maxLen : word.length;
@@ -356,7 +356,7 @@ export function fuzzyScore(pattern: string, patternLow: string, patternStart: nu
 	row--;
 	column--;
 
-	const result: FuzzyScore = [_table[row][column], wordStart];
+	const result: FilterFuzzyScore = [_table[row][column], wordStart];
 
 	let backwardsDiagLength = 0;
 	let maxMatchColumn = 0;

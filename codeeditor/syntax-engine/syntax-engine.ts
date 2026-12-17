@@ -45,7 +45,7 @@ function errorMessage(error: Error) {
 let registryPromise: vsctm.Registry | null = null;
 const grammarPromises = new Map<
   string,
-  Promise<vsctm.IGrammar | undefined>
+  Promise<vsctm.IGrammar | null>
 >();
 
 // The scope a document is parsed with when the client doesn't name one.
@@ -58,7 +58,7 @@ function getRegistry(): vsctm.Registry {
     return registryPromise;
   }
   const wasmBin = fs.readFileSync(onigWasmPath).buffer;
-  const vscodeOnigurumaLib = oniguruma.loadWASM(wasmBin).then(() => {
+  const vscodeOnigurumaLib = oniguruma.loadWASM(wasmBin).then((): vsctm.IOnigLib => {
     return {
       createOnigScanner: (patterns) => new oniguruma.OnigScanner(patterns),
       createOnigString: (s) => new oniguruma.OnigString(s),
@@ -270,7 +270,7 @@ function getRegistry(): vsctm.Registry {
 // signature as malformed SFC markup.
 function getGrammar(
   scopeName: string = DEFAULT_SCOPE
-): Promise<vsctm.IGrammar | undefined> {
+): Promise<vsctm.IGrammar | null> {
   const cached = grammarPromises.get(scopeName);
   if (cached) {
     return cached;
@@ -281,10 +281,11 @@ function getGrammar(
   // REJECTS ("No grammar provided for <...>") when its loader returns
   // undefined, and an unhandled rejection kills the whole engine process
   // -- taking the highlighting of every other open tab with it. Turn it
-  // back into the undefined every caller here already handles.
+  // into the null loadGrammar() resolves to for a missing grammar, which
+  // every caller here already handles.
   const loaded = getRegistry()
     .loadGrammar(scopeName)
-    .catch(() => undefined);
+    .catch(() => null);
   grammarPromises.set(scopeName, loaded);
   return loaded;
 }

@@ -1,6 +1,6 @@
 import assert from 'assert';
 import { describe, it } from 'bun:test';
-import { compareItemsByFuzzyScore, FuzzyScore, FuzzyScore2, FuzzyScorerCache, IItemAccessor, IItemScore, pieceToQuery, prepareQuery, scoreFuzzy, scoreFuzzy2, scoreItemFuzzy } from './oracle.ts';
+import { compareItemsByFuzzyScore, type FuzzyScore, type FuzzyScore2, type FuzzyScorerCache, type IItemAccessor, type IItemScore, pieceToQuery, prepareQuery, scoreFuzzy, scoreFuzzy2, scoreItemFuzzy } from './oracle.ts';
 import { Schemas, basename, dirname, posix, sep, win32, isWindows, URI } from './shims.ts';
 
 class ResourceAccessorClass implements IItemAccessor<URI> {
