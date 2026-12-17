@@ -9,14 +9,14 @@
 // `let` / `const`. Both are reserved words.
 //
 //   * `tasklocal let`: once per task (task-local storage, cases_tasklocal.hz);
-//     `tasklocal const` is a constant; never atomic (H7239)
+//     `tasklocal const` is a constant; never atomic (H7251)
 //   * `global let`: once per process, so its type is atomic (an atomic
 //     primitive, an atomic array, a reference to an atomic struct), else
-//     H7247 (C199, docs/async-decisions.md S5-12)
+//     H7259 (C199, docs/async-decisions.md S5-12)
 //   * `global const`: once per process, a C global
-//   * what either holds must cross threads (H7238; the rule itself:
+//   * what either holds must cross threads (H7250; the rule itself:
 //     cases_crossing.hz)
-//   * `extern` or `comptime` with either keyword: H7232
+//   * `extern` or `comptime` with either keyword: H7244
 //   * on a local variable: a syntax error in both parsers
 //
 // The syntax itself, in both parsers, is pinned by src/Parser/Parser.test.ts.
@@ -87,14 +87,14 @@ fn main(): int { return 0; }
 
         // ── Rule 3: global let holds an atomic type ─────────────────────────
         notAtomic(s, "storage keywords: global let of a plain int", """
-global let counter: int = 0; // <- H7247
+global let counter: int = 0; // <- H7259
 
 fn main(): int { return 0; }
 """);
 
         notAtomic(s, "storage keywords: global let in a namespace", """
 namespace n {
-    global let counter: int = 0; // <- H7247
+    global let counter: int = 0; // <- H7259
 }
 
 fn main(): int { return 0; }
@@ -102,7 +102,7 @@ fn main(): int { return 0; }
 
         // A global nobody uses is still diagnosed: the declaration is the error.
         notAtomic(s, "storage keywords: an unused global let is still rejected", """
-global let unused: int = 1; // <- H7247
+global let unused: int = 1; // <- H7259
 
 fn main(): int {
     return 7;
@@ -110,13 +110,13 @@ fn main(): int {
 """);
 
         notAtomic(s, "storage keywords: global let of a plain array", """
-global let items: []int = []; // <- H7247
+global let items: []int = []; // <- H7259
 
 fn main(): int { return 0; }
 """);
 
         s.compileFails("storage keywords: an atomic tasklocal", """
-tasklocal let counter: atomic int = 0; // <- H7239
+tasklocal let counter: atomic int = 0; // <- H7251
 
 fn main(): int { return 0; }
 """, [
@@ -125,7 +125,7 @@ fn main(): int { return 0; }
         ]);
 
         s.compileFails("storage keywords: a global const that cannot cross threads", """
-global const make: () => int = () => 1; // <- H7238
+global const make: () => int = () => 1; // <- H7250
 
 fn main(): int { return make(); }
 """, [
@@ -167,25 +167,25 @@ fn main(): int {
 
         // ── Rule 4: extern and comptime ─────────────────────────────────────
         combination(s, "storage keywords: extern with global", """
-extern C global const code: int; // <- H7232
+extern C global const code: int; // <- H7244
 
 fn main(): int { return 0; }
 """);
 
         combination(s, "storage keywords: extern with tasklocal", """
-extern C tasklocal let code: int; // <- H7232
+extern C tasklocal let code: int; // <- H7244
 
 fn main(): int { return 0; }
 """);
 
         combination(s, "storage keywords: comptime with global", """
-global const comptime k = 3; // <- H7232
+global const comptime k = 3; // <- H7244
 
 fn main(): int { return 0; }
 """);
 
         combination(s, "storage keywords: comptime with tasklocal", """
-tasklocal let comptime k = 3; // <- H7232
+tasklocal let comptime k = 3; // <- H7244
 
 fn main(): int { return 0; }
 """);

@@ -41,7 +41,7 @@ fn sumTo(n: int): int {
 }
 
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     // The main thread waits for every other thread before the process ends
     // (C237); main's return value is the exit status.
     if args.length > 1 && args[1] == "late" {
@@ -154,7 +154,7 @@ fn main(): int {
     fmt.println(f"ends{ends}");
 
     let r = process.runCaptured(args[0], ["late"]);
-    fmt.println(f"late {r.exitCode} {lines(r.stdoutResult.trim())}");
+    fmt.println(f"late {r.exitCode} {lines((attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).trim())}");
     return 0;
 }
 """,
@@ -529,17 +529,17 @@ fn child(name: str): int {
 
 fn check(self: str, name: str, expect: str) {
     let r = process.runCaptured(self, ["child", name]);
-    let out = r.stdoutResult.trim();
+    let out = (attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).trim();
     if out.length > 0 {
-        fmt.println(f"{name} {r.exitCode} {r.stderrResult.contains(expect)} {out}");
+        fmt.println(f"{name} {r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains(expect)} {out}");
     }
     else {
-        fmt.println(f"{name} {r.exitCode} {r.stderrResult.contains(expect)}");
+        fmt.println(f"{name} {r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains(expect)}");
     }
 }
 
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 2 && args[1] == "child" {
         return child(args[2]);
     }
@@ -610,18 +610,18 @@ fn child(name: str): int {
 
 fn check(self: str, name: str, expect: str) {
     let r = process.runCaptured(self, ["child", name]);
-    let out = r.stdoutResult.trim();
-    let warned = r.stderrResult.contains("without yielding");
+    let out = (attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).trim();
+    let warned = (attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("without yielding");
     if out.length > 0 {
-        fmt.println(f"{name} {r.exitCode} {r.stderrResult.contains(expect)} {warned} {lines(out)}");
+        fmt.println(f"{name} {r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains(expect)} {warned} {lines(out)}");
     }
     else {
-        fmt.println(f"{name} {r.exitCode} {r.stderrResult.contains(expect)} {warned}");
+        fmt.println(f"{name} {r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains(expect)} {warned}");
     }
 }
 
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 2 && args[1] == "child" {
         return child(args[2]);
     }
@@ -917,7 +917,7 @@ fn main(): int {
             "threads: the profiler records every thread",
             """
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         let p = Profiler({ samplingRate: 0, memoryInstrumentation: false, memoryInstrumentationStacktraces: false });
         let ended = thread.spawn(() => {
@@ -960,7 +960,8 @@ fn main(): int {
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    for line in r.stdoutResult.split("\\n") {
+    let capturedOut = (attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") });
+    for line in capturedOut.split("\\n") {
         if line.startsWith("RESULT ") { fmt.println(line); }
     }
     fmt.println(f"{r.exitCode}");

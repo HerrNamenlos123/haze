@@ -519,17 +519,17 @@ fn child(name: str): int {
 
 fn check(self: str, name: str, expect: str) {
     let r = process.runCaptured(self, ["child", name]);
-    let out = r.stdoutResult.trim();
+    let out = (attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).trim();
     if out.length > 0 {
-        fmt.println(f"{name} {r.exitCode} {r.stderrResult.contains(expect)} {out}");
+        fmt.println(f"{name} {r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains(expect)} {out}");
     }
     else {
-        fmt.println(f"{name} {r.exitCode} {r.stderrResult.contains(expect)}");
+        fmt.println(f"{name} {r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains(expect)}");
     }
 }
 
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 2 && args[1] == "child" {
         return child(args[2]);
     }

@@ -8,10 +8,11 @@ type = "lib"
 
 [generator.build-tesselator]
 exec = "scripts/build-tesselator.hz"
-# The Rust sources, so changing them rebuilds the library.
+# The Rust sources and toolchain, so changing them rebuilds the library.
 inputs = [
     { module="this", dir="root", path="lyon/Cargo.toml" },
     { module="this", dir="root", path="lyon/src/lib.rs" },
+    { module="this", dir="root", path="lyon/rust-toolchain.toml" },
 ]
 outputs = [
     { module="this", dir="bin", path="include/tesselator.h" },

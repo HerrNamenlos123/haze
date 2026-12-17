@@ -1,0 +1,170 @@
+// Text that comes from outside the program. A str holds valid UTF-8 and
+// nothing else (hzstd_text.h); bytes from a file, a pipe, the clipboard or
+// a network message become text only through Bytes.decodeText(), which
+// every text read in the standard library uses with these options. Bytes
+// in another encoding (UTF-16, Latin-1) are read and written by
+// Bytes.decodeText(encoding) and Bytes.encodeText().
+
+/** How bytes from outside the program become text (Bytes.decodeText()). */
+export struct TextOptions {
+    // CRLF and a lone CR become LF, and a byte order mark (U+FEFF) at the
+    // start is dropped: text written on Windows reads like any other.
+    normalize: bool = true;
+    // Each sequence that is not UTF-8 becomes U+FFFD, the replacement
+    // character, instead of failing. Never the default: it loses data.
+    replaceInvalid: bool = false;
+}
+
+/** Why bytes are not text, or text cannot become bytes. */
+export enum TextError {
+    // Not valid UTF-8.
+    InvalidUtf8,
+    // Not valid UTF-16: a surrogate without its pair, or an odd byte at the
+    // end.
+    InvalidUtf16,
+    // The text holds a code point the encoding cannot write (Latin-1 holds
+    // only U+0000 to U+00FF).
+    Unencodable,
+}
+
+/**
+ * How text is written as bytes. A str is always UTF-8; the others are for
+ * bytes that come from or go to systems using them (Bytes.decodeText(),
+ * Bytes.encodeText()). Every app goes through these, never through its own
+ * conversion.
+ */
+export enum TextEncoding {
+    Utf8,
+    // UTF-16, the low byte of each 16-bit unit first: Windows' own text.
+    Utf16LE,
+    // UTF-16, the high byte first.
+    Utf16BE,
+    // ISO 8859-1: one byte per code point, U+0000 to U+00FF (old X11 text).
+    Latin1,
+}
+
+/** How text becomes bytes (Bytes.encodeText()). */
+export struct TextEncodeOptions {
+    // An LF that is not after a CR gets one: line ends as Windows writes
+    // them.
+    crlfLineEnds: bool = false;
+    // A code point the encoding cannot write becomes '?' instead of failing.
+    // Never the default: it loses data.
+    replaceUnencodable: bool = false;
+}
+
+/**
+ * Text that arrives in pieces: a pipe, a socket, a child's output. Bytes go
+ * in as they come, and every complete code point comes out at once. Only a
+ * code point cut between two pieces waits for the rest of its bytes.
+ *
+ * A read cuts between code points, not between characters: no read can
+ * know whether the next piece continues its last character (an accent, the
+ * second half of a flag), so a character's code points can come out in
+ * different reads. Each piece is valid text; joined, the pieces are the
+ * text with every character whole. Work on characters (split, search,
+ * count) after joining, e.g. on whole lines.
+ *
+ * With `options.normalize`, a CR goes out as LF at once, and an LF right
+ * after it (also at the start of the next piece) is dropped: CR LF is one
+ * line break.
+ *
+ * The decoding is Bytes.decodeText()'s with `options`; the byte order mark
+ * is dropped only at the start of the stream. Bytes that are not UTF-8
+ * (unless `options.replaceInvalid`): the text before them goes out first,
+ * then the decode that starts at them is `TextError.InvalidUtf8`, and they
+ * stay where they are: takePending() hands them out to be read on as bytes.
+ *
+ * @example
+ * let stream = TextStream {};
+ * let text = stream.decode(chunk);         // as the bytes come
+ * let rest = stream.decode(Bytes(), true); // at the end
+ */
+export ref struct TextStream {
+    options: TextOptions = {};
+    // Bytes that came in and did not go out as text yet.
+    _pending: Bytes | none = none;
+    // Some of the stream went out already (a BOM is only dropped before).
+    _started: bool = false;
+    // The last byte that went out was a CR (normalizing): an LF next is
+    // its CR LF's, already out.
+    _afterCr: bool = false;
+
+    /**
+     * Adds the stream's next bytes and returns the text that can go out now
+     * ("" when it all waits). `atEnd`: no more bytes will come, so
+     * everything goes out.
+     */
+    mut fn decode(bytes: Bytes, atEnd: bool = false): Result<str, TextError> {
+        let data = (this._pending ?? Bytes()).concat(bytes);
+        let normalize = this.options.normalize;
+        let replaceInvalid = this.options.replaceInvalid;
+        let atStart = !this._started;
+        let text = "";
+        let consumed = 0;
+        let invalidAt = -1;
+        let afterCr = this._afterCr;
+        // A single byte has no memory of its own to point at.
+        let single: u8 = 0;
+        let isSingle = false;
+        if let byte = data.singleByte {
+            single = byte;
+            isSingle = true;
+        }
+        __c__("""
+            const char *start = isSingle ? (const char*)&single : (const char*)data.basePtr + data.offset;
+            hzstd_text_stream_step_t step = hzstd_text_stream_decode(hzstd_make_heap_allocator(),
+                start, data.length, atStart, atEnd, normalize, replaceInvalid, afterCr);
+            text = step.text;
+            consumed = step.consumed;
+            invalidAt = step.invalid_offset;
+            afterCr = step.after_cr;
+            // A view of the single byte would point at this stack frame.
+            if (isSingle && text.length > 0 && text.data == start) {
+                text = hzstd_str_dup(text);
+            }
+        """);
+        if invalidAt == 0 {
+            this._pending = data;
+            return Result<str, TextError>.Err(TextError.InvalidUtf8);
+        }
+        if invalidAt > 0 {
+            // The text before the invalid bytes goes out first, whole (no
+            // invalid byte continues a code point); the next decode starts
+            // at them and fails. Two bytes at least, so never the single one.
+            __c__("""
+                hzstd_text_stream_step_t before = hzstd_text_stream_decode(hzstd_make_heap_allocator(),
+                    start, invalidAt, atStart, true, normalize, replaceInvalid, afterCr);
+                text = before.text;
+                afterCr = before.after_cr;
+            """);
+            this._pending = data.slice(invalidAt);
+            this._started = true;
+            this._afterCr = afterCr;
+            return Result<str, TextError>.Ok(text);
+        }
+        this._pending = data.slice(consumed);
+        if consumed > 0 {
+            this._started = true;
+            this._afterCr = afterCr;
+        }
+        return Result<str, TextError>.Ok(text);
+    }
+
+    /** The bytes that did not go out as text yet, taken out of the stream. */
+    mut fn takePending(): Bytes {
+        if let pending = this._pending {
+            this._pending = none;
+            return pending;
+        }
+        return Bytes();
+    }
+
+    /** How many bytes did not go out as text yet. */
+    fn pendingLength(): int {
+        if let pending = this._pending {
+            return pending.length;
+        }
+        return 0;
+    }
+}

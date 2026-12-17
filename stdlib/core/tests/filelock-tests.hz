@@ -16,7 +16,7 @@ fn check(name: str, ok: bool) {
 
 fn scratchDir(): str {
     let base = "/tmp";
-    if let dir = env.get("TMPDIR") {
+    if let dir = attempt { env.get("TMPDIR")?! } else { sys.panic("TMPDIR is not UTF-8 text") } {
         if dir.length > 0 { base = dir; }
     }
     return f"{base}/haze-filelock-tests-{sys.processId()}-{time.wallClockMs()}";
@@ -93,7 +93,7 @@ fn testInProcess(dir: str) {
 fn testChild(dir: str, how: str) {
     let path = f"{dir}/{how}.lock";
     let marker = f"{dir}/{how}.held";
-    let exe = sys.args()[0];
+    let exe = (attempt { attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") }?! } else { sys.panic("The command line is not UTF-8 text") })[0];
     if let child = process.spawn(exe, ["hold", path, marker, how]) {
         check(f"{how}: child took the lock", waitFor(marker, 10.0));
         let whileHeld = fs.tryLockFile(path);
@@ -121,7 +121,7 @@ fn testChild(dir: str, how: str) {
 fn testNotInherited(dir: str) {
     let path = f"{dir}/inherit.lock";
     if let lock = fs.tryLockFile(path) {
-        if let child = process.spawn(sys.args()[0], ["sleep"]) {
+        if let child = process.spawn((attempt { attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") }?! } else { sys.panic("The command line is not UTF-8 text") })[0], ["sleep"]) {
             lock.unlock();
             let again = fs.tryLockFile(path);
             check("a child started while holding does not keep the lock", again ? true : false);
@@ -152,7 +152,7 @@ fn cleanUp(dir: str) {
 }
 
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length == 2 && args[1] == "sleep" {
         time.sleep(3.0);
         return 0;

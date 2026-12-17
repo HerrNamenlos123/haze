@@ -79,6 +79,8 @@ fn toFFI(v: MultisampleState): ffi.WGPUMultisampleState :: final {
 export struct PipelineLayoutDescriptor {
     debugLabel?: str;
     bindGroupLayouts: [](BindGroupLayout);
+    // Bytes of immediate data (push constants) the pipelines may use.
+    immediateSize: u32 = 0;
 }
 
 fn fromFFI(v: ffi.WGPUPipelineLayoutDescriptor): PipelineLayoutDescriptor :: final {
@@ -87,6 +89,7 @@ fn fromFFI(v: ffi.WGPUPipelineLayoutDescriptor): PipelineLayoutDescriptor :: fin
     return {
         debugLabel: fromOptionalFFI(v.label),
         bindGroupLayouts: arrayFromFFI<BindGroupLayout, mut ffi.WGPUBindGroupLayoutImpl>(v.bindGroupLayoutCount, c),
+        immediateSize: v.immediateSize,
     };
 }
 
@@ -97,5 +100,6 @@ fn toFFI(v: PipelineLayoutDescriptor): ffi.WGPUPipelineLayoutDescriptor :: final
         label: toOptionalFFI(v.debugLabel),
         bindGroupLayoutCount: layouts.length,
         bindGroupLayouts: layouts.data,
+        immediateSize: v.immediateSize,
     };
 }

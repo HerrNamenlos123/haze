@@ -5,6 +5,7 @@
 #include "../include/hzstd_memory.h"
 #include "../include/hzstd_runtime.h"
 #include "../include/hzstd_string.h"
+#include "../include/hzstd_text.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -12,6 +13,34 @@
 #include <pcre2.h>
 
 static pcre2_code **__hz_compiled_regexes;
+
+/* Every str is UTF-8 text and every regex is compiled in UTF mode, without \C
+   (tools/regex-compiler compiles the static ones the same way), so a match
+   never splits a code point. It can split a character: PCRE2 matches code
+   points (`e` matches the e of e + U+0301; `\X` matches one character).
+   PCRE2 checks the text the first time a call matches it; the repeated
+   matches of findAll and replace skip that check, which would read the rest
+   of the text again every time. Text that fails it is a str holding bytes
+   that are not UTF-8, which never happens: panic. */
+#define HZSTD_REGEX_OPTIONS (PCRE2_UTF | PCRE2_NEVER_BACKSLASH_C)
+
+static int regex_match_at(const pcre2_code *code, hzstd_str_t text,
+                          size_t offset, hzstd_bool_t checked,
+                          pcre2_match_data *md) {
+  int rc = pcre2_match(code, (PCRE2_SPTR)text.data, text.length, offset,
+                       checked ? PCRE2_NO_UTF_CHECK : 0, md, NULL);
+  if (rc <= PCRE2_ERROR_UTF8_ERR1 && rc >= PCRE2_ERROR_UTF8_ERR21) {
+    hzstd_panic_fmt("A regex was matched against a str that is not UTF-8 text");
+  }
+  return rc;
+}
+
+/* Where the search goes on after an empty match at `offset` (a match ends
+   between code points): the next code point, as PCRE2 itself steps in UTF
+   mode. */
+static size_t regex_after_empty_match(hzstd_str_t text, size_t offset, const char *operation) {
+  return (size_t)hzstd_text_next_code_point_offset(text, (hzstd_int_t)offset, operation);
+}
 
 void hzstd_regex_init_table(hzstd_regex_blob_t *table, size_t table_count) {
   /* index 0 may be unused, but we don't assume anything */
@@ -41,7 +70,7 @@ void hzstd_regex_init_table(hzstd_regex_blob_t *table, size_t table_count) {
 
 hzstd_regex_runtime_compile_result_t
 hzstd_regex_runtime_compile(hzstd_str_t pattern, hzstd_str_t flags) {
-  uint32_t options = 0;
+  uint32_t options = HZSTD_REGEX_OPTIONS;
 
   /* ---- flag parsing ---- */
   for (size_t i = 0; i < flags.length; ++i) {
@@ -55,8 +84,7 @@ hzstd_regex_runtime_compile(hzstd_str_t pattern, hzstd_str_t flags) {
     case 's':
       options |= PCRE2_DOTALL;
       break;
-    case 'u':
-      options |= PCRE2_UTF;
+    case 'u': /* every regex is UTF; still accepted */
       break;
     case 'g': /* iteration semantics, ignored */
       break;
@@ -83,7 +111,7 @@ hzstd_regex_runtime_compile(hzstd_str_t pattern, hzstd_str_t flags) {
 
     hzstd_str_t error;
     if (len > 0) {
-      error = HZSTD_STRING((const char *)buffer, (size_t)len);
+      error = hzstd_str_dup(HZSTD_STRING((const char *)buffer, (size_t)len));
     } else {
       error = HZSTD_STRING_FROM_CSTR("regex compilation failed");
     }
@@ -118,8 +146,7 @@ hzstd_bool_t hzstd_regex_match(hzstd_regex_t regex, hzstd_str_t text) {
 
   pcre2_match_data *md = pcre2_match_data_create_from_pattern(code, NULL);
 
-  int rc =
-      pcre2_match(code, (PCRE2_SPTR)text.data, text.length, 0, 0, md, NULL);
+  int rc = regex_match_at(code, text, 0, false, md);
 
   pcre2_match_data_free(md);
   return rc >= 0;
@@ -140,8 +167,7 @@ hzstd_regex_find_one_result_t hzstd_regex_find(hzstd_allocator_t allocator,
   pcre2_code *code = (pcre2_code *)regex.blob->code;
   pcre2_match_data *md = pcre2_match_data_create_from_pattern(code, NULL);
 
-  int rc =
-      pcre2_match(code, (PCRE2_SPTR)text.data, text.length, 0, 0, md, NULL);
+  int rc = regex_match_at(code, text, 0, false, md);
 
   if (rc >= 0) {
     PCRE2_SIZE *ovec = pcre2_get_ovector_pointer(md);
@@ -216,8 +242,10 @@ static size_t hzstd_regex_replace_walk(pcre2_code *code, hzstd_str_t text, hzstd
   size_t length = 0;
   size_t offset = 0;
   size_t last_end = 0;
+  hzstd_bool_t checked = false;
   for (;;) {
-    int rc = pcre2_match(code, (PCRE2_SPTR)text.data, text.length, offset, 0, md, NULL);
+    int rc = regex_match_at(code, text, offset, checked, md);
+    checked = true;
     if (rc < 0) {
       break;
     }
@@ -235,7 +263,7 @@ static size_t hzstd_regex_replace_walk(pcre2_code *code, hzstd_str_t text, hzstd
     // A zero-length match moves on by one, or ends the walk at the end.
     if (start == end) {
       if (offset < text.length) {
-        offset++;
+        offset = regex_after_empty_match(text, offset, "regex.replace");
       }
       else {
         break;
@@ -288,10 +316,11 @@ hzstd_regex_find_all(hzstd_allocator_t allocator, hzstd_regex_t regex,
   pcre2_pattern_info(code, PCRE2_INFO_CAPTURECOUNT, &group_count);
 
   size_t offset = 0;
+  hzstd_bool_t checked = false;
 
   while (offset <= text.length) {
-    int rc = pcre2_match(code, (PCRE2_SPTR)text.data, text.length, offset, 0,
-                         md, NULL);
+    int rc = regex_match_at(code, text, offset, checked, md);
+    checked = true;
 
     if (rc < 0) {
       break;
@@ -360,7 +389,7 @@ hzstd_regex_find_all(hzstd_allocator_t allocator, hzstd_regex_t regex,
     /* ---- advance offset ---- */
     if (match.span.start == match.span.end) {
       if (offset < text.length) {
-        offset++;
+        offset = regex_after_empty_match(text, offset, "regex.findAll");
       } else {
         break;
       }

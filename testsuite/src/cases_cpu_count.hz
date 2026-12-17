@@ -95,13 +95,13 @@ fn show(label: str, value: str) {
 fn under(exe: str, quota: str, mode: str): str {
     let r = process.runCaptured("systemd-run", ["--user", "--scope", "--quiet", "-p", "Delegate=yes", "-p", f"CPUQuota={quota}", exe, "child", mode]);
     if r.exitCode != 0 {
-        return f"exit {r.exitCode}: {r.stdoutResult} {r.stderrResult}";
+        return f"exit {r.exitCode}: {(attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") })} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") })}";
     }
-    return r.stdoutResult;
+    return (attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") });
 }
 
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 2 && args[1] == "child" {
         return child(args[2]);
     }
@@ -129,7 +129,7 @@ __c__("static hzstd_int_t hz_t_limit(hzstd_str_t dir) { char root[4096]; char cg
 extern C fn hz_t_limit(dir: str): int :: final;
 
 fn workPath(name: str): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if dir is str {
         return f"{dir}/{name}";
     }

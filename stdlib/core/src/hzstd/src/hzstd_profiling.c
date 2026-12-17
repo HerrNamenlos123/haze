@@ -2458,6 +2458,10 @@ typedef struct {
   // the current sequence's rows begin, backfilled with its end address once
   // the end_sequence row is seen.
   size_t sequence_start;
+  // The current sequence's first address, of any row (also one left out for
+  // its path), and whether it has one yet.
+  uint64_t sequence_low;
+  bool sequence_has_row;
   // The current unit's file paths by file index, resolved once per unit (an
   // empty one could not be resolved: its rows are left out).
   hzstd_str_t *paths;
@@ -2468,11 +2472,23 @@ static int hzstd_profiling_dwarf_add_row(void *user, const dwarfline_row *row)
 {
   hzstd_profiling_line_builder_t *b = user;
   if (row->flags & DWARFLINE_END_SEQUENCE) {
+    // A sequence that does not start below its end states no code: the line
+    // program of a function the linker dropped, pointed at the tombstone -1
+    // (stdlib/core/haze.toml), so that its addresses wrap around below its
+    // start. LLVM's readers drop such a sequence too (Sequence::isValid).
+    if (!b->sequence_has_row || b->sequence_low >= row->address) {
+      b->count = b->sequence_start;
+    }
     for (size_t k = b->sequence_start; k < b->count; k++) {
       b->lines[k].sequence_end = row->address;
     }
     b->sequence_start = b->count;
+    b->sequence_has_row = false;
     return 0;
+  }
+  if (!b->sequence_has_row) {
+    b->sequence_low = row->address;
+    b->sequence_has_row = true;
   }
   if (row->file >= b->path_count || b->paths[row->file].length == 0) {
     return 0;
@@ -2532,10 +2548,11 @@ static void hzstd_profiling_dwarf_build_line_table(void)
         char path[4096];
         size_t length;
         b.paths[i] = dwarfline_file_path(&sections, &unit, i, path, sizeof(path), &length) == DWARFLINE_OK
-                         ? hzstd_str_from_cstr_dup(b.allocator, path)
+                         ? hzstd_str_from_shown_cstr(b.allocator, path)
                          : HZSTD_STRING(NULL, 0);
       }
       b.sequence_start = b.count;
+      b.sequence_has_row = false;
       dwarfline_run(&sections, &unit, hzstd_profiling_dwarf_add_row, &b);
       offset = unit.next_offset;
     }
@@ -3040,7 +3057,7 @@ static hzstd_profiling_frame_t hzstd_profiling_resolve_frame(void *address, bool
   if (fastRawName != NULL) {
     hzstd_demangle_result_t demangled = hzstd_demangle(allocator, fastRawName);
     name = demangled.success ? hzstd_demangle_display(allocator, &demangled)
-                             : hzstd_str_from_cstr_dup(allocator, (char *)fastRawName);
+                             : hzstd_str_from_shown_cstr(allocator, fastRawName);
   }
   else {
     char rawName[4096];
@@ -3048,7 +3065,7 @@ static hzstd_profiling_frame_t hzstd_profiling_resolve_frame(void *address, bool
     if (hzstd_profiling_safe_get_proc_name_by_ip((unw_word_t)lookupAddress, rawName, sizeof(rawName), &offset) == 0) {
       hzstd_demangle_result_t demangled = hzstd_demangle(allocator, rawName);
       name = demangled.success ? hzstd_demangle_display(allocator, &demangled)
-                               : hzstd_str_from_cstr_dup(allocator, rawName);
+                               : hzstd_str_from_shown_cstr(allocator, rawName);
     }
   }
 

@@ -60,7 +60,13 @@ fn round(usagePath: str, configPath: str): Result<claude_usage.CacheWrite, str> 
 
 fn main(): int {
     let once = false;
-    for arg in sys.args() {
+    let args = sys.args();
+    if !args {
+        fmt.println("claude-usage-sync: the command line is not UTF-8 text");
+        return 2;
+    }
+    let commandLine: []str = args;
+    for arg in commandLine {
         if arg == "--once" {
             once = true;
         }

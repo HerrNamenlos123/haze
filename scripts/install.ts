@@ -213,6 +213,8 @@ function compileCompiler(stagingBin: string): void {
       "--production",
       "--compile",
       "./src/main.ts",
+      // The language server's analysis thread (src/Lsp/Server.ts).
+      "./src/Lsp/AnalysisWorker.ts",
       "--outfile",
       stagingBin,
     ],

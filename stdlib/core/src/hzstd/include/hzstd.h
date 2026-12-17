@@ -16,6 +16,7 @@
 #include "hzstd_regex.h"
 #include "hzstd_runtime.h"
 #include "hzstd_source_location.h"
+#include "hzstd_text.h"
 #include "hzstd_utils.h"
 #include "json/hzstd_json.h"
 

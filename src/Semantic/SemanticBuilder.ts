@@ -812,11 +812,13 @@ export class SemanticBuilder {
     const chosenOverloadId = this.sr.e.FunctionOverloadChoose(
       symbolId,
       [],
-      sourceloc
+      sourceloc,
+      [],
+      null
     );
 
-    // Elaborate the namespace, so it can be found in the cache immediately after
-    this.sr.e.elaborateNamespace(fmtNsDef.typeDef);
+    // The namespace's identity, so its cache entry exists right after.
+    this.sr.e.namespaceIdentity(fmtNsDef.typeDef);
 
     let elaboratedNsContext = null as Semantic.ElaborationContext | null;
     for (const cache of this.sr.elaboratedNamespaceSymbols) {
@@ -896,7 +898,9 @@ export class SemanticBuilder {
     const chosenOverloadId = this.sr.e.FunctionOverloadChoose(
       symbolId,
       [],
-      sourceloc
+      sourceloc,
+      [],
+      null
     );
 
     let elaboratedNsContext = null as Semantic.ElaborationContext | null;
@@ -1183,6 +1187,19 @@ export class SemanticBuilder {
             this.sr.typeUseNodes.get(this.sr.e.resolveAlias(struct.clonedType))
               .type
           );
+        }
+
+        // An element of a tuple: like an array element, the whole value
+        // depends on what is written (tuples keep no per-element deps).
+        if (struct.variant === Semantic.ENode.TupleDatatype) {
+          lhs.instanceIds.forEach((id) => {
+            Semantic.addInstanceDeps(
+              this.sr.e.currentContext.instanceDeps,
+              id,
+              dependencies
+            );
+          });
+          return Semantic.WriteResult.empty();
         }
 
         assert(struct.variant === Semantic.ENode.StructDatatype);
@@ -1480,6 +1497,14 @@ export class SemanticBuilder {
           dependsOn.add(d);
         });
       }
+    } else if (typeDef.variant === Semantic.ENode.TupleDatatype) {
+      // An element of a tuple (docs/tuples.md). Tuples keep no per-element
+      // instance dependencies, so an element depends on everything the
+      // tuple does.
+      assert(
+        typeDef.elements.some((_, i) => Semantic.tupleElementName(i) === name)
+      );
+      expr.instanceIds.forEach((d) => dependsOn.add(d));
     } else if (
       typeDef.variant === Semantic.ENode.PrimitiveDatatype &&
       typeDef.primitive === EPrimitive.str &&

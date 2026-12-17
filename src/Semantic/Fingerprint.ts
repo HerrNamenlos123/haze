@@ -420,12 +420,29 @@ function computeTypeDefFingerprintUncached(
     }
 
     case Semantic.ENode.FixedArrayDatatype: {
+      if (def.lengthParameter !== null) {
+        throw new InternalError(
+          "T.fingerprint reached a fixed array whose length is still a generic parameter"
+        );
+      }
       let state = fnv1a64FoldString(fnv1a64Init(), "FixedArray");
       state = fnv1a64FoldBigint(
         state,
         computeTypeUseFingerprint(sr, def.datatype)
       );
       state = fnv1a64FoldBigint(state, def.length);
+      return state;
+    }
+
+    case Semantic.ENode.TupleDatatype: {
+      let state = fnv1a64FoldString(fnv1a64Init(), "Tuple");
+      state = fnv1a64FoldBigint(state, BigInt(def.elements.length));
+      for (const element of def.elements) {
+        state = fnv1a64FoldBigint(
+          state,
+          computeTypeUseFingerprint(sr, element)
+        );
+      }
       return state;
     }
 

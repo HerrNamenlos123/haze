@@ -17,8 +17,16 @@ namespace cases_fs_unicode_paths {
         s.run(
             "fs and process: paths and arguments outside every ANSI code page",
             """
+// The text, or a panic when the bytes are not UTF-8.
+fn textOf(text: Result<str, TextError>): str {
+    if !text {
+        sys.panic("not UTF-8");
+    }
+    return text;
+}
+
 fn workDir(): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if !dir {
         sys.panic("HAZE_TEST_WORKDIR is not set. Run the suite via scripts/run-tests.sh.");
     }
@@ -81,11 +89,14 @@ fn streamRead(path: str): str {
     }
     let text = reader.text();
     reader.close();
-    return text;
+    if !text {
+        return "<not text>";
+    }
+    return text as str;
 }
 
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 2 && args[1] == "child" {
         fmt.println(args[2]);
         fmt.println(realOf("."));
@@ -109,8 +120,7 @@ fn main(): int {
     let head = fs.readHead(file, 6);
     let headText = "<unreadable>";
     if head {
-        let text: str = head;
-        headText = text;
+        headText = (head as Bytes).string();
     }
     fmt.println(f"readHead: {headText}");
 
@@ -142,7 +152,9 @@ fn main(): int {
     if listed {
         let entries: []fs.DirEntry = listed;
         for entry in entries {
-            names.push(entry.name);
+            if let name = entry.name {
+                names.push(name);
+            }
         }
     }
     let expected: []str = ["fïlé 日本.txt", "nëu 日本.txt", "verschoben 日本.txt", "ördner 日本", "ördner kopie"];
@@ -182,7 +194,7 @@ fn main(): int {
     fmt.println(f"removeFile: {removed}, left: {present(moved)}");
 
     let r = process.runCaptured(args[0], ["child", "ärgument 日本 ✓"], { cwd: base });
-    let lines = r.stdoutResult.split("\\n");
+    let lines = textOf(r.stdoutText()).split("\\n");
     fmt.println(f"child: {r.exitCode} {lines[0].trim()}, its working directory: {lines[1].trim() == realOf(base)}");
     return 0;
 }

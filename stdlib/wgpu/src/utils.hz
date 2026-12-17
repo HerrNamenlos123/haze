@@ -22,9 +22,7 @@ fn fromOptionalFFI(view: ffi.WGPUStringView): str | none :: final {
         let available = false;
         __c__("available = view.data != NULL;");
         if available {
-            let text = "";
-            __c__("text = hzstd_str_dup(HZSTD_STRING(view.data, view.length));");
-            return text;
+            return fromFFI(view);
         }
         else {
             return none;
@@ -41,10 +39,19 @@ fn toFFI(text: str): ffi.WGPUStringView :: final {
     };
 }
 
+// A copy of a string from WebGPU: a label, or text from the driver (adapter
+// info, error messages), shown with whatever is not UTF-8 as U+FFFD.
+// WGPU_STRLEN as the length means the text ends at a NUL.
 fn fromFFI(view: ffi.WGPUStringView): str :: final {
     do unsafe {
         let text = "";
-        __c__("text = hzstd_str_dup(HZSTD_STRING(view.data, view.length));");
+        __c__("""
+            if (view.data != NULL) {
+                size_t length = view.length == WGPU_STRLEN ? strlen(view.data) : view.length;
+                hzstd_text_decode_result_t decoded = hzstd_text_decode(hzstd_make_heap_allocator(), view.data, (hzstd_int_t)length, false, false, true);
+                text = decoded.text.data == view.data ? hzstd_str_dup(decoded.text) : decoded.text;
+            }
+        """);
         return text;
     };
 }

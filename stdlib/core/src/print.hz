@@ -132,14 +132,45 @@ namespace fmt {
                 }
             }
         }
+        else if comptime T.category == meta.TypeCategory.Tuple {
+            format_to(writer, "(", {});
+            for comptime Element, i in T.elements {
+                // This str handling is not enough, we need to carry flags through,
+                // because if the str is wrapped in any other element like reactive or union, it would still 
+                // get printed without quotes.
+                if comptime Element is str {
+                    // TODO: This is actually incorrect for escape characters and we would have to preformat each element
+                    // and use string escaping to make it correct
+                    format_to(writer, "\"", {});
+                    format_to_proxy<Element>(writer, value[i], args);
+                    format_to(writer, "\"", {});
+                }
+                else {
+                    format_to_proxy<Element>(writer, value[i], args);
+                }
+                // No trailing comma. Except when there is only one element.
+                if i != T.elements.length - 1 || T.elements.length == 1 {
+                    format_to(writer, ", ", {});
+                }
+            }
+            format_to(writer, ")", {});
+        }
         else if comptime T.category == meta.TypeCategory.Array || T.category == meta.TypeCategory.DynamicArray {
             format_to_proxy<str>(writer, "[", {});
             for element, i in value {
-                // TODO: This is actually incorrect for escape characters and we would have to preformat each element
-                // and use string escaping to make it correct
-                format_to_proxy<str>(writer, "\"", {});
-                format_to_proxy<T.elementType>(writer, element, args);
-                format_to_proxy<str>(writer, "\"", {});
+                // This str handling is not enough, we need to carry flags through,
+                // because if the str is wrapped in any other element like reactive or union, it would still 
+                // get printed without quotes.
+                if comptime element is str {
+                    // TODO: This is actually incorrect for escape characters and we would have to preformat each element
+                    // and use string escaping to make it correct
+                    format_to(writer, "\"", {});
+                    format_to(writer, element, args);
+                    format_to(writer, "\"", {});
+                }
+                else {
+                    format_to_proxy<T.elementType>(writer, element, args);
+                }
                 if i != value.length - 1 {
                     format_to_proxy<str>(writer, ", ", {});
                 }
@@ -224,6 +255,42 @@ namespace fmt {
         let num = 0;
         __c__("num = value;");
         format_to(writer, num, args);
+    }
+
+    export fn format_to(writer: mut stackref ByteBuffer, value: TextError, args: FormatArgs) {
+        if value == TextError.InvalidUtf8 {
+            format_to(writer, "InvalidUtf8", args);
+            return;
+        }
+        if value == TextError.InvalidUtf16 {
+            format_to(writer, "InvalidUtf16", args);
+            return;
+        }
+        if value == TextError.Unencodable {
+            format_to(writer, "Unencodable", args);
+            return;
+        }
+        sys.panic("format_to: a TextError without a name");
+    }
+
+    export fn format_to(writer: mut stackref ByteBuffer, value: TextEncoding, args: FormatArgs) {
+        if value == TextEncoding.Utf8 {
+            format_to(writer, "Utf8", args);
+            return;
+        }
+        if value == TextEncoding.Utf16LE {
+            format_to(writer, "Utf16LE", args);
+            return;
+        }
+        if value == TextEncoding.Utf16BE {
+            format_to(writer, "Utf16BE", args);
+            return;
+        }
+        if value == TextEncoding.Latin1 {
+            format_to(writer, "Latin1", args);
+            return;
+        }
+        sys.panic("format_to: a TextEncoding without a name");
     }
 
     export fn format_to(writer: mut stackref ByteBuffer, value: none, args: FormatArgs) {

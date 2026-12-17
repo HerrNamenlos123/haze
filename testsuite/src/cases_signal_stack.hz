@@ -47,13 +47,13 @@ fn main(): int {
             "runtime: hzstd_panic_fmt prints the arguments it is given",
             """
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         do unsafe { __c__("hzstd_panic_fmt(\\"value %d and %s\\", 42, \\"forty-two\\");"); };
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    let formatted = r.stderrResult.contains("value 42 and forty-two");
+    let formatted = (attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("value 42 and forty-two");
     fmt.println(f"{r.exitCode} {formatted}");
     return 0;
 }

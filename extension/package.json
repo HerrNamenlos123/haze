@@ -38,10 +38,74 @@
     ],
     "commands": [
       {
+        "command": "haze.startServer",
+        "title": "Start Language Server",
+        "category": "Haze"
+      },
+      {
+        "command": "haze.stopServer",
+        "title": "Stop Language Server",
+        "category": "Haze"
+      },
+      {
         "command": "haze.restartServer",
-        "title": "Haze: Restart Language Server"
+        "title": "Restart Language Server",
+        "category": "Haze"
+      },
+      {
+        "command": "haze.showOutput",
+        "title": "Show Language Server Output",
+        "category": "Haze"
+      },
+      {
+        "command": "haze.serverActions",
+        "title": "Language Server Actions",
+        "category": "Haze"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "Haze",
+      "properties": {
+        "haze.server.command": {
+          "type": "string",
+          "default": "haze",
+          "description": "Executable that runs the language server.",
+          "scope": "machine-overridable"
+        },
+        "haze.server.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "lsp"
+          ],
+          "description": "Arguments for the server command.",
+          "scope": "machine-overridable"
+        },
+        "haze.server.cwd": {
+          "type": "string",
+          "default": "",
+          "description": "Working directory for the server command. Empty: VS Code's.",
+          "scope": "machine-overridable"
+        },
+        "haze.server.autoStart": {
+          "type": "boolean",
+          "default": true,
+          "description": "Start the language server when a Haze file opens."
+        },
+        "haze.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Log the messages between VS Code and the language server to its output."
+        }
+      }
+    }
   },
   "engines": {
     "vscode": "^1.85.0"

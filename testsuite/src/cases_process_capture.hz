@@ -14,13 +14,13 @@ namespace cases_process_capture {
             """
 __c__("#include <stdio.h>\nstatic void write_both(void) { static char out[1000], err[1000]; for (int i = 0; i < 1000; i++) { out[i] = 'o'; err[i] = 'e'; } for (int i = 0; i < 300; i++) { fwrite(out, 1, sizeof(out), stdout); fwrite(err, 1, sizeof(err), stderr); } fflush(stdout); fflush(stderr); }");
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         do unsafe { __c__("write_both();"); };
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    fmt.println(f"{r.exitCode} {r.stdoutResult.length} {r.stderrResult.length}");
+    fmt.println(f"{r.exitCode} {r.stdoutBinary().length} {r.stderrBinary().length}");
     return 0;
 }
 """,

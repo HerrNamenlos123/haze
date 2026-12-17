@@ -19,6 +19,7 @@ fn toFFI(v: VertexAttribute): ffi.WGPUVertexAttribute :: final {
     assert(v.offset >= u64.min && v.offset <= u64.max);
     assert(v.shaderLocation >= u32.min && v.shaderLocation <= u32.max);
     return ffi.WGPUVertexAttribute {
+        nextInChain: none,
         format: toFFI(v.format),
         offset: v.offset,
         shaderLocation: v.shaderLocation,

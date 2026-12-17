@@ -1,8 +1,8 @@
 // ============================================================================
-// sys.stdin(): InputPipe.read and readLine.
+// sys.stdin(): InputPipe.readBinary and readLineText.
 //
-// read(n) gives the next n bytes as they are (NUL and CR kept), fewer only at
-// the end of the input. readLine gives a line without its "\n" or "\r\n",
+// readBinary(n) gives the next n bytes as they are (NUL and CR kept), fewer
+// only at the end of the input. readLineText gives a line without its "\n" or "\r\n",
 // "" for an empty line, the last line also without a "\n", and none once the
 // input has ended. The two share one buffer, so a line can announce how many
 // raw bytes follow (the native parser's TEXT request). The program points
@@ -14,7 +14,7 @@ namespace cases_stdin {
     export fn register(s: mut testsuite.Suite) {
 
         s.run(
-            "stdin: read and readLine, mixed, over CRLF, long lines and the end of the input",
+            "stdin: readBinary and readLineText, mixed, over CRLF, long lines and the end of the input",
             """
 __c__("#include <stdio.h>");
 __c__("#include <string.h>");
@@ -29,7 +29,7 @@ void hz_t_stdin_from(hzstd_str_t path) {
 extern C fn hz_t_stdin_from(path: str): void :: final;
 
 fn workPath(name: str): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if dir is str {
         return f"{dir}/{name}";
     }
@@ -37,8 +37,9 @@ fn workPath(name: str): str {
 }
 
 
-fn show(value: str | none): str {
-    if let text = value {
+fn show(value: Result<str | none, TextError>): str {
+    let line = attempt { value?! } else { sys.panic("the line is not UTF-8 text") };
+    if let text = line {
         return f"'{text}' ({text.length})";
     }
     return "none";
@@ -65,19 +66,19 @@ fn main(): int {
     hz_t_stdin_from(path);
 
     let input = sys.stdin();
-    fmt.println(f"line: {show(input.readLine())}");
-    fmt.println(f"empty line: {show(input.readLine())}");
-    fmt.println(f"header: {show(input.readLine())}");
-    let raw = input.read(7);
-    fmt.println(f"7 raw bytes: {raw.length}, NUL kept {raw[2] == 0}, CR kept {raw[3] == 13}, then {raw.slice(5)}");
-    let longLine = input.readLine();
+    fmt.println(f"line: {show(input.readLineText())}");
+    fmt.println(f"empty line: {show(input.readLineText())}");
+    fmt.println(f"header: {show(input.readLineText())}");
+    let raw = input.readBinary(7);
+    fmt.println(f"7 raw bytes: {raw.length}, NUL kept {raw[2] == 0}, CR kept {raw[3] == 13}, then {raw.slice(5).string()}");
+    let longLine = attempt { input.readLineText()?! } else { sys.panic("the line is not UTF-8 text") };
     if let l = longLine {
         fmt.println(f"rest of that line: {l.length} bytes, starts with {l.slice(0, 2)}");
     }
-    fmt.println(f"last line: {show(input.readLine())}");
-    fmt.println(f"after the end: {show(input.readLine())}");
-    fmt.println(f"read after the end: {show(input.read(3))}");
-    fmt.println(f"read 0: {show(input.read(0))}");
+    fmt.println(f"last line: {show(input.readLineText())}");
+    fmt.println(f"after the end: {show(input.readLineText())}");
+    fmt.println(f"read after the end: {input.readBinary(3).length} bytes");
+    fmt.println(f"read 0: {input.readBinary(0).length} bytes");
     return 0;
 }
 """,
@@ -89,8 +90,8 @@ header: 'TEXT 7 x' (8)
 rest of that line: 300 bytes, starts with aa
 last line: 'last, no newline' (16)
 after the end: none
-read after the end: '' (0)
-read 0: '' (0)
+read after the end: 0 bytes
+read 0: 0 bytes
 """);
 
     }

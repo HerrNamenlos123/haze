@@ -1,0 +1,51 @@
+
+// A string literal reaches C as exactly its UTF-8 bytes. Every byte that is
+// not printable ASCII is a 3-digit octal escape (CodeGenerator.ts,
+// C_BYTE_SPELLING), shared with embedded files.
+//
+// Regressions it pins (2026-12-05): escapeStringForC wrote a NUL as `\0`, so
+// `"\0001"` reached C as `"\01"`, the single byte 0x01; it wrote other control
+// characters and DEL as `\u000b`-style names, which C refuses below U+00A0;
+// it left `?` alone, so `??=` was the trigraph `#` under -std=c11.
+
+namespace cases_c_string_literals {
+    export fn register(s: mut testsuite.Suite) {
+        s.run(
+            "C string literals: NUL before a digit, control bytes, trigraphs, UTF-8",
+            """
+fn hex(s: str): str {
+    let digits = "0123456789abcdef";
+    let bytes = Bytes(s);
+    let buffer = ByteBuffer();
+    for (let i = 0; i < bytes.length; i++) {
+        let v = bytes[i] as int;
+        buffer.push(digits[v / 16]);
+        buffer.push(digits[v % 16]);
+    }
+    buffer.commit();
+    return buffer.cloneString();
+}
+
+fn main(): int {
+    let n = 7;
+    fmt.println(hex("a\\x001"));
+    fmt.println(hex("\\0001"));
+    fmt.println(hex("\\x0b\\x7f\\x1b\\x01"));
+    fmt.println(hex("??=??/??("));
+    fmt.println(hex("\\xc3\\xa9\\u00e9é"));
+    fmt.println(hex("\\U0001F600"));
+    fmt.println(hex(f"\\x0b{n}??="));
+    return 0;
+}
+""",
+            """
+610031
+0031
+0b7f1b01
+3f3f3d3f3f2f3f3f28
+c3a9c3a9c3a9
+f09f9880
+0b373f3f3d
+""");
+    }
+}

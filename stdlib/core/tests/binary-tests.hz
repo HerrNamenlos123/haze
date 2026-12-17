@@ -15,6 +15,14 @@ fn check(name: str, ok: bool) {
     }
 }
 
+// What readStr read, or a marker when it was not text.
+fn text(read: Result<str, TextError>): str {
+    if !read {
+        return "<not text>";
+    }
+    return read;
+}
+
 // A real literal as an f64: comparisons need both sides of one type.
 fn f(x: real): f64 {
     return x;
@@ -127,7 +135,7 @@ fn testPatchAndMeasure() {
     let r = BinaryReader(b.bytes());
     let size = r.readU32();
     check("patched size", size == 7);
-    check("patched payload", r.readStr(size as int) == "payload");
+    check("patched payload", text(r.readStr(size as int)) == "payload");
 
     let m = ByteBuffer.measuring();
     m.pushU16(1);
@@ -182,7 +190,7 @@ fn testOverrun() {
     check("u32 past the end reads 0", r.readU32() == 0);
     check("overrun remembered where it started", r.overran() && r.overrunAt() == 4);
     check("moved to the end", r.atEnd() && r.position() == 6);
-    check("later reads fit nothing", r.readU8() == 0 && r.readStr(1) == "" && r.readBytes(1).length == 0);
+    check("later reads fit nothing", r.readU8() == 0 && text(r.readStr(1)) == "" && r.readBytes(1).length == 0);
     check("first overrun is kept", r.overrunAt() == 4);
 
     let s = BinaryReader(Bytes("abc"));
@@ -192,7 +200,7 @@ fn testOverrun() {
     t.skip(-1);
     check("negative skip overruns", t.overran());
     let u = BinaryReader(Bytes("abc"));
-    check("negative readStr overruns", u.readStr(-1) == "" && u.overran());
+    check("negative readStr overruns", text(u.readStr(-1)) == "" && u.overran());
     let v = BinaryReader(Bytes("abc"));
     v.seek(3);
     check("seek to the very end is fine", !v.overran() && v.atEnd());
@@ -200,18 +208,36 @@ fn testOverrun() {
     check("empty reader", empty.atEnd() && empty.readU8() == 0 && empty.overran());
 }
 
+// Bytes that are not UTF-8 never become a str: readStr says so and moves on
+// past them, without overrunning.
+fn testStrIsText() {
+    let b = ByteBuffer();
+    b.push(0x63 as u8);
+    b.push(0xe9 as u8);
+    b.push(Bytes("é!"));
+    b.commit();
+    let r = BinaryReader(b.bytes());
+    let latin1 = r.readStr(2);
+    check("Latin-1 bytes are not text", latin1 is TextError && latin1 == TextError.InvalidUtf8);
+    check("moved past them", r.position() == 2 && !r.overran());
+    let cut = BinaryReader(Bytes("é!"));
+    check("half a character is not text", text(cut.readStr(1)) == "<not text>");
+    check("the rest is read", text(cut.readStr(2)) == "<not text>" && !cut.overran());
+    check("whole characters are", text(r.readStr(3)) == "é!" && r.atEnd());
+}
+
 fn testViewsAndSubReaders() {
     let r = BinaryReader(Bytes("headerPAYLOADtail"));
     r.skip(6);
     let view = r.readView(7);
     check("view", view.string() == "PAYLOAD");
-    check("readStr copies", r.readStr(4) == "tail");
+    check("readStr copies", text(r.readStr(4)) == "tail");
     let block = BinaryReader(Bytes("xx" + "12345678" + "yy"));
     block.skip(2);
     let sub = block.sub(8);
     check("parent moved past the block", block.position() == 10);
     check("sub reader starts at 0", sub.position() == 0 && sub.length() == 8);
-    check("sub reads its block", sub.readStr(3) == "123");
+    check("sub reads its block", text(sub.readStr(3)) == "123");
     check("sub view", sub.readView(2).string() == "45");
     check("sub cannot read past its block", sub.readU32() == 0 && sub.overran() && !block.overran());
     let tooLong = BinaryReader(Bytes("abc"));
@@ -231,6 +257,7 @@ fn main(): int {
     testRawMemory();
     testOverrun();
     testViewsAndSubReaders();
+    testStrIsText();
     if failures > 0 {
         fmt.println(f"{failures} failed");
         return 1;

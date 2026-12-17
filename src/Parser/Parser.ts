@@ -60,6 +60,9 @@ import {
   type ASTOptionalChainingExprMemberAccess,
   type ASTParam,
   type ASTParenthesisExpr,
+  type ASTTupleDestructuringStatement,
+  type ASTTupleLiteralExpr,
+  type ASTTupleTypeExpr,
   type ASTPostIncrExpr,
   type ASTPreIncrExpr,
   type ASTSpreadExpr,
@@ -196,6 +199,9 @@ import {
   type TypeExprContext,
   type TypeExprModifiedContext,
   type TypeExprPrimaryContext,
+  type TupleDestructuringStatementRuleContext,
+  type TupleExprContext,
+  type TupleTypeContext,
   type TypeExprSimpleContext,
   type TypeExprUnionContext,
   VariableConstContext,
@@ -566,6 +572,7 @@ class ASTBuilder extends HazeParserListener {
     ctx:
       | GlobalVariableDefinitionContext
       | VariableCreationStatementRuleContext
+      | TupleDestructuringStatementRuleContext
       | StructMemberContext
       | StructMemberInferredContext
   ): EVariableMutability {
@@ -1074,10 +1081,10 @@ class ASTBuilder extends HazeParserListener {
       return;
     }
 
-    if (ctx.anonStructType()) {
+    if (ctx.anonStructType() || ctx.tupleType()) {
       if (produced.length !== 1) {
         throw new InternalError(
-          "TypeExprPrimary anonStructType stack mismatch"
+          "TypeExprPrimary anonStructType/tupleType stack mismatch"
         );
       }
       this.stack.push(produced[0]);
@@ -1085,6 +1092,32 @@ class ASTBuilder extends HazeParserListener {
     }
 
     throw new InternalError("TypeExprPrimary produced unexpected children");
+  };
+
+  exitTupleType = (ctx: TupleTypeContext) => {
+    const start = this.getMark(ctx);
+    const produced = this.stack.splice(start);
+    if (produced.length !== ctx.typeExpr().length) {
+      throw new InternalError("TupleType stack mismatch");
+    }
+    this.stack.push({
+      variant: "TupleTypeExpr",
+      elements: produced as ASTExpr[],
+      sourceloc: this.loc(ctx),
+    } satisfies ASTTupleTypeExpr);
+  };
+
+  exitTupleExpr = (ctx: TupleExprContext) => {
+    const start = this.getMark(ctx);
+    const produced = this.stack.splice(start);
+    if (produced.length !== ctx.expr().length) {
+      throw new InternalError("TupleExpr stack mismatch");
+    }
+    this.stack.push({
+      variant: "TupleLiteralExpr",
+      elements: produced as ASTExpr[],
+      sourceloc: this.loc(ctx),
+    } satisfies ASTTupleLiteralExpr);
   };
 
   exitTypeExprSimple = (ctx: TypeExprSimpleContext) => {
@@ -2393,9 +2426,9 @@ class ASTBuilder extends HazeParserListener {
       return;
     }
 
-    if (ctx.doScope()) {
+    if (ctx.doScope() || ctx.tupleExpr()) {
       if (produced.length !== 1) {
-        throw new InternalError("PrimaryExpr doScope stack mismatch");
+        throw new InternalError("PrimaryExpr doScope/tupleExpr stack mismatch");
       }
 
       this.stack.push(produced[0]);
@@ -3131,6 +3164,32 @@ class ASTBuilder extends HazeParserListener {
     } satisfies ASTVariableDefinitionStatement);
   };
 
+  exitTupleDestructuringStatementRule = (
+    ctx: TupleDestructuringStatementRuleContext
+  ) => {
+    const start = this.getMark(ctx);
+    const produced = this.stack.splice(start);
+
+    let i = 0;
+    let datatype: ASTExpr | undefined;
+    if (ctx.typeExpr()) {
+      datatype = produced[i++] as ASTExpr;
+    }
+    const expr = produced[i++] as ASTExpr;
+    if (i !== produced.length) {
+      throw new InternalError("TupleDestructuringStatementRule stack mismatch");
+    }
+
+    this.stack.push({
+      variant: "TupleDestructuringStatement",
+      mutability: this.mutability(ctx),
+      names: ctx.id().map((id) => id.getText()),
+      datatype: datatype,
+      expr: expr,
+      sourceloc: this.loc(ctx),
+    } satisfies ASTTupleDestructuringStatement);
+  };
+
   exitVariableCreationStatement = (ctx: VariableCreationStatementContext) => {
     const start = this.getMark(ctx);
     const produced = this.stack.splice(start);
@@ -3784,11 +3843,65 @@ class ASTBuilder extends HazeParserListener {
 
     // --- unescape ---
 
+    // A literal's value is UTF-8 text. `\x` and octal escapes are raw bytes:
+    // those above 0x7F go through a streaming decoder, which hands out each
+    // code point once its bytes are whole. `\u` / `\U` name a code point.
+    // The first problem stands. The native parser (json.hz, JsonWriter)
+    // applies the same rules with a TextStream.
+    const notValidText = (problem: string) =>
+      new CompilerError(
+        `This string literal is not valid text: ${problem}`,
+        sourceloc,
+        HazeErrorCode.StringLiteralNotValidText
+      );
     let out = "";
+    // ignoreBOM keeps an escaped U+FEFF, which the decoder would otherwise
+    // drop.
+    const escapes = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    // Escaped bytes are waiting in `escapes` for the rest of their code point.
+    let pending = false;
+    const requireWholeCharacter = () => {
+      if (pending) {
+        throw notValidText("its escaped bytes end inside a UTF-8 character");
+      }
+    };
+    const escapedByte = (v: number) => {
+      if (v > 255) {
+        throw notValidText("an octal escape is larger than one byte (\\377)");
+      }
+      if (v < 0x80) {
+        requireWholeCharacter();
+        out += String.fromCharCode(v);
+        return;
+      }
+      let text: string;
+      try {
+        text = escapes.decode(new Uint8Array([v]), { stream: true });
+      } catch {
+        throw notValidText("its escaped bytes are not UTF-8");
+      }
+      out += text;
+      pending = text.length === 0;
+    };
+    const escapedCodepoint = (cp: number) => {
+      if ((cp >= 0xd8_00 && cp <= 0xdf_ff) || cp > 0x10_ff_ff) {
+        throw notValidText(
+          "a \\u escape names a surrogate or no code point at all"
+        );
+      }
+      if (cp < 0x80) {
+        escapedByte(cp);
+        return;
+      }
+      requireWholeCharacter();
+      out += String.fromCodePoint(cp);
+    };
+
     for (let i = 0; i < raw.length; i++) {
       const c = raw[i];
 
       if (c !== "\\") {
+        requireWholeCharacter();
         out += c;
         continue;
       }
@@ -3804,25 +3917,25 @@ class ASTBuilder extends HazeParserListener {
 
       switch (n) {
         case "b":
-          out += "\b";
+          escapedByte(8);
           break;
         case "t":
-          out += "\t";
+          escapedByte(9);
           break;
         case "n":
-          out += "\n";
+          escapedByte(10);
           break;
         case "f":
-          out += "\f";
+          escapedByte(12);
           break;
         case "r":
-          out += "\r";
+          escapedByte(13);
           break;
         case "\\":
-          out += "\\";
+          escapedByte(92);
           break;
         case '"':
-          out += '"';
+          escapedByte(34);
           break;
 
         case "x": {
@@ -3834,7 +3947,7 @@ class ASTBuilder extends HazeParserListener {
               HazeErrorCode.InvalidXEscape
             );
           }
-          out += String.fromCharCode(Number.parseInt(hex, 16));
+          escapedByte(Number.parseInt(hex, 16));
           i += 2;
           break;
         }
@@ -3848,7 +3961,7 @@ class ASTBuilder extends HazeParserListener {
               HazeErrorCode.InvalidUEscape
             );
           }
-          out += String.fromCharCode(Number.parseInt(hex, 16));
+          escapedCodepoint(Number.parseInt(hex, 16));
           i += 4;
           break;
         }
@@ -3862,7 +3975,7 @@ class ASTBuilder extends HazeParserListener {
               HazeErrorCode.InvalidUEscape2
             );
           }
-          out += String.fromCodePoint(Number.parseInt(hex, 16));
+          escapedCodepoint(Number.parseInt(hex, 16));
           i += 8;
           break;
         }
@@ -3880,7 +3993,7 @@ class ASTBuilder extends HazeParserListener {
                 break;
               }
             }
-            out += String.fromCharCode(Number.parseInt(oct, 8));
+            escapedByte(Number.parseInt(oct, 8));
           } else {
             throw new CompilerError(
               `Unknown escape: \\${n}`,
@@ -3891,78 +4004,9 @@ class ASTBuilder extends HazeParserListener {
         }
       }
     }
+    requireWholeCharacter();
 
     return out;
-  }
-
-  unescapeFStringLiteralFragment(text: string, sourceloc: SourceLoc): string {
-    if (text.length === 2) {
-      switch (text[1]) {
-        case "n":
-          return "\n";
-        case "t":
-          return "\t";
-        case "r":
-          return "\r";
-        case "b":
-          return "\b";
-        case "f":
-          return "\f";
-        case "\\":
-          return "\\";
-        case '"':
-          return '"';
-        default:
-          assert(false);
-          throw new Error();
-      }
-    }
-
-    if (text === '\\"""') {
-      return '"""';
-    }
-
-    if (text.startsWith("\\x")) {
-      const hex = text.slice(2);
-      if (!/^[0-9a-fA-F]{2}$/.test(hex)) {
-        throw new CompilerError(
-          `Invalid \\x escape: ${text}`,
-          sourceloc,
-          HazeErrorCode.InvalidXEscape2
-        );
-      }
-      return String.fromCharCode(Number.parseInt(hex, 16));
-    }
-
-    if (text.startsWith("\\u")) {
-      const hex = text.slice(2);
-      if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
-        throw new CompilerError(
-          `Invalid \\u escape: ${text}`,
-          sourceloc,
-          HazeErrorCode.InvalidUEscape3
-        );
-      }
-      return String.fromCharCode(Number.parseInt(hex, 16));
-    }
-
-    if (text.startsWith("\\U")) {
-      const hex = text.slice(2);
-      if (!/^[0-9a-fA-F]{8}$/.test(hex)) {
-        throw new CompilerError(
-          `Invalid \\U escape: ${text}`,
-          sourceloc,
-          HazeErrorCode.InvalidUEscape4
-        );
-      }
-      return String.fromCodePoint(Number.parseInt(hex, 16));
-    }
-
-    if (/^\\[0-7]{1,3}$/.test(text)) {
-      return String.fromCharCode(Number.parseInt(text.slice(1), 8));
-    }
-
-    return text; // No escape
   }
 
   processFStringFragments(
@@ -4058,8 +4102,12 @@ class ASTBuilder extends HazeParserListener {
   }
 
   exitFStringCommon(ctx: SingleFStringContext | TripleFStringContext) {
+    // The stack changes only once the f-string is built. An exit that throws
+    // (a literal that is not valid text) is run once more by ANTLR while the
+    // error unwinds (exitRule in the enclosing rule's `finally`, before the
+    // context was popped); it must find the stack as it was and throw again.
     const start = this.getMark(ctx);
-    const produced = this.stack.splice(start);
+    const produced = this.stack.slice(start);
 
     let allocator: ASTExpr | null = null;
     const exprs = produced;
@@ -4074,6 +4122,7 @@ class ASTBuilder extends HazeParserListener {
       allocator
     );
 
+    this.stack.length = start;
     this.stack.push(result);
   }
 

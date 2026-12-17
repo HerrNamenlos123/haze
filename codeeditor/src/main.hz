@@ -97,7 +97,7 @@ fn main(): int {
     // keybindings_selftest.hz). Gated on an env var because there is no
     // argv accessor in the stdlib yet, and taken before the window is
     // created so it needs no GPU.
-    let selftest = env.get("CODEEDITOR_SELFTEST");
+    let selftest = attempt { env.get("CODEEDITOR_SELFTEST")?! } else { sys.panic("CODEEDITOR_SELFTEST is not UTF-8 text") };
     if selftest {
         return runEditorSelfTest(selftest as str);
     }
@@ -124,7 +124,8 @@ fn main(): int {
         // one.
         let italicFont = font;
         let italicMatch = process.runCaptured("fc-match", ["-f", "%{file}", "sans-serif:italic"]);
-        let italicPath = italicMatch.exitCode == 0 ? italicMatch.stdoutResult : "";
+        let italicText = italicMatch.stdoutText();
+        let italicPath = italicMatch.exitCode == 0 && italicText ? italicText as str : "";
         if italicPath.length > 0 && pathExists(italicPath) {
             italicFont = a.gfx.fontRenderer.fs.addFont("italic", italicPath);
         }

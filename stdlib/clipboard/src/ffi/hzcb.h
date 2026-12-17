@@ -8,6 +8,13 @@
    Win32 backend -- without dragging a garbage collector along. The glue in
    haze_clipboard.c is the only file that converts to and from hzstd types.
 
+   Text is never converted between encodings here: that is the standard
+   library's job (Bytes.decodeText / encodeText), done in clipboard.hz. A
+   read hands the native bytes up with their encoding (HZCB_ENC_*), and a
+   write brings along whatever the platform needs in another encoding than
+   UTF-8, already encoded (hzcb_native_text_encoding). What stays here is
+   byte layout: NUL terminators, headers, offsets, percent-escapes.
+
    Memory crossing into a backend is malloc'd and owned by the backend from
    then on: X11 serves selection requests from a background thread and SDL
    calls back into us at arbitrary later times, both long after the Haze
@@ -79,6 +86,15 @@ void hzcb_buf_free(hzcb_buf_t *b);
 /* Hands the storage over to `dst` (freeing whatever dst held) and empties src. */
 void hzcb_buf_move(hzcb_buf_t *dst, hzcb_buf_t *src);
 
+/* How bytes crossing to the Haze side are text. Mirrored by clipboard.hz. */
+enum {
+  HZCB_ENC_NONE = 0,    /* not text, or no other encoding needed */
+  HZCB_ENC_UTF8 = 1,    /* UTF-8, invalid when it is not */
+  HZCB_ENC_UTF16LE = 2, /* little-endian UTF-16 */
+  HZCB_ENC_LATIN1 = 3,  /* ISO 8859-1 */
+  HZCB_ENC_UNKNOWN = 4, /* text of unknown provenance: the reader guesses */
+};
+
 /* ---------- string list ---------- */
 
 typedef struct {
@@ -120,6 +136,11 @@ int hzcb_image_copy(hzcb_image_t *dst, int width, int height, int channels, cons
 typedef struct {
   char *type; /* MIME type, as the caller spelled it */
   hzcb_buf_t data;
+  /* A text/plain entry's text in the encoding hzcb_native_text_encoding()
+     names, for the native formats that need it; has_native says whether it
+     was given. */
+  hzcb_buf_t native;
+  int has_native;
 } hzcb_entry_t;
 
 typedef struct {
@@ -127,6 +148,9 @@ typedef struct {
   size_t count;
   size_t cap;
   hzcb_strlist_t files; /* absolute native paths, UTF-8 */
+  /* The same paths in hzcb_native_path_encoding(), each with its NUL
+     terminator in that encoding; empty where none is needed. */
+  hzcb_buf_t native_files;
   int cut;              /* the files are being moved, not copied */
   int sensitive;        /* keep it out of clipboard history and managers */
   /* The decoded form of the image/png entry, for platforms whose native image
@@ -138,31 +162,25 @@ typedef struct {
 hzcb_content_t *hzcb_content_new(void);
 /* Replaces an existing entry of the same (case-insensitive) type. */
 int hzcb_content_add(hzcb_content_t *c, const char *type, const void *data, size_t n);
-int hzcb_content_add_file(hzcb_content_t *c, const char *path);
+/* `native` is the entry's text in hzcb_native_text_encoding(); an entry of
+   that type must have been added. */
+int hzcb_content_add_native(hzcb_content_t *c, const char *type, const void *native, size_t n);
+/* `native` is the path in hzcb_native_path_encoding() with its NUL
+   terminator, or NULL when that is HZCB_ENC_NONE. */
+int hzcb_content_add_file(hzcb_content_t *c, const char *path, const void *native, size_t native_n);
 const hzcb_entry_t *hzcb_content_find(const hzcb_content_t *c, const char *type);
 void hzcb_content_free(hzcb_content_t *c);
 
-/* ---------- text encodings ---------- */
+/* ---------- text ---------- */
 
-int hzcb_utf8_valid(const unsigned char *s, size_t n);
-int hzcb_latin1_to_utf8(const unsigned char *s, size_t n, hzcb_buf_t *out);
-/* Lossy: anything outside Latin-1 becomes '?'. Only ever used to serve the
-   legacy X11 STRING target, whose encoding ICCCM fixes as Latin-1. */
-int hzcb_utf8_to_latin1(const unsigned char *s, size_t n, hzcb_buf_t *out);
-/* UTF-16 given as raw bytes in either byte order. Stops at the first NUL code
-   unit (Windows clipboard blocks are NUL-terminated and often padded). With
-   crlf_to_lf, "\r\n" becomes "\n" -- see the Windows backend for why. Unpaired
-   surrogates become U+FFFD. */
-int hzcb_utf16_to_utf8(const unsigned char *s, size_t nbytes, int big_endian, int crlf_to_lf, hzcb_buf_t *out);
-/* Little-endian UTF-16 bytes with a terminating NUL code unit. With lf_to_crlf,
-   a "\n" not already preceded by "\r" gains one. */
-int hzcb_utf8_to_utf16le(const unsigned char *s, size_t n, int lf_to_crlf, hzcb_buf_t *out);
-/* Best-effort decode of text of unknown provenance into UTF-8: honours a
-   UTF-16 (either order) or UTF-8 byte order mark, keeps valid UTF-8 as is and
-   treats anything else as Latin-1. Trailing NULs are dropped. */
-int hzcb_text_to_utf8(const unsigned char *s, size_t n, hzcb_buf_t *out);
+/* text/plain, or text/plain with parameters (case-insensitive): the types a
+   write carries as text, in UTF-8 and in hzcb_native_text_encoding(). */
+int hzcb_is_plain_text(const char *type);
 /* Length without trailing NUL bytes. */
 size_t hzcb_trim_nuls(const unsigned char *s, size_t n);
+/* Length up to the first NUL unit of little-endian UTF-16 (an odd byte at the
+   end does not count). */
+size_t hzcb_utf16_length(const unsigned char *s, size_t n);
 
 /* ---------- HTML ---------- */
 
@@ -180,10 +198,9 @@ int hzcb_cfhtml_parse(const unsigned char *data,
                       size_t *frag_start,
                       size_t *frag_end,
                       char **source_url);
-/* Locates <!--StartFragment--> ... <!--EndFragment--> in markup. Without the
-   markers the fragment is the whole markup. */
+/* Locates <!--StartFragment--> ... <!--EndFragment--> in UTF-8 markup.
+   Without the markers the fragment is the whole markup. */
 void hzcb_html_fragment(const unsigned char *markup, size_t n, size_t *start, size_t *end);
-
 /* Chrome prefixes HTML it puts on a Linux clipboard with exactly this, so that
    consumers decode it as UTF-8; we do the same, and strip it again on read so
    a round trip is lossless. */
@@ -205,11 +222,16 @@ int hzcb_uri_list_parse(const unsigned char *data, size_t n, hzcb_strlist_t *uri
    URIs). Returns 0 if the data is neither. */
 int hzcb_gnome_files_parse(const unsigned char *data, size_t n, hzcb_strlist_t *uris, int *cut);
 
-/* CF_HDROP: a DROPFILES header followed by NUL-separated UTF-16 paths. Defined
+/* CF_HDROP: a DROPFILES header followed by NUL-terminated UTF-16 paths. Defined
    here rather than in the Win32 backend because it is pure byte layout, and so
-   can be tested without Windows. */
-int hzcb_hdrop_build(const hzcb_strlist_t *paths, hzcb_buf_t *out);
-int hzcb_hdrop_parse(const unsigned char *data, size_t n, hzcb_strlist_t *paths);
+   can be tested without Windows. `paths` are little-endian UTF-16, each with
+   its NUL unit (hzcb_content_t.native_files). */
+int hzcb_hdrop_build(const hzcb_buf_t *paths, hzcb_buf_t *out);
+/* The paths as they are stored, each with its NUL terminator, and their
+   encoding: HZCB_ENC_UTF16LE, or HZCB_ENC_LATIN1 for an ANSI list (in the
+   system code page, which only Windows could decode; Latin-1 is right for
+   ASCII and the common Western code page, and nothing still writes these). */
+int hzcb_hdrop_parse(const unsigned char *data, size_t n, hzcb_buf_t *paths, int *encoding);
 
 /* ---------- images ----------
 
@@ -245,14 +267,23 @@ int hzcb_clear(int sel, hzcb_error_t *err);
 int hzcb_types(int sel, hzcb_strlist_t *out, hzcb_error_t *err);
 /* Cached per change count; cheap enough to call every frame. */
 int hzcb_has(int sel, const char *type);
-int hzcb_read(int sel, const char *type, hzcb_buf_t *out, hzcb_error_t *err);
+/* *encoding says how `out` is text (HZCB_ENC_NONE: not text). When *paths
+   is set, `out` is no text/uri-list yet but the file list it is made from:
+   NUL-terminated paths in *encoding (Windows' CF_HDROP). */
+int hzcb_read(int sel, const char *type, hzcb_buf_t *out, int *encoding, int *paths, hzcb_error_t *err);
+/* The markup in *encoding, and the fragment as in hzcb_cfhtml_parse as
+   offsets into `markup`; both SIZE_MAX when the markup is not UTF-8 yet (the
+   reader decodes it and calls hzcb_html_fragment). *source_url is malloc'd
+   and expected to be UTF-8. */
 int hzcb_read_html(int sel,
                    hzcb_buf_t *markup,
+                   int *encoding,
                    size_t *frag_start,
                    size_t *frag_end,
                    char **source_url,
                    hzcb_error_t *err);
-int hzcb_read_files(int sel, hzcb_strlist_t *paths, int *cut, hzcb_error_t *err);
+/* The paths, each with its NUL terminator, in *encoding. */
+int hzcb_read_files(int sel, hzcb_buf_t *paths, int *encoding, int *cut, hzcb_error_t *err);
 /* The best image on the clipboard, in whichever form is cheapest to hand
    over: *kind is an HZCB_IMAGE_* value saying whether `encoded` or `pixels`
    was filled. hzcb_read(.., "image/png") only ever returns a native PNG. */
@@ -270,6 +301,15 @@ int hzcb_read_image_finish(int transfer, int *kind, hzcb_buf_t *encoded, hzcb_er
 /* Whether a write carrying image/png must also carry its decoded pixels
    (hzcb_content_t.pixels): true where the native image format is a bitmap. */
 int hzcb_needs_pixels(void);
+/* The encoding a text/plain entry must also come in (hzcb_content_add_native)
+   because the platform's native text format uses it, and whether its line
+   ends are CRLF there; HZCB_ENC_NONE when UTF-8 is all it takes. */
+int hzcb_native_text_encoding(int *crlf);
+/* The encoding file paths must also come in (hzcb_content_add_file). */
+int hzcb_native_path_encoding(void);
+/* Whether files are offered as text too (their paths, one per line) when a
+   write carries no text of its own -- the writer adds that text. */
+int hzcb_files_as_text(void);
 /* Changes whenever the selection's contents may have changed, including by
    our own writes. Never allocates. */
 long long hzcb_change_count(int sel);

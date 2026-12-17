@@ -7,15 +7,15 @@
 // scripts/run-tests.sh, which is the only supported way to invoke this.
 
 fn buildConfig(): testsuite.RunnerConfig {
-    let hazeBinary = env.get("HAZE_TEST_BINARY");
+    let hazeBinary = attempt { env.get("HAZE_TEST_BINARY")?! } else { sys.panic("HAZE_TEST_BINARY is not UTF-8 text") };
     if !hazeBinary {
         sys.panic("HAZE_TEST_BINARY is not set. Run the suite via scripts/run-tests.sh.");
     }
-    let stdlibDir = env.get("HAZE_STDLIB_DIR");
+    let stdlibDir = attempt { env.get("HAZE_STDLIB_DIR")?! } else { sys.panic("HAZE_STDLIB_DIR is not UTF-8 text") };
     if !stdlibDir {
         sys.panic("HAZE_STDLIB_DIR is not set. Run the suite via scripts/run-tests.sh.");
     }
-    let workDir = env.get("HAZE_TEST_WORKDIR");
+    let workDir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if !workDir {
         sys.panic("HAZE_TEST_WORKDIR is not set. Run the suite via scripts/run-tests.sh.");
     }
@@ -66,6 +66,8 @@ fn main(): int {
     cases_immediate.register(suite);
     cases_primitive_constructors.register(suite);
     cases_array_methods.register(suite);
+    cases_sort.register(suite);
+    cases_sum.register(suite);
     cases_array_capacity.register(suite);
     cases_reactive_cell_storage.register(suite);
     cases_recursive_optional_array.register(suite);
@@ -83,6 +85,8 @@ fn main(): int {
     cases_comptime_alias_scoping.register(suite);
     cases_symbol_imports.register(suite);
     cases_anon_structs.register(suite);
+    cases_tuples.register(suite);
+    cases_placeholder.register(suite);
     cases_literal_discrimination.register(suite);
     cases_operator_as.register(suite);
     cases_struct_spread.register(suite);
@@ -91,6 +95,7 @@ fn main(): int {
     cases_error_propagation_single_eval.register(suite);
     cases_union_member_access.register(suite);
     cases_namespace_as_type.register(suite);
+    cases_namespace_lazy_members.register(suite);
     cases_raw_pointer_union_conversion.register(suite);
     cases_fingerprint_literal.register(suite);
     cases_json_recursive.register(suite);
@@ -151,6 +156,24 @@ fn main(): int {
     cases_fs_unicode_paths.register(suite);
     cases_panic_messages.register(suite);
     cases_source_text.register(suite);
+    cases_generic_struct_deduction.register(suite);
+    cases_generic_overload_specificity.register(suite);
+    cases_text_boundaries.register(suite);
+    cases_text_methods.register(suite);
+    cases_text_stream.register(suite);
+    cases_symmetric_equality.register(suite);
+    cases_string_text.register(suite);
+    cases_array_search.register(suite);
+    cases_text_decoding.register(suite);
+    cases_text_encodings.register(suite);
+    cases_fs_read_text.register(suite);
+    cases_fixed_array_deduction.register(suite);
+    cases_process_text.register(suite);
+    cases_c_string_literals.register(suite);
+    cases_text_files.register(suite);
+    cases_os_text.register(suite);
+    cases_regex_utf8.register(suite);
+    cases_overload_signature_reentry.register(suite);
 
     return testsuite.runAll(config, suite);
 }

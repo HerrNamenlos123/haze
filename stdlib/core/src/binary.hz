@@ -244,22 +244,31 @@ export struct BinaryReader {
         return result;
     }
 
-    // The next `count` bytes as text, copied. Not checked to be UTF-8, as no
-    // str in Haze is yet.
-    mut fn readStr(count: int): str {
+    // The next `count` bytes as text, copied. Bytes that are not UTF-8 text
+    // are damaged input: TextError.InvalidUtf8, and the reader moves past
+    // them all the same. A read that does not fit is "" (see overran()).
+    mut fn readStr(count: int): Result<str, TextError> {
         let result = "";
         if !this._fits(count) {
             this._overrun();
             return result;
         }
+        let isText = true;
         if count > 0 {
             __c__("""
-                char* copy = (char*)hzstd_heap_allocate_unscanned((size_t)count, "str");
-                memcpy(copy, (const hzstd_u8_t*)this->_data + this->_position, (size_t)count);
-                result = HZSTD_STRING(copy, count);
+                const char* data = (const char*)this->_data + this->_position;
+                isText = hzstd_text_is_valid_utf8(data, count);
+                if (isText) {
+                    char* copy = (char*)hzstd_heap_allocate_unscanned((size_t)count, "str");
+                    memcpy(copy, data, (size_t)count);
+                    result = HZSTD_STRING(copy, count);
+                }
             """);
         }
         this._position += count;
+        if !isText {
+            return Result<str, TextError>.Err(TextError.InvalidUtf8);
+        }
         return result;
     }
 

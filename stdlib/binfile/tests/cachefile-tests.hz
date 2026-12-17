@@ -44,7 +44,7 @@ struct State {
 
 fn scratchDir(): str {
     let base = "/tmp";
-    if let dir = env.get("TMPDIR") {
+    if let dir = attempt { env.get("TMPDIR")?! } else { sys.panic("TMPDIR is not UTF-8 text") } {
         if dir.length > 0 { base = dir; }
     }
     return f"{base}/haze-cachefile-tests-{sys.processId()}-{time.wallClockMs()}";
@@ -268,7 +268,7 @@ fn testOtherProcess(dir: str) {
     let path = f"{dir}/process.hzcache";
     let cache = CacheFile<State>(path, CacheFileOptions { settleSeconds: 10.0, maxDelaySeconds: 10.0 });
     cache.data.count := 42;
-    if let p = process.spawn(sys.args()[0], ["child", path, "from the child"]) {
+    if let p = process.spawn((attempt { attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") }?! } else { sys.panic("The command line is not UTF-8 text") })[0], ["child", path, "from the child"]) {
         check("the child ended well", p.join() == 0);
     } else {
         check("child started", false);
@@ -293,7 +293,7 @@ fn cleanUp(dir: str) {
 }
 
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length == 4 && args[1] == "child" {
         return child(args[2], args[3]);
     }

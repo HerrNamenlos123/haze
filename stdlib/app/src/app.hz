@@ -173,11 +173,12 @@ export fn placeOnDisplays(rect: sdl.Rect, savedArea: sdl.Rect, areas: []sdl.Rect
     return result;
 }
 
-fn windowStatePath(appId: str): str | none {
-    if let dir = sys.stateDirectory(appId) {
-        return f"{dir}/window-state.json";
+fn windowStatePath(appId: str): Result<str | none, TextError> {
+    let stateDirectory = sys.stateDirectory(appId)?!;
+    if let dir = stateDirectory {
+        return Result<str | none, TextError>.Ok(f"{dir}/window-state.json");
     }
-    return none;
+    return Result<str | none, TextError>.Ok(none);
 }
 
 // Where the program named `name` is installed: the one place that knows it.
@@ -187,24 +188,27 @@ fn windowStatePath(appId: str): str | none {
 // copy that happens to be running (a build in __haze__, say). On Linux a
 // program installed for this user (~/.local/bin) comes before one installed
 // for every user of the machine (/usr/local/bin), as on PATH. None when it is
-// installed in neither place.
-export fn installedExecutable(name: str): str | none {
+// installed in neither place. TextError.InvalidUtf8 when the variable naming
+// the folder is not text.
+export fn installedExecutable(name: str): Result<str | none, TextError> {
     if sys.isWin32() {
-        if let local = env.get("LOCALAPPDATA") {
+        let localAppData = env.get("LOCALAPPDATA")?!;
+        if let local = localAppData {
             if local.length > 0 {
-                return presentFile(f"{local}\\Programs\\{name}\\{name}.exe");
+                return Result<str | none, TextError>.Ok(presentFile(f"{local}\\Programs\\{name}\\{name}.exe"));
             }
         }
-        return none;
+        return Result<str | none, TextError>.Ok(none);
     }
-    if let home = env.get("HOME") {
+    let homeVariable = env.get("HOME")?!;
+    if let home = homeVariable {
         if home.length > 0 {
             if let mine = presentFile(f"{home}/.local/bin/{name}") {
-                return mine;
+                return Result<str | none, TextError>.Ok(mine);
             }
         }
     }
-    return presentFile(f"/usr/local/bin/{name}");
+    return Result<str | none, TextError>.Ok(presentFile(f"/usr/local/bin/{name}"));
 }
 
 // `path` when something is there, else none (also when that cannot be told).
@@ -669,12 +673,18 @@ export opaque ref struct App {
             if !appId {
                 return "AppOptions.rememberWindowState needs an [app] appId in haze.toml: the state is kept under it";
             }
-            statePath = windowStatePath(appId);
-            if let path = statePath {
-                remembered = loadRememberedWindow(path);
+            let found = windowStatePath(appId);
+            if !found {
+                fmt.println("The window state is not remembered: the state directory's path is not UTF-8 text");
             }
             else {
-                fmt.println("The window state is not remembered: there is no state directory to keep it in");
+                statePath = found;
+                if let path = statePath {
+                    remembered = loadRememberedWindow(path);
+                }
+                else {
+                    fmt.println("The window state is not remembered: there is no state directory to keep it in");
+                }
             }
         }
 

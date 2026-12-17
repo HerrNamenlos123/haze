@@ -23,7 +23,7 @@ namespace cases_fs_file_ops {
             "fs.createText: creates a new file, never replaces one",
             """
 fn workPath(name: str): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if dir is str {
         return f"{dir}/{name}";
     }
@@ -102,7 +102,7 @@ a path with a NUL: InvalidPath, the cut-short file made: false
             "fs.removeFile: removes a file, never a folder",
             """
 fn workPath(name: str): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if dir is str {
         return f"{dir}/{name}";
     }
@@ -185,7 +185,7 @@ extern C fn hz_t_hold(path: str): void :: final;
 extern C fn hz_t_release(): void :: final;
 
 fn workPath(name: str): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if !dir {
         sys.panic("HAZE_TEST_WORKDIR is not set. Run the suite via scripts/run-tests.sh.");
     }
@@ -229,7 +229,7 @@ fn main(): int {
             "fs.removeFile: a symbolic link is removed itself, never what it points to",
             """
 fn workPath(name: str): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if !dir {
         sys.panic("HAZE_TEST_WORKDIR is not set. Run the suite via scripts/run-tests.sh.");
     }
@@ -269,7 +269,7 @@ fn main(): int {
             "fs.readHead: the start of a file, never more",
             """
 fn workPath(name: str): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if dir is str {
         return f"{dir}/{name}";
     }
@@ -287,7 +287,7 @@ fn head(path: str, n: int): str {
         }
         return f"error {read}";
     }
-    let text: str = read;
+    let text = (read as Bytes).string();
     return f"'{text}' ({text.length})";
 }
 
@@ -338,7 +338,7 @@ of a folder: NotAFile
             "fs.readHead: a named pipe is NotAFile, at once",
             """
 fn workPath(name: str): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if !dir {
         sys.panic("HAZE_TEST_WORKDIR is not set. Run the suite via scripts/run-tests.sh.");
     }

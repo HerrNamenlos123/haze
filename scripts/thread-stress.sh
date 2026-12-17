@@ -340,7 +340,7 @@ fn arenaRound(): bool {
 }
 
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     let seconds = 10;
     if args.length > 1 {
         let parsed = int(args[1]);

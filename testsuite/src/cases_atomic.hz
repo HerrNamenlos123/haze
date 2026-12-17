@@ -145,24 +145,24 @@ fn main(): int {
 
         fails(s, "atomic: an atomic local", """
 fn main(): int {
-    let n: atomic int = 0; // <- H7239
+    let n: atomic int = 0; // <- H7251
     return 0;
 }
 """, errorcodes.Code.AtomicPrimitiveOutsideFieldOrGlobal, "'atomic int' can only be the type of a struct field or a global: a copy of it would share nothing with the original");
 
         fails(s, "atomic: an atomic parameter", """
-fn f(n: atomic int) {} // <- H7239
+fn f(n: atomic int) {} // <- H7251
 fn main(): int { return 0; }
 """, errorcodes.Code.AtomicPrimitiveOutsideFieldOrGlobal, "'atomic int' can only be the type of a struct field or a global");
 
         fails(s, "atomic: an atomic result", """
-fn f(): atomic bool { return true; } // <- H7239
+fn f(): atomic bool { return true; } // <- H7251
 fn main(): int { return 0; }
 """, errorcodes.Code.AtomicPrimitiveOutsideFieldOrGlobal, "'atomic bool' can only be the type of a struct field or a global");
 
         fails(s, "atomic: an atomic array element", """
 fn main(): int {
-    let xs: []atomic int = []; // <- H7239
+    let xs: []atomic int = []; // <- H7251
     return 0;
 }
 """, errorcodes.Code.AtomicPrimitiveOutsideFieldOrGlobal, "'atomic int' can only be the type of a struct field or a global");
@@ -170,25 +170,25 @@ fn main(): int {
         fails(s, "atomic: an atomic generic argument", """
 struct Box<T> { v: T; }
 fn main(): int {
-    let b: Box<atomic int> = { v: 1 }; // <- H7239
+    let b: Box<atomic int> = { v: 1 }; // <- H7251
     return 0;
 }
 """, errorcodes.Code.AtomicPrimitiveOutsideFieldOrGlobal, "'atomic int' can only be the type of a struct field or a global");
 
         fails(s, "atomic: an alias of an atomic primitive", """
-type Count = atomic int; // <- H7239
+type Count = atomic int; // <- H7251
 struct S { n: Count; }
 fn main(): int { let s = S { n: 1 }; return 0; }
 """, errorcodes.Code.AtomicPrimitiveOutsideFieldOrGlobal, "'atomic int' can only be the type of a struct field or a global");
 
         fails(s, "atomic: atomic on a str", """
-struct S { name: atomic str; } // <- H7240
+struct S { name: atomic str; } // <- H7252
 fn main(): int { return 0; }
 """, errorcodes.Code.AtomicModifierOnUnsupportedType, "'atomic' applies to integer, real and bool types and to dynamic arrays, not to 'str'");
 
         fails(s, "atomic: atomic on a struct type", """
 struct Point { x: int; }
-struct S { p: atomic Point; } // <- H7240
+struct S { p: atomic Point; } // <- H7252
 fn main(): int { return 0; }
 """, errorcodes.Code.AtomicModifierOnUnsupportedType, "; a struct is declared 'atomic ref struct'");
 
@@ -209,7 +209,7 @@ atomic opaque ref struct Counter {
     n: atomic int = 0;
     fn constructor(): mut Counter { return Counter {}; }
 }
-fn peek(c: Counter): int { return c.n.exchange(0); } // <- H7225
+fn peek(c: Counter): int { return c.n.exchange(0); } // <- H7241
 fn main(): int { return peek(Counter()); }
 """, errorcodes.Code.WriteThroughNonMutReference, "only a 'mut' reference can change the data it points to");
 
@@ -239,44 +239,44 @@ fn main(): int { let p = Pool(); return 0; }
 """);
 
         fails(s, "atomic: an atomic struct must be a ref struct", """
-atomic struct Counter { n: atomic int = 0; } // <- H7242
+atomic struct Counter { n: atomic int = 0; } // <- H7254
 fn main(): int { return 0; }
 """, errorcodes.Code.AtomicStructNotRef, "'Counter' is atomic, so it must be a reference: declare it 'atomic ref struct Counter'");
 
         fails(s, "atomic: a plain field of an atomic struct", """
-atomic ref struct Counter { n: int = 0; } // <- H7243
+atomic ref struct Counter { n: int = 0; } // <- H7255
 fn main(): int { return 0; }
 """, errorcodes.Code.AtomicStructFieldNotAtomic, "'n' is a field of the atomic struct 'Counter', so it must be atomic ('atomic int', 'atomic []T', a reference to an atomic or 'unsafe crossthread' struct), 'const', or 'private unsafe', but it is 'int'");
 
         fails(s, "atomic: a plain array field of an atomic struct", """
-atomic ref struct Queue { items: []int = []; } // <- H7243
+atomic ref struct Queue { items: []int = []; } // <- H7255
 fn main(): int { return 0; }
 """, errorcodes.Code.AtomicStructFieldNotAtomic, "'items' is a field of the atomic struct 'Queue', so it must be atomic");
 
         fails(s, "atomic: a reference to a plain struct in an atomic struct", """
 ref struct Box { v: int = 0; }
-atomic ref struct Holder { box: Box = Box {}; } // <- H7243
+atomic ref struct Holder { box: Box = Box {}; } // <- H7255
 fn main(): int { return 0; }
 """, errorcodes.Code.AtomicStructFieldNotAtomic, "'box' is a field of the atomic struct 'Holder', so it must be atomic");
 
         fails(s, "atomic: a const field of an atomic struct must cross threads", """
-atomic ref struct Holder { const raw: cptr = none; } // <- H7238
+atomic ref struct Holder { const raw: cptr = none; } // <- H7250
 fn main(): int { return 0; }
 """, errorcodes.Code.CannotCrossThreads, "'Holder' is atomic, so its fields must cross threads, but its field 'raw' is 'cptr', a raw C pointer");
 
         fails(s, "atomic: an unsafe field must be private", """
-atomic opaque ref struct Pool { unsafe items: []int = []; } // <- H7244
+atomic opaque ref struct Pool { unsafe items: []int = []; } // <- H7256
 fn main(): int { return 0; }
 """, errorcodes.Code.UnsafeFieldNotPrivate, "'items' is 'unsafe', so only the struct's own methods may reach it: declare it 'private unsafe items'");
 
         fails(s, "atomic: unsafe only in an atomic struct", """
-opaque ref struct Pool { private unsafe items: []int = []; } // <- H7245
+opaque ref struct Pool { private unsafe items: []int = []; } // <- H7257
 fn main(): int { return 0; }
 """, errorcodes.Code.UnsafeFieldOutsideAtomicStruct, "'items' is 'unsafe', which only a member of an atomic struct can be");
 
         // private needs opaque (S0-17a), unsafe needs private: the rules compose.
         fails(s, "atomic: a private unsafe field needs an opaque struct", """
-atomic ref struct Pool { private unsafe items: []int = []; } // <- H7237
+atomic ref struct Pool { private unsafe items: []int = []; } // <- H7249
 fn main(): int { return 0; }
 """, errorcodes.Code.PrivateMemberOfNonOpaqueStruct, "declare it 'opaque struct Pool'");
 
@@ -407,7 +407,7 @@ fn main(): int {
         fails(s, "atomic: only an array literal becomes an atomic array", """
 fn main(): int {
     let local: []int = [1, 2];
-    let shared: atomic []int = local; // <- H7248
+    let shared: atomic []int = local; // <- H7260
     return 0;
 }
 """, errorcodes.Code.ConversionToOrFromAtomicArray, "only an array literal becomes an atomic array, since any other array may also be used elsewhere without the lock");
@@ -416,14 +416,14 @@ fn main(): int {
 fn sum(xs: []int): int { return 0; }
 fn main(): int {
     let shared: atomic []int = [1, 2];
-    return sum(shared); // <- H7248
+    return sum(shared); // <- H7260
 }
 """, errorcodes.Code.ConversionToOrFromAtomicArray, "an atomic array never becomes a plain one, whose operations would not take its lock");
 
         fails(s, "atomic: an array a function made is no literal", """
 fn make(): []int { return [1]; }
 fn main(): int {
-    let shared: atomic []int = make(); // <- H7248
+    let shared: atomic []int = make(); // <- H7260
     return 0;
 }
 """, errorcodes.Code.ConversionToOrFromAtomicArray, "only an array literal becomes an atomic array");
@@ -442,7 +442,7 @@ fn main(): int {
         fails(s, "atomic: the plain array functions take no atomic array", """
 fn main(): int {
     let xs: mut atomic []int = [1, 2];
-    xs.reserve(8); // <- H7248
+    xs.reserve(8); // <- H7260
     return 0;
 }
 """, errorcodes.Code.ConversionToOrFromAtomicArray, "an atomic array never becomes a plain one");
@@ -450,13 +450,13 @@ fn main(): int {
         fails(s, "atomic: the element of an atomic array must cross threads", """
 ref struct Box { v: int = 0; }
 fn main(): int {
-    let boxes: atomic []Box = []; // <- H7238
+    let boxes: atomic []Box = []; // <- H7250
     return 0;
 }
 """, errorcodes.Code.CannotCrossThreads, "its element must cross threads (C193), but its element is 'ref ");
 
         fails(s, "atomic: a cptr element", """
-struct Holder { items: atomic []cptr; } // <- H7238
+struct Holder { items: atomic []cptr; } // <- H7250
 fn main(): int { return 0; }
 """, errorcodes.Code.CannotCrossThreads, "its element must cross threads (C193), but its element is 'cptr', a raw C pointer");
 
@@ -467,7 +467,7 @@ struct P {
 }
 fn main(): int {
     let ps: mut atomic []P = [P {}];
-    ps[0].bump(); // <- H7249
+    ps[0].bump(); // <- H7261
     return 0;
 }
 """, errorcodes.Code.ReferenceIntoAtomicArray, "A method that changes its receiver cannot be called on an element of an atomic array");
@@ -475,7 +475,7 @@ fn main(): int {
         fails(s, "atomic: an atomic array is never sliced", """
 fn main(): int {
     let xs: atomic []int = [1, 2, 3];
-    let part = xs[0:2]; // <- H7249
+    let part = xs[0:2]; // <- H7261
     return 0;
 }
 """, errorcodes.Code.ReferenceIntoAtomicArray, "An atomic array cannot be sliced");
@@ -491,7 +491,7 @@ fn main(): int {
         fails(s, "atomic: changing an atomic array needs a mut reference", """
 fn main(): int {
     let xs: atomic []int = [1];
-    xs.push(2); // <- H7225
+    xs.push(2); // <- H7241
     return 0;
 }
 """, errorcodes.Code.WriteThroughNonMutReference, "only a 'mut' reference can change the data it points to");

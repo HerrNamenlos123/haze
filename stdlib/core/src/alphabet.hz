@@ -1,0 +1,98 @@
+// Alphabetical order: sorting text the way people expect, by the Unicode
+// Collation Algorithm over CLDR's root order. That is what ICU and
+// JavaScript's `localeCompare` use by default for German, English and most
+// other languages. Case and accents only break ties: "apfel" < "Äpfel" <
+// "apple" < "banana" (the umlaut only decides against "apfel"), never
+// "Zebra" < "apple" the way a byte compare has it. With `numeric`, digit runs
+// compare by value ("file 2" < "file 10").
+//
+// array.sortByAlphabet() sorts in this order. The algorithm and its few
+// omissions are described at the top of hzstd/src/text/haze_collation.c;
+// stdlib/core/tools/gen-collation.ts builds its table.
+
+namespace ffi {
+    extern C noemit fn hzstd_text_compare_alphabetically(a: str, b: str, numeric: bool): int :: final;
+    extern C noemit fn hzstd_text_collation_version(): str :: final;
+}
+
+export namespace alphabet {
+    export struct Options {
+        // Compare runs of decimal digits (of any script) by their numeric
+        // value, ignoring leading zeros: ICU's `numeric` option.
+        numeric: bool = false;
+    }
+
+    /**
+     * Compares two texts in alphabetical order: the order of
+     * array.sortByAlphabet(), for comparators that sort by a text field.
+     *
+     * Where the collation finds two texts equal ("a01" and "a1" with
+     * `numeric`, or a precomposed "ä" and "a" with a combining diaeresis),
+     * their bytes decide, so the result is `0` only for identical texts and
+     * the order never depends on the order the texts came in. Returns `-1`,
+     * `0` or `1` as `a` goes before, together with, or after `b`.
+     *
+     * @example
+     * people.sort((a: Person, b: Person) => alphabet.compare(a.name, b.name));
+     */
+    export fn compare(a: str, b: str, options: Options = {}): int {
+        return ffi.hzstd_text_compare_alphabetically(a, b, options.numeric);
+    }
+
+    /**
+     * {@link compare} for two Strings. Reads both texts where they are, in
+     * either phase of their buffers: nothing is copied.
+     */
+    export fn compare(a: String, b: String, options: Options = {}): int {
+        let result = 0;
+        let numeric = options.numeric;
+        __c__("""
+            hzstd_str_t textA = HZSTD_STRING((const char*)a->_buffer._data, a->_buffer._length);
+            hzstd_str_t textB = HZSTD_STRING((const char*)b->_buffer._data, b->_buffer._length);
+            result = hzstd_text_compare_alphabetically(textA, textB, numeric);
+        """);
+        return result;
+    }
+
+    /**
+     * A sort key: bytes such that {@link compareSortKeys} on two keys gives
+     * what {@link compare} gives on their texts, without the byte tie-break
+     * (texts that collate equal get equal keys). Build each key once when the
+     * same texts are compared many times.
+     */
+    export fn sortKey(text: str, options: Options = {}): Bytes {
+        let result = Bytes();
+        let numeric = options.numeric;
+        __c__("""
+            hzstd_int_t length = 0;
+            const hzstd_u8_t* key = hzstd_text_collation_key(text, numeric, &length);
+            if (length > 0) {
+                result.basePtr = (void*)key;
+                result.offset = 0;
+                result.length = length;
+            }
+        """);
+        return result;
+    }
+
+    /** Compares two keys from {@link sortKey} (built with the same options). */
+    export fn compareSortKeys(a: Bytes, b: Bytes): int {
+        let shorter = a.length < b.length ? a.length : b.length;
+        for (let i = 0; i < shorter; i++) {
+            let x = a.getAt(i);
+            let y = b.getAt(i);
+            if x != y {
+                return x < y ? -1 : 1;
+            }
+        }
+        if a.length == b.length {
+            return 0;
+        }
+        return a.length < b.length ? -1 : 1;
+    }
+
+    /** The version of the Unicode Collation Algorithm table, e.g. "16.0.0". */
+    export fn version(): str {
+        return ffi.hzstd_text_collation_version();
+    }
+}

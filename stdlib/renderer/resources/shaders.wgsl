@@ -11,7 +11,7 @@ struct VSOut {
     @location(8) borderRight: f32,
     @location(9) borderBottom: f32,
     @location(10) borderLeft: f32,
-    @location(11) _type: u32,
+    @location(11) @interpolate(flat) _type: u32,
     @location(12) instSize: vec2<f32>,
     @location(13) uv: vec2<f32>,
     // Screen-space (framebuffer pixel) scissor box for this instance:

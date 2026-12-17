@@ -90,6 +90,7 @@ fn toFFI(v: VertexBufferLayout): ffi.WGPUVertexBufferLayout :: final {
     assert(v.arrayStride >= u64.min && v.arrayStride <= u64.max, "Vertex Buffer Layout: Array Stride out of bounds");
     let attributes = arrayToFFI<VertexAttribute, ffi.WGPUVertexAttribute>(v.attributes);
     return ffi.WGPUVertexBufferLayout {
+        nextInChain: none,
         stepMode: toFFI(v.stepMode),
         arrayStride: v.arrayStride,
         attributeCount: attributes.length,

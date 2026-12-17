@@ -51,46 +51,19 @@ static void show(const char *label, const hzcb_buf_t *b)
 
 /* ---------- part 1: conversions ---------- */
 
+/* Text conversions are the standard library's (testsuite cases_text_encodings);
+   what stays here is byte layout around text. */
 static void test_text(void)
 {
-  hzcb_buf_t out = { 0 };
-  const char *text = "line 1\nline 2\r\nGr\xc3\xbc\xc3\x9f \xf0\x9f\x98\x80 end";
-
-  hzcb_buf_t wide = { 0 };
-  CHECK(hzcb_utf8_to_utf16le((const unsigned char *)text, strlen(text), 1, &wide), "utf8->utf16");
-  /* "\n" gained a CR, the existing "\r\n" did not gain another; the emoji is
-     a surrogate pair; there is a terminating NUL. */
-  CHECK(wide.size == 2 * (strlen("line 1\r\nline 2\r\nGr") + 2 + 1 + 2 + 4 + 1), "utf16 length %zu", wide.size);
-  CHECK(hzcb_utf16_to_utf8(wide.data, wide.size, 0, 1, &out), "utf16->utf8");
-  CHECK(buf_is(&out, "line 1\nline 2\nGr\xc3\xbc\xc3\x9f \xf0\x9f\x98\x80 end"), "CRLF round trip");
-  if (!buf_is(&out, "line 1\nline 2\nGr\xc3\xbc\xc3\x9f \xf0\x9f\x98\x80 end")) {
-    show("got", &out);
-  }
-
-  out.size = 0;
-  const unsigned char latin1[] = { 'c', 'a', 'f', 0xE9 };
-  CHECK(hzcb_text_to_utf8(latin1, 4, &out) && buf_is(&out, "caf\xc3\xa9"), "invalid UTF-8 falls back to Latin-1");
-
-  out.size = 0;
-  const unsigned char bom16[] = { 0xFF, 0xFE, 'h', 0, 'i', 0, 0, 0 };
-  CHECK(hzcb_text_to_utf8(bom16, sizeof(bom16), &out) && buf_is(&out, "hi"), "UTF-16LE with BOM");
-
-  out.size = 0;
-  const unsigned char bomless[] = { '<', 0, 'b', 0, '>', 0 };
-  CHECK(hzcb_text_to_utf8(bomless, sizeof(bomless), &out) && buf_is(&out, "<b>"), "BOM-less UTF-16LE");
-
-  out.size = 0;
-  const char *utf8 = "\xc3\xbc x";
-  CHECK(hzcb_utf8_to_latin1((const unsigned char *)utf8, strlen(utf8), &out) && out.size == 3 && out.data[0] == 0xFC,
-        "utf8->latin1");
-
-  CHECK(!hzcb_utf8_valid((const unsigned char *)"\xc3", 1), "truncated sequence is invalid");
-  CHECK(!hzcb_utf8_valid((const unsigned char *)"\xed\xa0\x80", 3), "surrogate is invalid");
-  CHECK(!hzcb_utf8_valid((const unsigned char *)"\xc0\xaf", 2), "overlong is invalid");
-  CHECK(hzcb_utf8_valid((const unsigned char *)"\xef\xbf\xbd", 3), "literal U+FFFD is valid");
-
-  hzcb_buf_free(&out);
-  hzcb_buf_free(&wide);
+  CHECK(hzcb_is_plain_text("text/plain") && hzcb_is_plain_text("Text/Plain;charset=utf-8") &&
+            !hzcb_is_plain_text("text/plainx") && !hzcb_is_plain_text("UTF8_STRING") && !hzcb_is_plain_text("text/html"),
+        "plain text types");
+  const unsigned char padded[] = { 'h', 'i', 0, 0 };
+  CHECK(hzcb_trim_nuls(padded, 4) == 2 && hzcb_trim_nuls(padded, 0) == 0, "trailing NULs");
+  /* A NUL unit ends UTF-16: the low byte of 0x0100 is 0 and does not. */
+  const unsigned char wide[] = { 'h', 0, 0, 1, 0, 0, 'x', 0 };
+  CHECK(hzcb_utf16_length(wide, sizeof(wide)) == 4, "utf16 length %zu", hzcb_utf16_length(wide, sizeof(wide)));
+  CHECK(hzcb_utf16_length(wide, 3) == 2 && hzcb_utf16_length(wide, 1) == 0, "utf16 length of a cut block");
 }
 
 static void test_cfhtml(void)
@@ -198,21 +171,33 @@ static void test_uris(void)
   hzcb_strlist_clear(&list);
   CHECK(!hzcb_gnome_files_parse((const unsigned char *)"hello\nworld", 11, &list, &cut), "plain text is not files");
 
-  hzcb_strlist_t paths = { 0 };
-  hzcb_strlist_push(&paths, "C:\\a\\b.txt");
-  hzcb_strlist_push(&paths, "D:/Gr\xc3\xbc\xc3\x9f/c");
+  /* CF_HDROP from UTF-16 paths (the writer encodes them): forward slashes
+     become backslashes, the list ends in an empty path. */
+  const unsigned char wide_paths[] = { 'C', 0, ':', 0, '/', 0, 'a', 0, 0, 0, 'D', 0, ':', 0, 0x2F, 0x01, 0, 0 };
+  hzcb_buf_t paths = { 0 };
+  hzcb_buf_append(&paths, wide_paths, sizeof(wide_paths));
   hzcb_buf_t drop = { 0 };
-  CHECK(hzcb_hdrop_build(&paths, &drop), "hdrop build");
-  hzcb_strlist_t back = { 0 };
-  CHECK(hzcb_hdrop_parse(drop.data, drop.size, &back) && back.count == 2 && strcmp(back.items[0], "C:\\a\\b.txt") == 0 &&
-            strcmp(back.items[1], "D:\\Gr\xc3\xbc\xc3\x9f\\c") == 0,
+  CHECK(hzcb_hdrop_build(&paths, &drop) && drop.size == 20 + sizeof(wide_paths) + 2, "hdrop build");
+  const unsigned char expected[] = { 'C', 0, ':', 0, '\\', 0, 'a', 0, 0, 0, 'D', 0, ':', 0, 0x2F, 0x01, 0, 0, 0, 0 };
+  CHECK(drop.size >= 20 && memcmp(drop.data + 20, expected, sizeof(expected)) == 0, "hdrop paths (U+012F stays)");
+  hzcb_buf_t back = { 0 };
+  int encoding = 0;
+  CHECK(hzcb_hdrop_parse(drop.data, drop.size, &back, &encoding) && encoding == HZCB_ENC_UTF16LE &&
+            back.size == sizeof(wide_paths) && memcmp(back.data, expected, sizeof(wide_paths)) == 0,
         "hdrop round trip");
+  /* An ANSI list (fWide 0): bytes, NUL-terminated, Latin-1 for the reader. */
+  unsigned char ansi[20 + 8] = { 20 };
+  memcpy(ansi + 20, "C:\\x\0\xE9\0\0\0", 8);
+  back.size = 0;
+  CHECK(hzcb_hdrop_parse(ansi, sizeof(ansi), &back, &encoding) && encoding == HZCB_ENC_LATIN1 && back.size == 7 &&
+            memcmp(back.data, "C:\\x\0\xE9\0", 7) == 0,
+        "ansi hdrop");
+  hzcb_buf_free(&back);
 
   hzcb_buf_free(&b);
   hzcb_buf_free(&drop);
   hzcb_strlist_free(&list);
-  hzcb_strlist_free(&paths);
-  hzcb_strlist_free(&back);
+  hzcb_buf_free(&paths);
 }
 
 static void test_dib(void)
@@ -335,11 +320,22 @@ static void wait_for_change(long long before)
   }
 }
 
-static hzcb_content_t *text_content(const char *text)
+/* Text with its Latin-1 form, as the Haze side encodes it for STRING
+   (hzcb_native_text_encoding). */
+static hzcb_content_t *text_content(const char *text, const char *latin1)
 {
   hzcb_content_t *c = hzcb_content_new();
   hzcb_content_add(c, "text/plain", text, strlen(text));
+  hzcb_content_add_native(c, "text/plain", latin1, strlen(latin1));
   return c;
+}
+
+/* hzcb_read for a type whose bytes come back as they are. */
+static int read_type(int sel, const char *type, hzcb_buf_t *out, int *encoding, hzcb_error_t *err)
+{
+  int paths = 0;
+  int status = hzcb_read(sel, type, out, encoding, &paths, err);
+  return paths ? -1 : status;
 }
 
 /* A child that writes `total` bytes of a known pattern to a pipe in `piece`s,
@@ -414,15 +410,20 @@ static void test_drain(void)
 static void test_x11(void)
 {
   hzcb_error_t err = { 0 };
+  int encoding = 0;
   hzcb_buf_t out = { 0 };
   printf("  backend: %s\n", hzcb_backend_name());
   CHECK(strcmp(hzcb_backend_name(), "x11") == 0, "x11 backend picked");
 
   /* We write, xclip reads. */
   const char *text = "hello from haze \xe2\x9c\x93\nsecond line";
-  CHECK(hzcb_write(HZCB_CLIPBOARD, text_content(text), &err) == HZCB_OK, "write text: %s", err.message);
+  CHECK(hzcb_write(HZCB_CLIPBOARD, text_content(text, "hello from haze ?\nsecond line"), &err) == HZCB_OK,
+        "write text: %s", err.message);
   CHECK(hzcb_owns(HZCB_CLIPBOARD), "we own the clipboard");
   CHECK(run("xclip -selection clipboard -o -t UTF8_STRING", &out) == 0 && buf_is(&out, text), "xclip reads our text");
+  out.size = 0;
+  CHECK(run("xclip -selection clipboard -o -t STRING", &out) == 0 && buf_is(&out, "hello from haze ?\nsecond line"),
+        "xclip reads our Latin-1 STRING");
   out.size = 0;
   CHECK(run("xclip -selection clipboard -o -t TARGETS", &out) == 0, "xclip reads TARGETS");
   hzcb_buf_append_byte(&out, 0);
@@ -447,7 +448,7 @@ static void test_x11(void)
   }
 
   /* Reading our own selection is answered from memory. */
-  CHECK(hzcb_read(HZCB_CLIPBOARD, "text/plain", &out, &err) == HZCB_OK && buf_is(&out, text), "read own text");
+  CHECK(read_type(HZCB_CLIPBOARD, "text/plain", &out, &encoding, &err) == HZCB_OK && buf_is(&out, text), "read own text");
   out.size = 0;
 
   /* xclip writes, we read. */
@@ -457,7 +458,7 @@ static void test_x11(void)
   wait_for_change(before);
   CHECK(hzcb_change_count(HZCB_CLIPBOARD) != before, "change count moved on a foreign copy");
   CHECK(!hzcb_owns(HZCB_CLIPBOARD), "we lost ownership");
-  CHECK(hzcb_read(HZCB_CLIPBOARD, "text/plain", &out, &err) == HZCB_OK && buf_is(&out, theirs), "read xclip text: %s",
+  CHECK(read_type(HZCB_CLIPBOARD, "text/plain", &out, &encoding, &err) == HZCB_OK && buf_is(&out, theirs), "read xclip text: %s",
         err.message);
   out.size = 0;
   CHECK(hzcb_has(HZCB_CLIPBOARD, "text/plain"), "has text/plain");
@@ -503,6 +504,7 @@ static void test_x11(void)
   c = hzcb_content_new();
   hzcb_content_add(c, "text/html", "<b>bold</b>", 11);
   hzcb_content_add(c, "text/plain", "bold", 4);
+  hzcb_content_add_native(c, "text/plain", "bold", 4);
   hzcb_content_add(c, "text/rtf", "{\\rtf1 bold}", 12);
   CHECK(hzcb_write(HZCB_CLIPBOARD, c, &err) == HZCB_OK, "write html: %s", err.message);
   CHECK(run("xclip -selection clipboard -o -t text/html", &out) == 0 && buf_is(&out, "<meta charset='utf-8'><b>bold</b>"),
@@ -510,17 +512,18 @@ static void test_x11(void)
   out.size = 0;
   size_t fs = 0, fe = 0;
   char *url = NULL;
-  CHECK(hzcb_read_html(HZCB_CLIPBOARD, &out, &fs, &fe, &url, &err) == HZCB_OK && buf_is(&out, "<b>bold</b>"),
-        "html round trip strips it again");
+  CHECK(hzcb_read_html(HZCB_CLIPBOARD, &out, &encoding, &fs, &fe, &url, &err) == HZCB_OK &&
+            buf_is(&out, "<b>bold</b>") && encoding == HZCB_ENC_UNKNOWN && fs == SIZE_MAX && fe == SIZE_MAX,
+        "html round trip strips it again; the reader finds the fragment");
   free(url);
   out.size = 0;
-  CHECK(hzcb_read(HZCB_CLIPBOARD, "text/rtf", &out, &err) == HZCB_OK && buf_is(&out, "{\\rtf1 bold}"), "rtf");
+  CHECK(read_type(HZCB_CLIPBOARD, "text/rtf", &out, &encoding, &err) == HZCB_OK && buf_is(&out, "{\\rtf1 bold}"), "rtf");
   out.size = 0;
 
   /* Files. */
   c = hzcb_content_new();
-  hzcb_content_add_file(c, "/tmp/a file.txt");
-  hzcb_content_add_file(c, "/tmp/b.txt");
+  hzcb_content_add_file(c, "/tmp/a file.txt", NULL, 0);
+  hzcb_content_add_file(c, "/tmp/b.txt", NULL, 0);
   c->cut = 1;
   CHECK(hzcb_write(HZCB_CLIPBOARD, c, &err) == HZCB_OK, "write files: %s", err.message);
   CHECK(run("xclip -selection clipboard -o -t x-special/gnome-copied-files", &out) == 0 &&
@@ -531,45 +534,44 @@ static void test_x11(void)
             buf_is(&out, "file:///tmp/a%20file.txt\r\nfile:///tmp/b.txt\r\n"),
         "uri-list on the wire");
   out.size = 0;
-  CHECK(run("xclip -selection clipboard -o", &out) == 0 && buf_is(&out, "/tmp/a file.txt\n/tmp/b.txt"),
-        "paths as text");
-  out.size = 0;
-  hzcb_strlist_t paths = { 0 };
+  /* (The paths as text come from the Haze side, hzcb_files_as_text.) */
+  CHECK(hzcb_files_as_text(), "linux offers files as text too");
+  hzcb_buf_t paths = { 0 };
   int cut = 0;
-  CHECK(hzcb_read_files(HZCB_CLIPBOARD, &paths, &cut, &err) == HZCB_OK && paths.count == 2 && cut &&
-            strcmp(paths.items[0], "/tmp/a file.txt") == 0,
+  CHECK(hzcb_read_files(HZCB_CLIPBOARD, &paths, &encoding, &cut, &err) == HZCB_OK && encoding == HZCB_ENC_UTF8 &&
+            cut && paths.size == 27 && memcmp(paths.data, "/tmp/a file.txt\0/tmp/b.txt\0", 27) == 0,
         "files round trip");
-  hzcb_strlist_clear(&paths);
+  paths.size = 0;
 
   /* Foreign uri-list. */
   const char *uris = "file:///etc/hosts\r\nfile:///tmp/x%20y\r\n";
   CHECK(feed("xclip -selection clipboard -i -t text/uri-list", uris, strlen(uris)) == 0, "xclip -i uri-list");
   usleep(100000);
-  CHECK(hzcb_read_files(HZCB_CLIPBOARD, &paths, &cut, &err) == HZCB_OK && paths.count == 2 && !cut &&
-            strcmp(paths.items[1], "/tmp/x y") == 0,
+  CHECK(hzcb_read_files(HZCB_CLIPBOARD, &paths, &encoding, &cut, &err) == HZCB_OK && !cut &&
+            paths.size == 20 && memcmp(paths.data, "/etc/hosts\0/tmp/x y\0", 20) == 0,
         "foreign uri-list: %s", err.message);
-  hzcb_strlist_clear(&paths);
+  paths.size = 0;
   CHECK(hzcb_has(HZCB_CLIPBOARD, "text/uri-list"), "has uri-list");
 
   /* Clearing. */
   CHECK(hzcb_clear(HZCB_CLIPBOARD, &err) == HZCB_OK, "clear");
   usleep(50000);
-  CHECK(hzcb_read(HZCB_CLIPBOARD, "text/plain", &out, &err) == HZCB_ERR_NOT_FOUND, "empty after clear (%d)", err.status);
+  CHECK(read_type(HZCB_CLIPBOARD, "text/plain", &out, &encoding, &err) == HZCB_ERR_NOT_FOUND, "empty after clear (%d)", err.status);
   CHECK(!hzcb_has(HZCB_CLIPBOARD, "text/plain"), "has nothing after clear");
 
   /* The primary selection is independent. */
-  hzcb_content_t *p = text_content("primary text");
+  hzcb_content_t *p = text_content("primary text", "primary text");
   CHECK(hzcb_write(HZCB_PRIMARY, p, &err) == HZCB_OK, "write primary");
   out.size = 0;
   CHECK(run("xclip -selection primary -o", &out) == 0 && buf_is(&out, "primary text"), "xclip reads primary");
 
   /* Leave something readable behind, and exercise the exit handoff. */
-  hzcb_write(HZCB_CLIPBOARD, text_content("native_test was here"), &err);
+  hzcb_write(HZCB_CLIPBOARD, text_content("native_test was here", "native_test was here"), &err);
 
   free(blob);
   hzcb_buf_free(&out);
   hzcb_strlist_free(&types);
-  hzcb_strlist_free(&paths);
+  hzcb_buf_free(&paths);
 }
 
 int main(void)

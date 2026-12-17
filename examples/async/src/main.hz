@@ -362,7 +362,7 @@ fn demoShare() {
 }
 
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     let only = args.length > 1 ? args[1] : "";
     let ran = false;
     if only == "" || only == "mutex" { fmt.println("mutex"); demoMutex(); ran = true; }

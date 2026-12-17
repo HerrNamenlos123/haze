@@ -1,0 +1,88 @@
+// Bytes become text by Bytes.decodeText() (TextOptions: CRLF and a lone CR
+// to LF, the BOM dropped, U+FFFD only on request), and ByteBuffer.string(),
+// cloneString() and Bytes.string() panic instead of handing out a str that
+// is not UTF-8.
+//
+// Regression (ledger, 2026-12-04): ByteBuffer.string() and Bytes.string()
+// had "TODO: UTF-8 validation" and turned any bytes into a str.
+
+namespace cases_text_decoding {
+
+    export fn register(s: mut testsuite.Suite) {
+        s.run(
+            "text: decodeText and the UTF-8 checks of string()",
+            """
+fn show(r: Result<str, TextError>): str {
+    if !r {
+        return "error";
+    }
+    let t = r as str;
+    let out = "";
+    for (let i = 0; i < t.length; i++) {
+        out = out + f"{t[i] as int} ";
+    }
+    return out;
+}
+
+fn main(): int {
+    let a = Bytes("a\\r\\nb\\rc");
+    fmt.println(show(a.decodeText()));
+    fmt.println(show(a.decodeText({ normalize: false })));
+    let bom = ByteBuffer();
+    bom.push(239 as u8); bom.push(187 as u8); bom.push(191 as u8); bom.push("x");
+    bom.commit();
+    fmt.println(show(bom.bytes().decodeText()));
+    let bad = ByteBuffer();
+    bad.push("a"); bad.push(255 as u8); bad.push("b");
+    bad.commit();
+    fmt.println(show(bad.bytes().decodeText()));
+    fmt.println(show(bad.bytes().decodeText({ replaceInvalid: true })));
+    fmt.println(attempt { bad.string(); "no panic" } recover e { e.message });
+    fmt.println(attempt { Bytes(200 as u8).string(); "no panic" } recover e { e.message });
+    fmt.println(show(Bytes(65 as u8).decodeText()));
+    fmt.println(show(Bytes(13 as u8).decodeText()));
+    let ok = ByteBuffer();
+    ok.push("é"); ok.push(65 as u8);
+    fmt.println(ok.cloneString());
+    ok.truncate(1);
+    fmt.println(attempt { ok.cloneString(); "no panic" } recover e { e.message });
+    // Binary writes that happen to be text are text.
+    let numbers = ByteBuffer();
+    numbers.pushU16(16705);
+    numbers.commit();
+    fmt.println(numbers.string());
+    // Bytes of a str are text; a cut through a character is not.
+    let word = Bytes("hé");
+    fmt.println(word.string());
+    fmt.println(attempt { word.slice(0, 2).string(); "no panic" } recover e { e.message });
+    // The empty input, and an invalid sequence cut off at the end.
+    fmt.println(show(Bytes().decodeText()));
+    let cut = ByteBuffer();
+    cut.push("a"); cut.push(195 as u8);
+    cut.commit();
+    fmt.println(show(cut.bytes().decodeText()));
+    fmt.println(show(cut.bytes().decodeText({ replaceInvalid: true })));
+    return 0;
+}
+""",
+            """
+97 10 98 10 99 
+97 13 10 98 13 99 
+120 
+error
+97 239 191 189 98 
+ByteBuffer.string: the bytes are not valid UTF-8 (the first invalid sequence starts at byte 1 of 3). A str always holds valid UTF-8; decode bytes that may not be text with decodeText(), which returns an error instead.
+Bytes.string: the bytes are not valid UTF-8 (the first invalid sequence starts at byte 0 of 1). A str always holds valid UTF-8; decode bytes that may not be text with decodeText(), which returns an error instead.
+65 
+10 
+éA
+ByteBuffer.cloneString: the bytes are not valid UTF-8 (the first invalid sequence starts at byte 0 of 1). A str always holds valid UTF-8; decode bytes that may not be text with decodeText(), which returns an error instead.
+AA
+hé
+Bytes.string: the bytes are not valid UTF-8 (the first invalid sequence starts at byte 1 of 2). A str always holds valid UTF-8; decode bytes that may not be text with decodeText(), which returns an error instead.
+
+error
+97 239 191 189 
+""");
+    }
+}

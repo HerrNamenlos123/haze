@@ -1246,6 +1246,10 @@ export namespace Conversion {
         kind: "structural-struct-conversion";
       }
     | {
+        // A tuple literal built as the target tuple type, element by element.
+        kind: "tuple-literal-elements";
+      }
+    | {
         // A named struct's own `operator as` produces the target (§4).
         kind: "convert-via-cast-operator";
         castOperator: Semantic.SymbolId;
@@ -1555,6 +1559,53 @@ export namespace Conversion {
     // naive return, it's the same type so just remove the cast
     if (resolvedSourceTypeUseId === resolvedTargetTypeUseId) {
       return { kind: "keep" };
+    }
+
+    // A tuple converts only while it is being constructed (docs/tuples.md): a
+    // tuple literal is built as the target type, each element taking the
+    // ordinary implicit conversion to its element type. A tuple that already
+    // exists never becomes another tuple type; only its mutability may change
+    // (the const rule further down, for the same element types).
+    if (
+      resolvedSourceTypeDef.variant === Semantic.ENode.TupleDatatype &&
+      resolvedTargetTypeDef.variant === Semantic.ENode.TupleDatatype &&
+      resolvedSourceTypeDefId !== resolvedTargetTypeDefId
+    ) {
+      if (sourceExpr.variant !== Semantic.ENode.StructLiteralExpr) {
+        return {
+          kind: "error",
+          message: `A tuple that already exists never converts to another tuple type: '${sourceTypeText}' is not '${targetTypeText}'. Construct the target from its elements, '(t[0], t[1], ...)', which converts each element.`,
+          code: HazeErrorCode.TupleValueDoesNotConvert,
+        };
+      }
+      if (
+        resolvedSourceTypeDef.elements.length !==
+        resolvedTargetTypeDef.elements.length
+      ) {
+        return {
+          kind: "error",
+          message: `A tuple of ${resolvedSourceTypeDef.elements.length} elements cannot become '${targetTypeText}', which has ${resolvedTargetTypeDef.elements.length}`,
+        };
+      }
+      for (let i = 0; i < sourceExpr.assign.length; i++) {
+        const element = buildConversionPlan(
+          sr,
+          sourceExpr.assign[i].value,
+          resolvedTargetTypeDef.elements[i],
+          constraints,
+          _sourceloc,
+          Mode.Implicit,
+          false
+        );
+        if (element.kind === "error") {
+          return {
+            kind: "error",
+            message: `Element ${i} of the tuple: ${element.message}`,
+            code: element.code,
+          };
+        }
+      }
+      return { kind: "tuple-literal-elements" };
     }
 
     // Computed<Alias<T>> → Computed<T>: the identity check above fails when the
@@ -2942,6 +2993,39 @@ export namespace Conversion {
         return literalId;
       }
 
+      case "tuple-literal-elements": {
+        assert(sourceExpr.variant === Semantic.ENode.StructLiteralExpr);
+        const resolvedTargetTypeDef = sr.typeDefNodes.get(
+          sr.typeUseNodes.get(sr.e.resolveAlias(targetTypeId)).type
+        );
+        assert(resolvedTargetTypeDef.variant === Semantic.ENode.TupleDatatype);
+        const flow = Semantic.FlowResult.fallthrough();
+        const writes = Semantic.WriteResult.empty();
+        const assign = sourceExpr.assign.map((a, i) => {
+          const converted = MakeConversion(
+            sr,
+            a.value,
+            resolvedTargetTypeDef.elements[i],
+            sr.e.currentContext.constraints,
+            sourceloc,
+            Mode.Implicit,
+            false
+          );
+          assert(converted.ok, "element conversion was checked by the planner");
+          const value = sr.exprNodes.get(converted.expr);
+          flow.addAll(value.flow);
+          writes.addAll(value.writes);
+          return { name: a.name, value: converted.expr };
+        });
+        return sr.b.addExpr<Semantic.StructLiteralExpr>(sr, {
+          ...sourceExpr,
+          assign: assign,
+          type: targetTypeId,
+          flow: flow,
+          writes: writes,
+        })[1];
+      }
+
       case "structural-struct-conversion": {
         // Build the TARGET's member set out of the source's, taking each member
         // that exists and leaving the rest to the target's defaults. Excess
@@ -3509,6 +3593,8 @@ export namespace Conversion {
       }
     } else if (def.variant === Semantic.ENode.FixedArrayDatatype) {
       result = isNocopyUse(sr, def.datatype);
+    } else if (def.variant === Semantic.ENode.TupleDatatype) {
+      result = def.elements.some((e) => isNocopyUse(sr, e));
     } else if (def.variant === Semantic.ENode.UntaggedUnionDatatype) {
       result = def.members.some((m) => isNocopyUse(sr, m));
     } else if (def.variant === Semantic.ENode.TaggedUnionDatatype) {
@@ -3789,6 +3875,8 @@ export namespace Conversion {
       case Semantic.ENode.FixedArrayDatatype:
       case Semantic.ENode.DynamicArrayDatatype:
         return useReachesMut(sr, def.datatype, visiting);
+      case Semantic.ENode.TupleDatatype:
+        return def.elements.some((e) => useReachesMut(sr, e, visiting));
       case Semantic.ENode.UntaggedUnionDatatype:
         return def.members.some((m) => useReachesMut(sr, m, visiting));
       case Semantic.ENode.TaggedUnionDatatype:
@@ -3801,8 +3889,8 @@ export namespace Conversion {
   /**
    * Whether copying a value of this type makes const data of it (Axiom C597):
    * true when the copy holds no reference to data other code can change. A
-   * primitive, an enum, a literal, and a value struct, fixed array or union
-   * built only of such things qualify, and so does anything that is const
+   * primitive, an enum, a literal, and a value struct, tuple, fixed array or
+   * union built only of such things qualify, and so does anything that is const
    * already. A reference to changeable data (a ref or stackref struct, a
    * dynamic array, a closure with its environment, a reactive cell) does not:
    * the copy would still share what it points to (C465).
@@ -3843,6 +3931,11 @@ export namespace Conversion {
       }
       case Semantic.ENode.FixedArrayDatatype:
         return memberCopyMakesConst(sr, def.datatype, visiting);
+      // Always a value: copied with its elements (docs/tuples.md).
+      case Semantic.ENode.TupleDatatype:
+        return def.elements.every((e) =>
+          memberCopyMakesConst(sr, e, visiting)
+        );
       case Semantic.ENode.UntaggedUnionDatatype:
         return def.members.every((m) => memberCopyMakesConst(sr, m, visiting));
       case Semantic.ENode.TaggedUnionDatatype:
@@ -3938,6 +4031,7 @@ export namespace Conversion {
       case Semantic.ENode.StructDatatype:
         return use.storage === EStorageClass.Value && isNocopyType(sr, use.type);
       case Semantic.ENode.FixedArrayDatatype:
+      case Semantic.ENode.TupleDatatype:
       case Semantic.ENode.UntaggedUnionDatatype:
       case Semantic.ENode.TaggedUnionDatatype:
         // Always stored inline: the definition decides.
@@ -4169,6 +4263,11 @@ export namespace Conversion {
 
       case Semantic.ENode.FixedArrayDatatype:
         return typeSupportsComparison(sr, def.datatype, inProgress);
+
+      case Semantic.ENode.TupleDatatype:
+        return def.elements.every((e) =>
+          typeSupportsComparison(sr, e, inProgress)
+        );
 
       case Semantic.ENode.DynamicArrayDatatype:
       case Semantic.ENode.SliceDatatype:

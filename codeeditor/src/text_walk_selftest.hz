@@ -1,0 +1,29 @@
+// ═══ Words and previews are whole characters ════════════════════════════
+//
+// The word under the caret (double-click, find's word search) and the cuts of
+// a search result's preview never fall inside a character: a combining mark
+// stays with the character it follows.
+
+fn runTextWalkSelfTest(run: mut KeyTestRun): void {
+    // x0 space1 n2 a3 ï4-5 v6 e7 space8 y9
+    let naive = wordRangeAt("x naïve y", 3);
+    run.check("a non-ASCII word", f"{naive.x},{naive.y}", "2,8");
+    // a0 b1, then a dash with an accent (2 to 4), c5 d6
+    let accented = "ab-\u0301cd";
+    let after = wordRangeAt(accented, 5);
+    run.check("an accented dash ends the word", f"{after.x},{after.y}", "5,7");
+    let before = wordRangeAt(accented, 0);
+    run.check("and starts the next one", f"{before.x},{before.y}", "0,2");
+    run.check("not on a word", f"{wordRangeAt(accented, 2).x},{wordRangeAt(accented, 2).y}", "2,2");
+
+    // Characters of 4 bytes before the match (a and a combining circle) and
+    // of 3 after it (a and an accent): a byte budget of 30 and 200 ends
+    // inside a code point on both sides.
+    let circled = "a\u20DD";
+    let accent = "a\u0301";
+    let line = circled.repeat(15) + "MATCH" + accent.repeat(70);
+    let match = previewMatch(line, 0, 60, 65);
+    run.checkBool("the run-up is whole characters", match.before == "..." + circled.repeat(8), true);
+    run.check("the hit", match.hit, "MATCH");
+    run.checkBool("the rest is whole characters", match.after == accent.repeat(67), true);
+}

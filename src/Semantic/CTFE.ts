@@ -698,6 +698,11 @@ function evalCTStructLiteral(
 ): CTValue | null {
   const typeUse = sr.typeUseNodes.get(structLiteral.type);
   const structTypeDef = sr.typeDefNodes.get(typeUse.type);
+  // A tuple literal is a struct literal of the lowered tuple (docs/tuples.md);
+  // tuples are not compile-time values.
+  if (structTypeDef.variant === Semantic.ENode.TupleDatatype) {
+    return null;
+  }
   assert(structTypeDef.variant === Semantic.ENode.StructDatatype);
 
   // Evaluate all fields to CTValue

@@ -83,12 +83,20 @@ ref struct Sim {
 
 // ── Fixtures ─────────────────────────────────────────────────────────
 
+// The text, or a panic when the bytes are not UTF-8.
+fn textOf(text: Result<str, TextError>): str {
+    if !text {
+        sys.panic("not UTF-8");
+    }
+    return text;
+}
+
 // A folder of its own for every scenario, created here so the next call
 // cannot pick it again.
 fn freshDir(name: str): str {
     let base = "/tmp";
-    if let t = env.get("TMPDIR") { base = t; }
-    if let t = env.get("TEMP") { base = t; }
+    if let t = attempt { env.get("TMPDIR")?! } else { sys.panic("TMPDIR is not UTF-8 text") } { base = t; }
+    if let t = attempt { env.get("TEMP")?! } else { sys.panic("TEMP is not UTF-8 text") } { base = t; }
     for (let i = 0; i < 100000; i++) {
         let dir = f"{base}/cas-tests-{name}-{i}";
         if let present = fs.exists(dir) {
@@ -540,7 +548,12 @@ fn scenarioSwitchWhileRead(sim: mut Sim) {
     while !reader.done() {
         reader.readSome(4096);
     }
-    sim.checkStr("reader saw the old token", reader.text(), TOKEN_A);
+    let seen = reader.text();
+    let seenText = "<not text>";
+    if seen {
+        seenText = seen as str;
+    }
+    sim.checkStr("reader saw the old token", seenText, TOKEN_A);
     // And a read that is still open while the file is replaced twice.
     let again = fs.openRead(f"{f.share}/active.token");
     if again is fs.Error {
@@ -1799,7 +1812,7 @@ fn mode(path: str): str {
     if r.exitCode != 0 {
         return "gone";
     }
-    return r.stdoutResult.trim();
+    return textOf(r.stdoutText()).trim();
 }
 
 // On Linux the tokens are this user's alone: the state folder and tokens/
@@ -1829,7 +1842,7 @@ fn scenarioFilesPrivate(sim: mut Sim) {
 }
 
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     let only = args.length >= 2 ? args[1] : "";
     let sim = Sim {};
     let run = (name: str, body: (s: mut Sim) => none): none => {

@@ -21,8 +21,25 @@ type = "lib"
 [compiler]
 flags = ["-D_XOPEN_SOURCE=500"]
 
+# Every function and every table in a section of its own, so the linker can
+# drop what a program never reaches (--gc-sections below): core holds the
+# Unicode tables (utf8proc, collation; about 640 KB), which a program that
+# never touches text by cluster or alphabet does not need. Linux only until
+# the Windows link (lld-link, /OPT:REF) is tested.
+#
+# A dropped function keeps its debug info, and lld points it at address 0 by
+# default: its line sequence then claims [0, size), on top of live code, and
+# the profiler and LLVM's tools alike name the wrong line. dead-reloc-in-nonalloc
+# points it at -1 instead, LLVM's tombstone, so the sequence starts above where
+# it ends and every reader drops it (LLVM's Sequence::isValid; the profiler does
+# the same, hzstd_profiling_dwarf_add_row). -1 is safe for all of .debug_*
+# because Haze writes DWARF 5 only; DWARF 4's .debug_ranges/.debug_loc would
+# read -1 as a base address entry.
+[compiler.linux]
+flags = ["-ffunction-sections", "-fdata-sections"]
+
 [linker.linux]
-flags = ["-ldl", "-lc", "-lm"]
+flags = ["-ldl", "-lc", "-lm", "-Wl,--gc-sections", "-Wl,-z,dead-reloc-in-nonalloc=.debug_*=0xffffffffffffffff"]
 
 [linker.win32]
 flags = ["-ldbghelp", "-lshell32"]

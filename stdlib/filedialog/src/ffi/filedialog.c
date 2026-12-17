@@ -7,6 +7,7 @@
 #include "hzstd/include/hzstd_memory.h"
 #include "hzstd/include/hzstd_string.h"
 #include "hzstd/include/hzstd_platform.h"
+#include "hzstd/include/hzstd_text.h"
 #include "nfd_common.c"
 
 #if defined(HAZE_PLATFORM_WIN32)
@@ -37,6 +38,18 @@ typedef struct {
   hzstd_str_t error;
 } hz_filedialog_multiple_result_t;
 
+// The path the dialog returned, or an error when it is not UTF-8 text (a
+// Linux name can be any bytes): no Haze path can name that file.
+static hz_filedialog_path_result_t hz_filedialog_chosen(const char *c_path) {
+  size_t length = strlen(c_path);
+  if (!hzstd_text_is_valid_utf8(c_path, (hzstd_int_t)length)) {
+    return (hz_filedialog_path_result_t){.result = hz_filedialog_result_error,
+                                         .error = HZSTD_STRING("the chosen path is not UTF-8 text", 33)};
+  }
+  return (hz_filedialog_path_result_t){.result = hz_filedialog_result_ok,
+                                       .path = hzstd_str_from_cstr_dup(hzstd_make_heap_allocator(), (char *)c_path)};
+}
+
 hz_filedialog_path_result_t
 hz_filedialog_open_dialog(hzstd_str_t filters, hzstd_str_t defaultPath) {
   const char *c_filters =
@@ -53,16 +66,15 @@ hz_filedialog_open_dialog(hzstd_str_t filters, hzstd_str_t defaultPath) {
   nfdresult_t result = NFD_OpenDialog(c_filters, c_defaultPath, &c_outPath);
 
   if (result == NFD_OKAY) {
-    hzstd_str_t path =
-        hzstd_str_from_cstr_dup(hzstd_make_heap_allocator(), c_outPath);
+    hz_filedialog_path_result_t chosen = hz_filedialog_chosen(c_outPath);
     free(c_outPath);
-    return (hz_filedialog_path_result_t){.result = hz_filedialog_result_ok, .path = path};
+    return chosen;
   } else if (result == NFD_CANCEL) {
     return (hz_filedialog_path_result_t){.result = hz_filedialog_result_cancel};
   } else {
     const char *error = NFD_GetError();
     hzstd_str_t errorMessage =
-        hzstd_str_from_cstr_dup(hzstd_make_heap_allocator(), (char *)error);
+        hzstd_str_from_shown_cstr(hzstd_make_heap_allocator(), error);
     return (hz_filedialog_path_result_t){.result = hz_filedialog_result_error, .error = errorMessage};
   }
 }
@@ -85,6 +97,14 @@ hz_filedialog_open_dialog_multiple(hzstd_str_t filters, hzstd_str_t defaultPath,
       NFD_OpenDialogMultiple(c_filters, c_defaultPath, &c_outPaths);
 
   if (result == NFD_OKAY) {
+    for (size_t i = 0; i < NFD_PathSet_GetCount(&c_outPaths); ++i) {
+      nfdchar_t *c_path = NFD_PathSet_GetPath(&c_outPaths, i);
+      if (!hzstd_text_is_valid_utf8(c_path, (hzstd_int_t)strlen(c_path))) {
+        NFD_PathSet_Free(&c_outPaths);
+        return (hz_filedialog_multiple_result_t){.result = hz_filedialog_result_error,
+                                                 .error = HZSTD_STRING("a chosen path is not UTF-8 text", 31)};
+      }
+    }
     hzstd_allocator_t arena = hzstd_make_arena_allocator(HZSTD_ARENA_OPTIONS("File dialog paths"));
     for (size_t i = 0; i < NFD_PathSet_GetCount(&c_outPaths); ++i) {
       nfdchar_t *c_path = NFD_PathSet_GetPath(&c_outPaths, i);
@@ -98,7 +118,7 @@ hz_filedialog_open_dialog_multiple(hzstd_str_t filters, hzstd_str_t defaultPath,
   } else {
     const char *error = NFD_GetError();
     hzstd_str_t errorMessage =
-        hzstd_str_from_cstr_dup(hzstd_make_heap_allocator(), (char *)error);
+        hzstd_str_from_shown_cstr(hzstd_make_heap_allocator(), error);
     return (hz_filedialog_multiple_result_t){.result = hz_filedialog_result_error, .error = errorMessage};
   }
 }
@@ -119,16 +139,15 @@ hz_filedialog_save_dialog(hzstd_str_t filters, hzstd_str_t defaultPath) {
   nfdresult_t result = NFD_SaveDialog(c_filters, c_defaultPath, &c_outPath);
 
   if (result == NFD_OKAY) {
-    hzstd_str_t path =
-        hzstd_str_from_cstr_dup(hzstd_make_heap_allocator(), c_outPath);
+    hz_filedialog_path_result_t chosen = hz_filedialog_chosen(c_outPath);
     free(c_outPath);
-    return (hz_filedialog_path_result_t){.result = hz_filedialog_result_ok, .path = path};
+    return chosen;
   } else if (result == NFD_CANCEL) {
     return (hz_filedialog_path_result_t){.result = hz_filedialog_result_cancel};
   } else {
     const char *error = NFD_GetError();
     hzstd_str_t errorMessage =
-        hzstd_str_from_cstr_dup(hzstd_make_heap_allocator(), (char *)error);
+        hzstd_str_from_shown_cstr(hzstd_make_heap_allocator(), error);
     return (hz_filedialog_path_result_t){.result = hz_filedialog_result_error, .error = errorMessage};
   }
 }
@@ -144,16 +163,15 @@ hz_filedialog_open_folder_dialog(hzstd_str_t defaultPath) {
   nfdresult_t result = NFD_PickFolder(c_defaultPath, &c_outPath);
 
   if (result == NFD_OKAY) {
-    hzstd_str_t path =
-        hzstd_str_from_cstr_dup(hzstd_make_heap_allocator(), c_outPath);
+    hz_filedialog_path_result_t chosen = hz_filedialog_chosen(c_outPath);
     free(c_outPath);
-    return (hz_filedialog_path_result_t){.result = hz_filedialog_result_ok, .path = path};
+    return chosen;
   } else if (result == NFD_CANCEL) {
     return (hz_filedialog_path_result_t){.result = hz_filedialog_result_cancel};
   } else {
     const char *error = NFD_GetError();
     hzstd_str_t errorMessage =
-        hzstd_str_from_cstr_dup(hzstd_make_heap_allocator(), (char *)error);
+        hzstd_str_from_shown_cstr(hzstd_make_heap_allocator(), error);
     return (hz_filedialog_path_result_t){.result = hz_filedialog_result_error, .error = errorMessage};
   }
 }
@@ -258,8 +276,7 @@ hz_filedialog_path_result_t hz_filedialog_job_result(hzstd_cptr_t job_)
   }
   hz_filedialog_path_result_t result = { 0 };
   if (job->result == NFD_OKAY) {
-    result.result = hz_filedialog_result_ok;
-    result.path = hzstd_str_from_cstr_dup(hzstd_make_heap_allocator(), job->outPath);
+    result = hz_filedialog_chosen(job->outPath);
     free(job->outPath);
     job->outPath = NULL;
   }
@@ -268,7 +285,7 @@ hz_filedialog_path_result_t hz_filedialog_job_result(hzstd_cptr_t job_)
   }
   else {
     result.result = hz_filedialog_result_error;
-    result.error = hzstd_str_from_cstr_dup(hzstd_make_heap_allocator(), job->error);
+    result.error = hzstd_str_from_shown_cstr(hzstd_make_heap_allocator(), job->error);
   }
   job->collected = true;
   job->collectedResult = result;

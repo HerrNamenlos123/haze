@@ -1,0 +1,6 @@
+# Every Rust static library linked into one Haze binary must come from the
+# same toolchain: each carries its own copy of std, and two different ones
+# collide at link time (duplicate rust_eh_personality). This is the channel
+# wgpu-native pins (stdlib/wgpu/scripts/build-wgpu.hz); change both together.
+[toolchain]
+channel = "1.93"

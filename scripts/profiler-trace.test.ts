@@ -31,7 +31,7 @@ fn work(seconds: real): int {
     return x;
 }
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     let p = Profiler({ samplingRate: 2000, memoryInstrumentation: false, memoryInstrumentationStacktraces: false });
     let yielder = task.spawn(() => {
         sys.yield();

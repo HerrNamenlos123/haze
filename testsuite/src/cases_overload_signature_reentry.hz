@@ -1,0 +1,178 @@
+// ============================================================================
+// REGRESSION TEST: an overload is never chosen against a half-built signature.
+//
+// A function's signature was cached before its parameter and return types
+// were elaborated. Elaborating such a type can elaborate unrelated code: a
+// type named in another namespace elaborates that whole namespace, function
+// bodies included. When one of those bodies called the function being built,
+// the overload choice found it in the cache without parameters ("Too many
+// parameters given") and picked the generic catch-all instead. Whether that
+// happened depended on which namespace block came first, so on source file
+// order: core failed to build whenever system.hz was listed first
+// (`fmt.println` of a stacktrace hit format_to<T>'s static_assert, H7015).
+// Each layout below is one file, so the order is fixed.
+// ============================================================================
+
+namespace cases_overload_signature_reentry {
+
+    export fn register(s: mut testsuite.Suite) {
+
+        // put(psys.Thing) is elaborated with pf's first block; its parameter
+        // type elaborates psys, whose show() calls put on a Thing.
+        s.run(
+            "overload signature reentry: a parameter type whose namespace calls the overload",
+            """
+namespace pf {
+    export fn say(args: ...) :: final {
+        for comptime arg, i in args {
+            proxy(arg);
+        }
+    }
+
+    export fn proxy<T>(value: T) :: final {
+        put(value);
+    }
+
+    export fn put<T>(value: T) {
+        static_assert(false, f"generic put for '{T.prettyName}'");
+    }
+
+    export fn put(value: int) {
+        fmt.println(f"int {value}");
+    }
+}
+
+namespace pdata {
+    export struct Thing {
+        a: int;
+    }
+}
+
+namespace psys {
+    export type Thing = pdata.Thing;
+
+    export fn show(t: Thing) {
+        pf.say(t);
+    }
+}
+
+namespace pf {
+    export fn put(value: psys.Thing) {
+        fmt.println(f"thing {value.a}");
+    }
+}
+
+fn main(): int {
+    pf.say(3);
+    psys.show(pdata.Thing { a: 7 });
+    return 0;
+}
+""",
+            "int 3\nthing 7\n");
+
+        // The same overloads with psys's block first: elaborating psys
+        // reaches pf, whose put(psys.Thing) then finds psys already there.
+        // Built before the fix too.
+        s.run(
+            "overload signature reentry: the same overloads with the calling namespace first",
+            """
+namespace pdata {
+    export struct Thing {
+        a: int;
+    }
+}
+
+namespace psys {
+    export type Thing = pdata.Thing;
+
+    export fn show(t: Thing) {
+        pf.say(t);
+    }
+}
+
+namespace pf {
+    export fn say(args: ...) :: final {
+        for comptime arg, i in args {
+            proxy(arg);
+        }
+    }
+
+    export fn proxy<T>(value: T) :: final {
+        put(value);
+    }
+
+    export fn put<T>(value: T) {
+        static_assert(false, f"generic put for '{T.prettyName}'");
+    }
+
+    export fn put(value: int) {
+        fmt.println(f"int {value}");
+    }
+}
+
+namespace pf {
+    export fn put(value: psys.Thing) {
+        fmt.println(f"thing {value.a}");
+    }
+}
+
+fn main(): int {
+    pf.say(3);
+    psys.show(pdata.Thing { a: 7 });
+    return 0;
+}
+""",
+            "int 3\nthing 7\n");
+
+        // Only the return type reaches psys, so the parameters are complete
+        // when psys calls put. Built before the fix too; the return type is now
+        // complete as well before the signature can be found.
+        s.run(
+            "overload signature reentry: a return type whose namespace calls the overload",
+            """
+namespace pf {
+    export fn proxy<T>(value: T): int :: final {
+        return put(value);
+    }
+
+    export fn put<T>(value: T): int {
+        static_assert(false, f"generic put for '{T.prettyName}'");
+        return 0;
+    }
+
+    export fn put(value: int): int {
+        return value;
+    }
+}
+
+namespace pdata {
+    export struct Thing {
+        a: int;
+    }
+}
+
+namespace psys {
+    export type Count = int;
+
+    export fn show(t: pdata.Thing) {
+        let n = pf.proxy(t);
+        fmt.println(f"count {n}");
+    }
+}
+
+namespace pf {
+    export fn put(value: pdata.Thing): psys.Count {
+        return value.a * 2;
+    }
+}
+
+fn main(): int {
+    let three: int = 3;
+    fmt.println(f"int {pf.proxy(three)}");
+    psys.show(pdata.Thing { a: 7 });
+    return 0;
+}
+""",
+            "int 3\ncount 14\n");
+    }
+}

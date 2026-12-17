@@ -53,12 +53,12 @@ export struct CommandEncoder {
                 __c__("depthStencilPtr = depthStencilRaw;");
             }
 
-            let timestamps: ffi.WGPURenderPassTimestampWrites = uninitialized;
+            let timestamps: ffi.WGPUPassTimestampWrites = uninitialized;
             if descriptor.timestampWrites {
                 timestamps = toFFI(descriptor.timestampWrites);
             }
             let stackref timestampStorage = timestamps;
-            let timestampPtr = none as ref ffi.WGPURenderPassTimestampWrites | none;
+            let timestampPtr = none as ref ffi.WGPUPassTimestampWrites | none;
             if descriptor.timestampWrites {
                 let timestampRaw = ffi.extractRawUnsafeStackrefPointer(timestampStorage);
                 __c__("timestampPtr = timestampRaw;");

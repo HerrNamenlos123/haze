@@ -1113,11 +1113,13 @@ export ref struct Reader {
         this.strings.clear();
         for (let i = 0; i < count; i++) {
             let length = block.readU32() as int;
-            if this.views {
-                this.strings.push(block.readView(length).string());
-            } else {
-                this.strings.push(block.readStr(length));
+            // Without normalize, valid text comes back as a view of the bytes.
+            let text = this.views ? block.readView(length).decodeText({ normalize: false }) : block.readStr(length);
+            if !text {
+                this.fail(Problem.Damaged, "a string that is not UTF-8 text");
+                return none;
             }
+            this.strings.push(text);
         }
         this.input = body;
         this.bodyOffset = blockOffset + bodyStart;
@@ -1156,7 +1158,12 @@ export ref struct Reader {
         let nameCount = r.readU16() as int;
         for (let i = 0; i < nameCount && !r.overran(); i++) {
             let length = r.readU16() as int;
-            this.file.names.push(r.readStr(length));
+            let name = r.readStr(length);
+            if !name {
+                this.fail(Problem.Damaged, "a name that is not UTF-8 text");
+                return false;
+            }
+            this.file.names.push(name);
         }
         let typeCount = r.readU16() as int;
         for (let i = 0; i < typeCount && !r.overran(); i++) {

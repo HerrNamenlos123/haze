@@ -1,9 +1,9 @@
 
 fn main(): int {
     attempt {
-        let sourceDir = env.get("HAZE_MODULE_SOURCE_DIR");
+        let sourceDir = attempt { env.get("HAZE_MODULE_SOURCE_DIR")?! } else { sys.panic("HAZE_MODULE_SOURCE_DIR is not UTF-8 text") };
         if !sourceDir { raise f"HAZE_MODULE_SOURCE_DIR not defined"; }
-        let binaryDir = env.get("HAZE_MODULE_BINARY_DIR");
+        let binaryDir = attempt { env.get("HAZE_MODULE_BINARY_DIR")?! } else { sys.panic("HAZE_MODULE_BINARY_DIR is not UTF-8 text") };
         if !binaryDir { raise f"HAZE_MODULE_BINARY_DIR not defined"; }
 
         let repoPath = f"{binaryDir}/wgpu-native";
@@ -14,9 +14,24 @@ fn main(): int {
             })?!;
         }
 
+        // The pin: the head of gfx-rs/wgpu-native PR #630 (wgpu-core on wgpu
+        // trunk 1a3a4cc2, past v30), pinned by hash until the PR is merged.
+        // No branch carries it, so a clone does not have it: fetch the PR's
+        // ref once. The hash, never the ref, decides what is built.
+        let pin = "8322fe1a94ad0193c3393d03fd2a2f3c565e320b";
+        attempt {
+            process.run("git", { "cat-file", "-e", pin }, { cwd: repoPath })?!;
+        }
+        else {
+            process.run("git", { "fetch", "https://github.com/gfx-rs/wgpu-native.git", "refs/pull/630/head" }, {
+                inherit_stdio: true,
+                cwd: repoPath,
+            })?!;
+        };
+
         // --force drops the patches below from the previous run, so they
         // apply to a clean tree every time.
-        process.run("git", { "-c", "advice.detachedHead=false", "checkout", "--force", "768f15f6ace8e4ec8e8720d5732b29e0b34250a8" }, {
+        process.run("git", { "-c", "advice.detachedHead=false", "checkout", "--force", pin }, {
             inherit_stdio: true,
             cwd: repoPath,
         })?!;
@@ -26,15 +41,9 @@ fn main(): int {
             cwd: repoPath,
         })?!;
 
-        // Changes to wgpu-native itself. Each is listed as an input in
-        // haze.toml, so changing one rebuilds it.
-        //   memory-usage-hint: wgpu.h cannot pass a device's memory hints, so
-        //   every device got wgpu's default, Performance. Its Vulkan backend
-        //   then reserves device memory in 128 MiB blocks: an empty window
-        //   held 236 MiB, all of it system RAM on an integrated GPU.
-        let patches: []str = [
-            "memory-usage-hint.patch",
-        ];
+        // Changes to wgpu-native itself, from patches/. Each is listed as an
+        // input in haze.toml, so changing one rebuilds it. None at this pin.
+        let patches: []str = [];
         for patch in patches {
             process.run("git", { "apply", f"{sourceDir}/patches/{patch}" }, {
                 inherit_stdio: true,
@@ -57,7 +66,7 @@ fn main(): int {
         // the cargo registry and this build folder) starts at the home folder:
         // it becomes "~", so a binary built here does not carry its builder's
         // name. A TOML literal string, so Windows backslashes stay as they are.
-        let home = env.get(sys.isWin32() ? "USERPROFILE" : "HOME");
+        let home = attempt { env.get(sys.isWin32() ? "USERPROFILE" : "HOME")?! } else { sys.panic("The home folder (USERPROFILE / HOME) is not UTF-8 text") };
         if !home { raise "No home folder (USERPROFILE / HOME) to remap"; }
         process.run("cargo", { "build", "--release", "--config", f"build.rustflags=['--remap-path-prefix={home}=~']" }, {
             inherit_stdio : true,

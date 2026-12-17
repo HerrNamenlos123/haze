@@ -347,7 +347,11 @@ ref struct Tagged {
         else if comptime T is u64 || T is usize { return this.input.readU64(); }
         else if comptime T is f32 { return this.input.readF32(); }
         else if comptime T is f64 || T is real { return this.input.readF64(); }
-        else if comptime T is str { let n = this.input.readU32(); return this.input.readStr(n as int); }
+        else if comptime T is str {
+            let n = this.input.readU32();
+            let text = attempt { this.input.readStr(n as int)?! } else { sys.panic("a str that is not UTF-8 text") };
+            return text;
+        }
         else if comptime T is Bytes { let n = this.input.readU32(); return this.input.readBytes(n as int); }
         else { static_assert(false, "unsupported"); }
         sys.unreachable();
@@ -360,7 +364,7 @@ ref struct Tagged {
         while this.remaining[this.remaining.length - 1] > 0 {
             this.remaining[this.remaining.length - 1] = this.remaining[this.remaining.length - 1] - 1;
             let nameLength = this.input.readU32();
-            let name = this.input.readStr(nameLength as int);
+            let name = attempt { this.input.readStr(nameLength as int)?! } else { sys.panic("a field name that is not UTF-8 text") };
             let size = this.input.readU32();
             if this.input.overran() {
                 return -1;

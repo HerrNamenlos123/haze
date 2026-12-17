@@ -230,7 +230,7 @@ fn main(): int {
             """
 __c__("static const hzstd_int_t tl_zero = 0;\nstatic hzstd_tl_desc_t tl_old = { .abi_version = HZSTD_TL_ABI_VERSION + 1, .align = _Alignof(hzstd_int_t), .size = sizeof(hzstd_int_t), .initial = &tl_zero, .module = \\"oldlib\\", .fingerprint = 1 };");
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         let p = sys.contextPtr();
         do unsafe { __c__("hzstd_tl_block((hzstd_context_t *)p, &tl_old);"); };
@@ -238,8 +238,8 @@ fn main(): int {
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    let named = r.stderrResult.contains("oldlib");
-    fmt.println(f"{r.exitCode} {named} {r.stdoutResult.length}");
+    let named = (attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("oldlib");
+    fmt.println(f"{r.exitCode} {named} {(attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).length}");
     return 0;
 }
 """,

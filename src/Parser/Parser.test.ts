@@ -359,6 +359,34 @@ describe("function types return a union, in both parsers", () => {
   });
 });
 
+// Malformed source with non-ASCII text where the native parser cut token
+// text from inside a code point: a stray multi-byte character became a
+// one-byte token, and an unterminated regex literal had every body byte cut
+// out as a flag. The server panicked ("Bytes.string: the bytes are not valid
+// UTF-8") instead of reporting the syntax error.
+describe("non-ASCII text in malformed source, in the native parser", () => {
+  useBothParsers();
+
+  for (const [source, message] of [
+    ["fn main(): int { let \u20acx = 1; return 0; }", "Unexpected character"],
+    ["fn \u20ac() {}", "Unexpected character"],
+    ["fn main(): int { let x = 1 \u20ac 2; return 0; }", "Unexpected character"],
+    ['fn main(): int { let x = r"\u00e9\n; return 0; }', "Unterminated regex literal"],
+  ]) {
+    test(source, async () => {
+      const outcome = await parseWithNative(source);
+      expect("error" in outcome).toBe(true);
+      const error = (outcome as { error: unknown }).error;
+      expect(error).toBeInstanceOf(CompilerError);
+      expect((error as CompilerError).rawMessage).toBe(message);
+    });
+  }
+
+  test("the server still parses afterwards", async () => {
+    expect("ast" in (await parseWithNative("fn f() {}"))).toBe(true);
+  });
+});
+
 describe("extern C function types, in both parsers", () => {
   useBothParsers();
 
@@ -1016,4 +1044,174 @@ describe("`:: context` on an extern C function, in both parsers", () => {
     expect(error.message).toContain("an enum takes no requirements");
     expect([error.line, error.column]).toEqual([1, 7]);
   });
+});
+
+/** Every node of one variant in an AST, in walk order. */
+function nodesOf(ast: unknown, variant: string): Record<string, unknown>[] {
+  const found: Record<string, unknown>[] = [];
+  const walk = (node: unknown) => {
+    if (node === null || typeof node !== "object") {
+      return;
+    }
+    const record = node as Record<string, unknown>;
+    if (record["variant"] === variant) {
+      found.push(record);
+    }
+    for (const [key, value] of Object.entries(record)) {
+      if (key !== "sourceloc") {
+        walk(value);
+      }
+    }
+  };
+  walk(ast);
+  return found;
+}
+
+describe("tuples, in both parsers (docs/tuples.md)", () => {
+  useBothParsers();
+
+  const tupleSizes = async (source: string, variant: string) =>
+    nodesOf(await parseBoth(source), variant).map(
+      (n) => (n["elements"] as unknown[]).length
+    );
+
+  test("values: (), (a,), (a, b), (a, b,), nested", async () => {
+    const sizes = await tupleSizes(
+      "fn f() { let a = (); let b = (x,); let c = (x, y); let d = (x, y,); let e = ((x, y), z); }",
+      "TupleLiteralExpr"
+    );
+    expect(sizes).toEqual([0, 1, 2, 2, 2, 2]);
+  });
+
+  test("values: (a) is only parentheses", async () => {
+    const ast = await parseBoth("fn f() { let a = (x); let b = ((x)); }");
+    expect(nodesOf(ast, "TupleLiteralExpr")).toEqual([]);
+    expect(nodesOf(ast, "ParenthesisExpr").length).toBe(3);
+  });
+
+  test("types: (), (T,), (A, B), nested; (T) is only parentheses", async () => {
+    const sizes = await tupleSizes(
+      "type A = (); type B = (int,); type C = (int, str); type D = ((int, str), bool,); type E = (int);",
+      "TupleTypeExpr"
+    );
+    expect(sizes).toEqual([0, 1, 2, 2, 2]);
+  });
+
+  test("types: function types keep their parentheses", async () => {
+    const ast = await parseBoth(
+      "type F = () => int; type G = (a: int, b: str) => (int, str); type H = (t: (int, str)) -> ();"
+    );
+    // `=>` makes a callable type, `->` a function type.
+    expect(nodesOf(ast, "CallableTypeExpr").length).toBe(2);
+    expect(nodesOf(ast, "FunctionTypeExpr").length).toBe(1);
+    expect(
+      nodesOf(ast, "TupleTypeExpr").map((n) => (n["elements"] as []).length)
+    ).toEqual([2, 2, 0]);
+  });
+
+  test("lambdas keep their parameter lists; a parameter may take a tuple", async () => {
+    const ast = await parseBoth(
+      "fn f() { let a = (p: (int, str), d) => {}; let b = (x, y) => x; let c = () => 1; let d = (x): (int, str) => (x, \"s\"); }"
+    );
+    expect(nodesOf(ast, "LambdaExpr").length).toBe(4);
+    expect(
+      nodesOf(ast, "TupleTypeExpr").map((n) => (n["elements"] as []).length)
+    ).toEqual([2, 2]);
+    expect(
+      nodesOf(ast, "TupleLiteralExpr").map((n) => (n["elements"] as []).length)
+    ).toEqual([2]);
+  });
+
+  test("calls keep their argument lists; a tuple argument has its own parentheses", async () => {
+    const ast = await parseBoth("fn f() { g((1, 2)); g(1, 2); }");
+    const calls = nodesOf(ast, "ExprCallExpr");
+    expect(calls.map((c) => (c["arguments"] as []).length)).toEqual([1, 2]);
+    expect(nodesOf(ast, "TupleLiteralExpr").length).toBe(1);
+  });
+
+  test("destructuring: let, const, one name with its comma, an annotation", async () => {
+    const ast = await parseBoth(
+      "fn f() { let (a, b) = t; const (c,) = t; let (d, e,): (int, str) = t; }"
+    );
+    const statements = nodesOf(ast, "TupleDestructuringStatement");
+    expect(statements.map((s) => s["names"])).toEqual([
+      ["a", "b"],
+      ["c"],
+      ["d", "e"],
+    ]);
+    expect(nodesOf(ast, "TupleTypeExpr").length).toBe(1);
+  });
+
+  test("destructuring: one name without its comma, or none, is rejected", async () => {
+    for (const source of ["fn f() { let (a) = t; }", "fn f() { let () = t; }"]) {
+      expect("error" in parseWithAntlr(source)).toBe(true);
+      expect("error" in (await parseWithNative(source))).toBe(true);
+    }
+  });
+});
+
+describe("string literals are UTF-8 text, in both parsers", () => {
+  useBothParsers();
+
+  // `\x` and octal escapes are raw bytes, which must make whole UTF-8
+  // characters; `\u` / `\U` name a code point. The value is what both parsers
+  // agree on, as text.
+  const accepted: [string, string, string][] = [
+    ["two-byte \\x run", String.raw`"\xC3\xA9"`, "é"],
+    ["four-byte \\x run", String.raw`"\xF0\x9F\x98\x80"`, "😀"],
+    ["ASCII by \\x and octal", String.raw`"a\x41\101"`, "aAA"],
+    ["\\u and \\U", String.raw`"é\U0001F600"`, "é😀"],
+    ["octal bytes", String.raw`"\303\251"`, "é"],
+    ["starts with a combining mark (escaped)", '"́x"', "́x"],
+    ["starts with a combining mark (literal)", '"́x"', "́x"],
+    ["f-string text", String.raw`f"\xC3\xA9{x}"`, "é"],
+    ["an escaped U+FEFF", String.raw`"\xEF\xBB\xBFx"`, "\uFEFFx"],
+    ["\\u after escaped bytes", String.raw`"\xC3\xA9\u00E9"`, "éé"],
+  ];
+
+  for (const [name, literal, value] of accepted) {
+    test(`accepts ${name}`, async () => {
+      const ast = await parseBoth(`fn f() { let s = ${literal}; }`);
+      expect(JSON.stringify(ast)).toContain(JSON.stringify(value));
+    });
+  }
+
+  const rejected: [string, string, string][] = [
+    ["a cut-off character", String.raw`"\xC3"`, "end inside a UTF-8 character"],
+    ["a cut-off character before text", String.raw`"\xC3x"`, "end inside a UTF-8 character"],
+    ["a byte that starts no character", String.raw`"\xFF"`, "are not UTF-8"],
+    ["a stray continuation byte", String.raw`"\x80"`, "are not UTF-8"],
+    ["an overlong form", String.raw`"\xE0\x80\xA9"`, "are not UTF-8"],
+    ["an encoded surrogate", String.raw`"\xED\xA0\x80"`, "are not UTF-8"],
+    ["a \\u surrogate", String.raw`"\uD800"`, "names a surrogate"],
+    ["a \\U past U+10FFFF", String.raw`"\U00110000"`, "no code point at all"],
+    ["an octal escape past one byte", String.raw`"\777"`, "larger than one byte"],
+    ["a cut-off character in f-string text", String.raw`f"\xC3{x}"`, "end inside a UTF-8 character"],
+    // A sequence is not UTF-8 from its first wrong byte on, cut off or not.
+    ["a cut-off overlong form", String.raw`"\xE0\x80"`, "are not UTF-8"],
+    ["a cut-off surrogate", String.raw`"\xED\xA0"`, "are not UTF-8"],
+    ["a \\u after a cut-off character", String.raw`"\xC3\u00E9"`, "end inside a UTF-8 character"],
+    ["the first problem stands", String.raw`"\xFF\xC3"`, "are not UTF-8"],
+  ];
+
+  for (const [name, literal, problem] of rejected) {
+    test(`rejects ${name}`, async () => {
+      const source = `fn f() { let s = ${literal}; }`;
+      const describeError = (outcome: Outcome) => {
+        expect("error" in outcome).toBe(true);
+        const e = (outcome as { error: unknown }).error as CompilerError;
+        expect(e).toBeInstanceOf(CompilerError);
+        return {
+          message: e.rawMessage,
+          line: e.loc?.start.line,
+          column: e.loc?.start.column,
+        };
+      };
+      const antlr = describeError(parseWithAntlr(source));
+      const native = describeError(await parseWithNative(source));
+      expect(native).toEqual(antlr);
+      expect(antlr.message).toStartWith("This string literal is not valid text: ");
+      expect(antlr.message).toContain(problem);
+    });
+  }
 });

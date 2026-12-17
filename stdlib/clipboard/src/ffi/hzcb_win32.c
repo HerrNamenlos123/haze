@@ -16,9 +16,10 @@
      audio/wav      CF_WAVE
      anything else  a format registered under the MIME type's own name
 
-   Line endings: Windows text uses CRLF. Writes turn "\n" into "\r\n" and
-   reads turn "\r\n" back into "\n" -- what Qt, GTK and Java do -- so text
-   round-trips unchanged and a Haze program only ever sees "\n".
+   Line endings: Windows text uses CRLF. The writer encodes text with "\r\n"
+   for "\n" (hzcb_native_text_encoding) and the reader's decoding turns them
+   back into "\n" -- what Qt, GTK and Java do -- so text round-trips and a
+   Haze program only ever sees "\n".
 
    Every native payload is built before the clipboard is opened: while we hold
    it open, no other program on the desktop can read or write it. */
@@ -82,25 +83,38 @@ static int hzcb_open(hzcb_error_t *err)
   return hzcb_fail(err, HZCB_ERR_BUSY, "another program is holding the clipboard open");
 }
 
+/* Format names cross the Win32 API as UTF-16; the system converts them, as
+   for any other API string (format names are names, not clipboard text). 0
+   when the name is not valid UTF-8. */
 static UINT hzcb_register(const char *name)
 {
-  hzcb_buf_t wide = { 0 };
-  UINT format = 0;
-  if (hzcb_utf8_to_utf16le((const unsigned char *)name, strlen(name), 0, &wide)) {
-    format = RegisterClipboardFormatW((const WCHAR *)wide.data);
+  int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, NULL, 0);
+  if (units <= 0) {
+    return 0;
   }
-  hzcb_buf_free(&wide);
+  WCHAR *wide = (WCHAR *)malloc((size_t)units * sizeof(WCHAR));
+  UINT format = 0;
+  if (wide && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, wide, units) == units) {
+    format = RegisterClipboardFormatW(wide);
+  }
+  free(wide);
   return format;
 }
 
-/* The name of a registered format, as UTF-8; empty for predefined ones. */
+/* The name of a registered format, as UTF-8; empty for predefined ones and
+   for names that are not valid UTF-16. */
 static void hzcb_format_name(UINT format, hzcb_buf_t *out)
 {
   WCHAR name[256];
+  char utf8[256 * 3 + 1];
   int length = GetClipboardFormatNameW(format, name, 256);
-  out->size = 0;
+  int bytes = 0;
   if (length > 0) {
-    hzcb_utf16_to_utf8((const unsigned char *)name, (size_t)length * 2, 0, 0, out);
+    bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name, length, utf8, (int)sizeof(utf8) - 1, NULL, NULL);
+  }
+  out->size = 0;
+  if (bytes > 0) {
+    hzcb_buf_append(out, utf8, (size_t)bytes);
   }
   hzcb_buf_append_byte(out, 0);
 }
@@ -173,11 +187,6 @@ static int hzcb_add_dword(hzcb_natives_t *n, const char *name, DWORD value)
   return !b || hzcb_buf_append(b, &value, sizeof(value));
 }
 
-static int hzcb_is_text_type(const char *t)
-{
-  return hzcb_streq_nocase(t, HZCB_MIME_TEXT) || hzcb_startswith_nocase(t, "text/plain;");
-}
-
 static int hzcb_is_rtf_type(const char *t)
 {
   return hzcb_streq_nocase(t, HZCB_MIME_RTF) || hzcb_streq_nocase(t, "text/richtext") ||
@@ -190,9 +199,14 @@ static int hzcb_build(const hzcb_content_t *c, hzcb_natives_t *n, hzcb_error_t *
     const hzcb_entry_t *e = &c->entries[i];
     hzcb_buf_t *b;
     int ok = 1;
-    if (hzcb_is_text_type(e->type)) {
+    if (hzcb_is_plain_text(e->type)) {
+      /* UTF-16 with CRLF line ends, encoded by the writer
+         (hzcb_native_text_encoding); the block ends in a NUL unit. */
+      if (!e->has_native) {
+        return hzcb_fail(err, HZCB_ERR_FAILED, "%s came without its UTF-16 form", e->type);
+      }
       b = hzcb_natives_add(n, HZCB_CF_UNICODETEXT);
-      ok = !b || hzcb_utf8_to_utf16le(e->data.data, e->data.size, 1, b);
+      ok = !b || (hzcb_buf_append(b, e->native.data, e->native.size) && hzcb_buf_append(b, "\0\0", 2));
     }
     else if (hzcb_streq_nocase(e->type, HZCB_MIME_HTML)) {
       b = hzcb_natives_add(n, hzcb_register("HTML Format"));
@@ -245,7 +259,7 @@ static int hzcb_build(const hzcb_content_t *c, hzcb_natives_t *n, hzcb_error_t *
     }
     hzcb_buf_t *b = hzcb_natives_add(n, HZCB_CF_HDROP);
     /* What Explorer writes: copy offers copy or link, cut offers move. */
-    if ((b && !hzcb_hdrop_build(&c->files, b)) ||
+    if ((b && !hzcb_hdrop_build(&c->native_files, b)) ||
         !hzcb_add_dword(n, "Preferred DropEffect",
                         c->cut ? HZCB_DROPEFFECT_MOVE : (HZCB_DROPEFFECT_COPY | HZCB_DROPEFFECT_LINK))) {
       return hzcb_fail(err, HZCB_ERR_FAILED, "out of memory");
@@ -469,36 +483,31 @@ static UINT hzcb_first_available(const UINT *formats, size_t count)
   return 0;
 }
 
-static int hzcb_read_uri_list(hzcb_buf_t *out, hzcb_error_t *err)
+/* The CF_HDROP file list as paths (hzcb_hdrop_parse), which the reader
+   turns into URIs. */
+static int hzcb_read_hdrop(hzcb_buf_t *out, int *encoding, hzcb_error_t *err)
 {
   hzcb_buf_t raw = { 0 };
-  hzcb_strlist_t paths = { 0 };
   int status = hzcb_get(HZCB_CF_HDROP, &raw, err);
-  if (status == HZCB_OK) {
-    if (!hzcb_hdrop_parse(raw.data, raw.size, &paths)) {
-      status = hzcb_fail(err, HZCB_ERR_INVALID, "malformed file list on the clipboard");
-    }
-    for (size_t i = 0; status == HZCB_OK && i < paths.count; i++) {
-      if (!hzcb_path_to_file_uri(paths.items[i], out) || !hzcb_buf_append_str(out, "\r\n")) {
-        status = hzcb_fail(err, HZCB_ERR_FAILED, "cannot express %s as a URI", paths.items[i]);
-      }
-    }
+  if (status == HZCB_OK && !hzcb_hdrop_parse(raw.data, raw.size, out, encoding)) {
+    status = hzcb_fail(err, HZCB_ERR_INVALID, "malformed file list on the clipboard");
   }
   hzcb_buf_free(&raw);
-  hzcb_strlist_free(&paths);
   return status;
 }
 
-static int hzcb_read_locked(const char *type, hzcb_buf_t *out, hzcb_error_t *err)
+static int hzcb_read_locked(const char *type, hzcb_buf_t *out, int *encoding, int *paths, hzcb_error_t *err)
 {
   hzcb_buf_t raw = { 0 };
   int status;
-  if (hzcb_is_text_type(type)) {
+  if (hzcb_is_plain_text(type)) {
     if (!IsClipboardFormatAvailable(HZCB_CF_UNICODETEXT)) {
       return hzcb_fail(err, HZCB_ERR_NOT_FOUND, "the clipboard holds no text");
     }
+    /* UTF-16 up to its NUL unit: the block is often larger. */
     status = hzcb_get(HZCB_CF_UNICODETEXT, &raw, err);
-    if (status == HZCB_OK && !hzcb_utf16_to_utf8(raw.data, raw.size, 0, 1, out)) {
+    *encoding = HZCB_ENC_UTF16LE;
+    if (status == HZCB_OK && !hzcb_buf_append(out, raw.data, hzcb_utf16_length(raw.data, raw.size))) {
       status = hzcb_fail(err, HZCB_ERR_FAILED, "out of memory");
     }
   }
@@ -511,6 +520,7 @@ static int hzcb_read_locked(const char *type, hzcb_buf_t *out, hzcb_error_t *err
     if (status == HZCB_OK) {
       size_t ms, me, fs, fe;
       char *url = NULL;
+      *encoding = HZCB_ENC_UTF8;
       if (!hzcb_cfhtml_parse(raw.data, raw.size, &ms, &me, &fs, &fe, &url) ||
           !hzcb_buf_append(out, raw.data + ms, me - ms)) {
         status = hzcb_fail(err, HZCB_ERR_FAILED, "out of memory");
@@ -542,7 +552,8 @@ static int hzcb_read_locked(const char *type, hzcb_buf_t *out, hzcb_error_t *err
       status = hzcb_get(own, out, err);
     }
     else if (IsClipboardFormatAvailable(HZCB_CF_HDROP)) {
-      status = hzcb_read_uri_list(out, err);
+      status = hzcb_read_hdrop(out, encoding, err);
+      *paths = 1;
     }
     else {
       status = hzcb_fail(err, HZCB_ERR_NOT_FOUND, "the clipboard holds no URIs");
@@ -576,25 +587,33 @@ static int hzcb_read_locked(const char *type, hzcb_buf_t *out, hzcb_error_t *err
   return status;
 }
 
-int hzcb_read(int sel, const char *type, hzcb_buf_t *out, hzcb_error_t *err)
+int hzcb_read(int sel, const char *type, hzcb_buf_t *out, int *encoding, int *paths, hzcb_error_t *err)
 {
+  *encoding = HZCB_ENC_NONE;
+  *paths = 0;
   if (sel != HZCB_CLIPBOARD) {
     return hzcb_fail(err, HZCB_ERR_UNSUPPORTED, "Windows has no primary selection");
   }
   AcquireSRWLockExclusive(&hzcb_lock);
   int status = hzcb_open(err);
   if (status == HZCB_OK) {
-    status = hzcb_read_locked(type, out, err);
+    status = hzcb_read_locked(type, out, encoding, paths, err);
     CloseClipboard();
   }
   ReleaseSRWLockExclusive(&hzcb_lock);
   return status;
 }
 
-int hzcb_read_html(int sel, hzcb_buf_t *markup, size_t *frag_start, size_t *frag_end, char **source_url,
+int hzcb_read_html(int sel,
+                   hzcb_buf_t *markup,
+                   int *encoding,
+                   size_t *frag_start,
+                   size_t *frag_end,
+                   char **source_url,
                    hzcb_error_t *err)
 {
   *source_url = NULL;
+  *encoding = HZCB_ENC_UTF8; /* CF_HTML is UTF-8 by definition */
   if (sel != HZCB_CLIPBOARD) {
     return hzcb_fail(err, HZCB_ERR_UNSUPPORTED, "Windows has no primary selection");
   }
@@ -625,7 +644,7 @@ int hzcb_read_html(int sel, hzcb_buf_t *markup, size_t *frag_start, size_t *frag
   return status;
 }
 
-int hzcb_read_files(int sel, hzcb_strlist_t *paths, int *cut, hzcb_error_t *err)
+int hzcb_read_files(int sel, hzcb_buf_t *paths, int *encoding, int *cut, hzcb_error_t *err)
 {
   *cut = 0;
   if (sel != HZCB_CLIPBOARD) {
@@ -639,7 +658,7 @@ int hzcb_read_files(int sel, hzcb_strlist_t *paths, int *cut, hzcb_error_t *err)
   int status = hzcb_open(err);
   if (status == HZCB_OK) {
     status = hzcb_get(HZCB_CF_HDROP, &raw, err);
-    if (status == HZCB_OK && !hzcb_hdrop_parse(raw.data, raw.size, paths)) {
+    if (status == HZCB_OK && !hzcb_hdrop_parse(raw.data, raw.size, paths, encoding)) {
       status = hzcb_fail(err, HZCB_ERR_INVALID, "malformed file list on the clipboard");
     }
     UINT effect_format = hzcb_register("Preferred DropEffect");
@@ -656,7 +675,7 @@ int hzcb_read_files(int sel, hzcb_strlist_t *paths, int *cut, hzcb_error_t *err)
   }
   ReleaseSRWLockExclusive(&hzcb_lock);
   hzcb_buf_free(&raw);
-  if (status == HZCB_OK && paths->count == 0) {
+  if (status == HZCB_OK && paths->size == 0) {
     status = hzcb_fail(err, HZCB_ERR_NOT_FOUND, "the clipboard holds no files");
   }
   return status;
@@ -762,4 +781,20 @@ const char *hzcb_backend_name(void)
 int hzcb_needs_pixels(void)
 {
   return 1;
+}
+
+int hzcb_native_text_encoding(int *crlf)
+{
+  *crlf = 1;
+  return HZCB_ENC_UTF16LE;
+}
+
+int hzcb_native_path_encoding(void)
+{
+  return HZCB_ENC_UTF16LE;
+}
+
+int hzcb_files_as_text(void)
+{
+  return 0;
 }

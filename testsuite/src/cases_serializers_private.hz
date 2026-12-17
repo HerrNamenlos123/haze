@@ -2,7 +2,7 @@
 // Serializers and encapsulation (user, 2026-11-18; docs/async-decisions.md
 // S0-19). An opaque struct is no plain data: its inside is its own code's
 // business, so a generic serializer cannot copy it field by field. A private
-// member exists only in an opaque struct (H7237, user 2026-11-23). json writes
+// member exists only in an opaque struct (H7249, user 2026-11-23). json writes
 // and reads an opaque struct only through its own [[json.serialize]] and
 // [[json.parse]] hooks, also when every private field is [[json.ignore]]d;
 // traverse, which has no hooks, never walks one. Every rejection is one static
@@ -130,7 +130,7 @@ struct Pair { a: int = 1; h: Handle; }
 fn main(): int { traverse.write<W, Pair>(W {}, Pair { h: Handle.make() }); return 0; }
 """);
         // The plainness probe of an array's element type looked at the
-        // element's fields by name: H7230 from inside traverse (review
+        // element's fields by name: H7243 from inside traverse (review
         // 2026-11-18).
         rejects(s, "traverse.write of an array of structs with a private field, by a format that copies plain data", plainWriteFormat + ACCOUNT + """
 fn main(): int {

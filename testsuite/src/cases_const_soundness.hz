@@ -43,7 +43,7 @@ namespace cases_const_soundness {
         let deepValue = "ref struct Inner { v: int = 0; }\nstruct Mid { inner: mut Inner; }\nref struct Outer { mid: Mid; }";
 
         // ── writes through a reference without a modifier (C602) ───────────
-        // The compiler's own mutators (insert, remove, pop) say H7225 / H7226;
+        // The compiler's own mutators (insert, remove, pop) say H7241 / H7242;
         // push, reserve, clear and sort are array.hz functions taking a
         // `mut []T`, so a plain or const array is the ordinary H4001.
         rejects(s, "assignment through a plain reference", nonMut, f"{h}\nfn f(h: H) {{ h.k = 5; }}", "    f(H { k: 1 });");

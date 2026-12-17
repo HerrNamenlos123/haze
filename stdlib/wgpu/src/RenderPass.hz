@@ -85,7 +85,7 @@ export struct RenderPassDescriptor {
     colorAttachments: mut []RenderPassColorAttachment = [];
     depthStencilAttachment: RenderPassDepthStencilAttachment | none = none;
     occlusionQuerySet: QuerySet | none = none;
-    timestampWrites: RenderPassTimestampWrites | none = none;
+    timestampWrites: PassTimestampWrites | none = none;
 }
 
 fn fromFFI(v: ffi.WGPURenderPassDescriptor): RenderPassDescriptor :: final {
@@ -119,8 +119,8 @@ fn fromFFI(v: ffi.WGPURenderPassDescriptor): RenderPassDescriptor :: final {
     }
 
     do unsafe {
-        let tw = none as ref ffi.WGPURenderPassTimestampWrites | none;
-        __c__("tw = (WGPURenderPassTimestampWrites*)v.timestampWrites;"); 
+        let tw = none as ref ffi.WGPUPassTimestampWrites | none;
+        __c__("tw = (WGPUPassTimestampWrites*)v.timestampWrites;"); 
         if tw {
             c.timestampWrites = fromFFI(tw);
         }
@@ -167,7 +167,7 @@ fn toFFI(
     colorAttachments: cptr,
     colorAttachmentCount: usize,
     depthStencilAttachment: ref ffi.WGPURenderPassDepthStencilAttachment | none,
-    timestampWrites: ref ffi.WGPURenderPassTimestampWrites | none,
+    timestampWrites: ref ffi.WGPUPassTimestampWrites | none,
 ): ffi.WGPURenderPassDescriptor :: final {
     return ffi.WGPURenderPassDescriptor {
         nextInChain: none,
@@ -208,6 +208,7 @@ fn fromFFI(v: ffi.WGPURenderPassDepthStencilAttachment): RenderPassDepthStencilA
 
 fn toFFI(v: RenderPassDepthStencilAttachment): ffi.WGPURenderPassDepthStencilAttachment :: final {
     return ffi.WGPURenderPassDepthStencilAttachment {
+        nextInChain: none,
         view: v.view.handle,
         depthLoadOp: toFFI(v.depthLoadOp),
         depthStoreOp: toFFI(v.depthStoreOp),
@@ -220,22 +221,23 @@ fn toFFI(v: RenderPassDepthStencilAttachment): ffi.WGPURenderPassDepthStencilAtt
     };
 }
 
-export struct RenderPassTimestampWrites {
+export struct PassTimestampWrites {
     querySet: QuerySet;
     beginningOfPassWriteIndex: u32;
     endOfPassWriteIndex: u32;
 }
 
-fn fromFFI(v: ffi.WGPURenderPassTimestampWrites): RenderPassTimestampWrites :: final {
-    return RenderPassTimestampWrites {
+fn fromFFI(v: ffi.WGPUPassTimestampWrites): PassTimestampWrites :: final {
+    return PassTimestampWrites {
         querySet: QuerySet { handle: v.querySet },
         beginningOfPassWriteIndex: v.beginningOfPassWriteIndex,
         endOfPassWriteIndex: v.endOfPassWriteIndex,
     };
 }
 
-fn toFFI(v: RenderPassTimestampWrites): ffi.WGPURenderPassTimestampWrites :: final {
-    return ffi.WGPURenderPassTimestampWrites {
+fn toFFI(v: PassTimestampWrites): ffi.WGPUPassTimestampWrites :: final {
+    return ffi.WGPUPassTimestampWrites {
+        nextInChain: none,
         querySet: v.querySet.handle,
         beginningOfPassWriteIndex: v.beginningOfPassWriteIndex,
         endOfPassWriteIndex: v.endOfPassWriteIndex,

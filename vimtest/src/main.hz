@@ -173,12 +173,12 @@ fn modeString(mode: textedit_behavior.Mode): str {
 }
 
 fn main(): int {
-    let jobPath = env.get("HAZE_VIM_JOB");
+    let jobPath = attempt { env.get("HAZE_VIM_JOB")?! } else { sys.panic("HAZE_VIM_JOB is not UTF-8 text") };
     if !jobPath {
         fmt.println("HAZE_VIM_JOB is not set");
         return 2;
     }
-    let outPath = env.get("HAZE_VIM_OUT");
+    let outPath = attempt { env.get("HAZE_VIM_OUT")?! } else { sys.panic("HAZE_VIM_OUT is not UTF-8 text") };
     if !outPath {
         fmt.println("HAZE_VIM_OUT is not set");
         return 2;

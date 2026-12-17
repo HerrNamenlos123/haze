@@ -328,7 +328,7 @@ struct Prefs {
 }
 
 fn cachePath(name: str): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if dir is str {
         return f"{dir}/{name}";
     }
@@ -465,8 +465,16 @@ fn main(): int {
         s.run(
             "json ignore: a member annotation changes the struct's fingerprint",
             """
+// The text, or a panic when the bytes are not UTF-8.
+fn textOf(text: Result<str, TextError>): str {
+    if !text {
+        sys.panic("not UTF-8");
+    }
+    return text;
+}
+
 fn workDir(): str {
-    let dir = env.get("HAZE_TEST_WORKDIR");
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
     if dir is str {
         return dir;
     }
@@ -489,7 +497,7 @@ fn main(): int {
 // Builds and runs one version of a project whose only difference between
 // versions is Shape's members, and returns what it prints: the fingerprint.
 fn fingerprintWith(members: str): str {
-    let hazeBinary = env.get("HAZE_TEST_BINARY");
+    let hazeBinary = attempt { env.get("HAZE_TEST_BINARY")?! } else { sys.panic("HAZE_TEST_BINARY is not UTF-8 text") };
     if !hazeBinary {
         sys.panic("HAZE_TEST_BINARY is not set. Run the suite via scripts/run-tests.sh.");
     }
@@ -511,9 +519,9 @@ type = "exe"
     fs.writeText(f"{root}/src/main.hz", probeSource(members));
     let r = process.runCaptured(hazeBinary, ["run", "--quiet", "--dir", root]);
     if r.exitCode != 0 {
-        sys.panic(f"building the fingerprint probe failed:\\n{r.stdoutResult}\\n{r.stderrResult}");
+        sys.panic(f"building the fingerprint probe failed:\\n{textOf(r.stdoutText())}\\n{textOf(r.stderrText())}");
     }
-    return r.stdoutResult.trim();
+    return textOf(r.stdoutText()).trim();
 }
 
 fn main(): int {

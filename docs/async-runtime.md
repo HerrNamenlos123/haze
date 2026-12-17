@@ -387,7 +387,7 @@ found like a task-local block (two loads and two checks inline) in the thread's 
 index space of its own; a thread's block is made from the module's initial image on its first
 access. Initializers are C constant expressions (`src/Semantic/Elaborate.ts` ~14829), so the image
 is constant: no initializer code runs, and reading a per-thread variable in one is an error
-(H7250; H7236 for a task-local, S5-I5). Revisit when C570 allows initializers to call functions.
+(H7262; H7248 for a task-local, S5-I5). Revisit when C570 allows initializers to call functions.
 
 User direction (2026-10-20):
 * Per-task globals live behind the context's runtime data, a fixed C type usable everywhere; task
@@ -782,7 +782,7 @@ need it. User direction 2026-11-16: probably a background thread.
 ### 11.1 How wgpu waits for vsync [Fact]
 
 Verified 2026-10-18 in the wgpu-core/wgpu-hal sources of 27.0.3/27.0.4 (Haze's wgpu-native pin
-`768f15f6`), 29.0.3, 30.0.1 and trunk, in Mesa's `wsi_common_wayland.c`, and on this machine (Mesa
+then, `768f15f6`; since 2026-12-16 it is PR #630, wgpu trunk past 30), 29.0.3, 30.0.1 and trunk, in Mesa's `wsi_common_wayland.c`, and on this machine (Mesa
 25.1.9, Mutter 48). Nothing was built or run.
 
 * The wait is in `wgpuSurfaceGetCurrentTexture` (hal `acquire_texture`), not in present. Vulkan does

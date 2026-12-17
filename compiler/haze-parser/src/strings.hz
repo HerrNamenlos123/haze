@@ -8,8 +8,7 @@
 //   3. Trim exactly one trailing newline plus the indentation before it.
 //   4. Unescape: \b \t \n \f \r \\ \" \xHH \uHHHH \UHHHHHHHH and octal \0-\377.
 //
-// Output is UTF-8; \u / \U escapes are encoded as UTF-8 byte sequences, which is
-// what the reference produces once its UTF-16 string is written out as JSON.
+// Output is UTF-8; \u / \U escapes are code points, written as their UTF-8.
 //
 // The AST output never materialises an unescaped value: JsonWriter's
 // unescapedString (json.hz) decodes and escapes for JSON in one pass, using the
@@ -45,29 +44,6 @@ fn appendByte(out: mut stackref ByteBuffer, v: int) {
     }
 }
 
-// Append a Unicode code point as UTF-8.
-fn appendCodepoint(out: mut stackref ByteBuffer, cp: int) {
-    if cp < 0x80 {
-        appendByte(out, cp);
-        return;
-    }
-    if cp < 0x800 {
-        appendByte(out, 0xC0 + cp / 64);
-        appendByte(out, 0x80 + cp % 64);
-        return;
-    }
-    if cp < 0x10000 {
-        appendByte(out, 0xE0 + cp / 4096);
-        appendByte(out, 0x80 + (cp / 64) % 64);
-        appendByte(out, 0x80 + cp % 64);
-        return;
-    }
-    appendByte(out, 0xF0 + cp / 262144);
-    appendByte(out, 0x80 + (cp / 4096) % 64);
-    appendByte(out, 0x80 + (cp / 64) % 64);
-    appendByte(out, 0x80 + cp % 64);
-}
-
 // Strip leading/trailing newline + indentation, per the reference.
 export fn trimStringBody(raw: str): str {
     let s = raw;
@@ -75,7 +51,7 @@ export fn trimStringBody(raw: str): str {
     if s.length > 0 && s[0] == b"\n" {
         let i = 1;
         while i < s.length && (s[i] == b" " || s[i] == b"\t") { i++; }
-        s = s.slice(i);
+        s = s.slice(i, s.length);
     }
 
     if s.length > 0 && s[s.length - 1] == b"\n" {
@@ -87,9 +63,10 @@ export fn trimStringBody(raw: str): str {
     return s;
 }
 
-// Unescape a string body (delimiters already removed). Allocates only when
-// there is an escape to decode.
-export fn unescapeString(raw: str): str {
+// Unescape a string body (delimiters already removed); none when the value
+// is not UTF-8 (escaped bytes that make no whole character, a surrogate).
+// Allocates only when there is an escape to decode.
+export fn unescapeString(raw: str): str | none {
     let s = trimStringBody(raw);
 
     // Fast path: no backslash means no work at all.
@@ -106,7 +83,7 @@ export fn unescapeString(raw: str): str {
     while i < s.length {
         if s[i] != b"\\" { i++; continue; }
 
-        if i > chunkStart { out.push(s.slice(chunkStart, i)); }
+        if i > chunkStart { out.push(Bytes(s).slice(chunkStart, i)); }
         i++;
         if i >= s.length { break; }
 
@@ -126,12 +103,20 @@ export fn unescapeString(raw: str): str {
         }
         else if n == b"u" {
             let v = hexRun(s, i + 1, 4);
-            if v >= 0 { appendCodepoint(out, v); i += 5; }
+            if v >= 0 {
+                if !str.isScalarValue(v) { return none; }
+                out.pushCodePoint(v);
+                i += 5;
+            }
             else { appendByte(out, 92); appendByte(out, n as int); i++; }
         }
         else if n == b"U" {
             let v = hexRun(s, i + 1, 8);
-            if v >= 0 { appendCodepoint(out, v); i += 9; }
+            if v >= 0 {
+                if !str.isScalarValue(v) { return none; }
+                out.pushCodePoint(v);
+                i += 9;
+            }
             else { appendByte(out, 92); appendByte(out, n as int); i++; }
         }
         else if isOctalDigit(n) {
@@ -156,13 +141,18 @@ export fn unescapeString(raw: str): str {
         chunkStart = i;
     }
 
-    if s.length > chunkStart { out.push(s.slice(chunkStart, s.length)); }
+    if s.length > chunkStart { out.push(Bytes(s).slice(chunkStart, s.length)); }
     out.commit();
-    return out.string();
+    let value = out.bytes().decodeText({ normalize: false });
+    if !value {
+        return none;
+    }
+    let text: str = value;
+    return text;
 }
 
 // Strip `count` delimiter characters from both ends, then unescape.
-export fn stringLiteralValue(raw: str, count: int): str {
+export fn stringLiteralValue(raw: str, count: int): str | none {
     if raw.length < count * 2 { return ""; }
     return unescapeString(raw.slice(count, raw.length - count));
 }

@@ -139,7 +139,7 @@ fn main(): int {
             "tasks: completing a future twice panics",
             """
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         let f = Future<int>();
         f.complete(1);
@@ -148,7 +148,7 @@ fn main(): int {
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    fmt.println(f"{r.exitCode} {r.stderrResult.contains("completed twice")} {r.stdoutResult.length}");
+    fmt.println(f"{r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("completed twice")} {(attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).length}");
     return 0;
 }
 """,
@@ -281,13 +281,13 @@ fn deep(n: int): int :: final {
     return deep(n - 1) + pad[n % 4] - n + 1;
 }
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         fmt.println(f"{deep(1000000000)}");
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    fmt.println(f"{r.exitCode} {r.stderrResult.contains("Stack overflow")} {r.stderrResult.contains("deep")} {r.stdoutResult.length}");
+    fmt.println(f"{r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("Stack overflow")} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("deep")} {(attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).length}");
     return 0;
 }
 """,
@@ -346,13 +346,13 @@ fn main(): int {
             """
 __c__("#include <stdlib.h>\nstatic void at_exit(void) { hzstd_context_t c = hzstd_context_for_current_thread(); (void)c; }");
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         do unsafe { __c__("atexit(at_exit);"); };
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    fmt.println(f"{r.exitCode} {r.stderrResult.contains("runs no task")}");
+    fmt.println(f"{r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("runs no task")}");
     return 0;
 }
 """,
@@ -428,7 +428,7 @@ fn main(): int {
             "tasks: a deadlock ends the program with an error",
             """
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         let never = Future<int>();
         let r = never.join();
@@ -436,7 +436,7 @@ fn main(): int {
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    fmt.println(f"{r.exitCode} {r.stderrResult.contains("deadlock")} {r.stdoutResult.length}");
+    fmt.println(f"{r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("deadlock")} {(attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).length}");
     return 0;
 }
 """,
@@ -468,7 +468,7 @@ fn spinMeasured(seconds: real): int {
     return n;
 }
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "long" {
         let n = spinMeasured(0.1);
         return 0;
@@ -487,10 +487,10 @@ fn main(): int {
     let longRun = process.runCaptured(args[0], ["long"]);
     let shortRuns = process.runCaptured(args[0], ["short"]);
     let mediumRun = process.runCaptured(args[0], ["medium"]);
-    let traced = longRun.stderrResult.contains("It is currently at:") && longRun.stderrResult.contains("spin");
+    let traced = (attempt { longRun.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("It is currently at:") && (attempt { longRun.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("spin");
     // Reported again at each doubling while it still runs.
-    let again = longRun.stderrResult.contains("has now run");
-    fmt.println(f"{longRun.stderrResult.contains("without yielding (thread: main)")} {traced} {again} {mediumRun.stderrResult.contains("without yielding")} {shortRuns.stderrResult.contains("without yielding")} {longRun.exitCode} {shortRuns.exitCode}");
+    let again = (attempt { longRun.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("has now run");
+    fmt.println(f"{(attempt { longRun.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("without yielding (thread: main)")} {traced} {again} {(attempt { mediumRun.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("without yielding")} {(attempt { shortRuns.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("without yielding")} {longRun.exitCode} {shortRuns.exitCode}");
     return 0;
 }
 """,
@@ -520,7 +520,7 @@ fn spinB(seconds: real): int {
     return n;
 }
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         for (let i = 0; i < 2; i++) {
             let n = spinA(0.03);
@@ -530,7 +530,7 @@ fn main(): int {
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    let e = r.stderrResult;
+    let e = (attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") });
     let reports = e.split("It is currently at:").length - 1;
     let repeat = e.contains("again in spinA() (its stack trace was printed before)");
     fmt.println(f"{r.exitCode} {reports} {e.contains("spinA")} {e.contains("spinB")} {repeat}");
@@ -562,7 +562,7 @@ fn spinMeasured(seconds: real): int {
     return n;
 }
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         // The same window twice, with and without a stall: what the profiler
         // itself shows of its own allocations is the same in both (it is
@@ -578,7 +578,7 @@ fn main(): int {
         return r.memoryInstrumentationFrames.length - calm.memoryInstrumentationFrames.length;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    fmt.println(f"{r.exitCode} {r.stderrResult.contains("It is currently at:")}");
+    fmt.println(f"{r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("It is currently at:")}");
     return 0;
 }
 """,
@@ -592,13 +592,13 @@ fn main(): int {
             """
 __c__("#include <stdlib.h>\nstatic void at_exit(void) { hzstd_context_t c = hzstd_context_for_current_thread(); (void)c; }");
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         do unsafe { __c__("atexit(at_exit);"); };
         sys.exit(3);
     }
     let r = process.runCaptured(args[0], ["child"]);
-    fmt.println(f"{r.exitCode} {r.stderrResult.contains("runs no task")}");
+    fmt.println(f"{r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("runs no task")}");
     return 0;
 }
 """,
@@ -707,7 +707,7 @@ fn main(): int {
             "tasks: a sleeping task keeps its thread alive, a sleeping background task does not",
             """
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         let bg = task.spawn(() => {
             time.sleep(30.0);
@@ -722,7 +722,7 @@ fn main(): int {
     let start = time.now();
     let r = process.runCaptured(args[0], ["child"]);
     let took = time.now() - start;
-    fmt.println(f"{r.stdoutResult.trim()} {r.exitCode} {took < 10.0}");
+    fmt.println(f"{(attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).trim()} {r.exitCode} {took < 10.0}");
     return 0;
 }
 """,
@@ -749,7 +749,7 @@ fn main(): int {
             "tasks: sys.exit ends the program with its status, stopping every task",
             """
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         let sleeper = task.spawn(() => {
             time.sleep(0.02);
@@ -770,7 +770,7 @@ fn main(): int {
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    fmt.println(f"{r.exitCode} {r.stdoutResult.trim()}");
+    fmt.println(f"{r.exitCode} {(attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).trim()}");
     return 0;
 }
 """,
@@ -780,14 +780,14 @@ fn main(): int {
             "tasks: sys.exit with a status outside 0 to 255 panics",
             """
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 {
         if args[1] == "high" { sys.exit(256); }
         sys.exit(-1);
     }
     let high = process.runCaptured(args[0], ["high"]);
     let low = process.runCaptured(args[0], ["low"]);
-    fmt.println(f"{high.exitCode} {high.stderrResult.contains("between 0 and 255")} {low.exitCode}");
+    fmt.println(f"{high.exitCode} {(attempt { high.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("between 0 and 255")} {low.exitCode}");
     return 0;
 }
 """,
@@ -808,13 +808,13 @@ fn main(): int {
             "tasks: sys.abort ends the program at once",
             """
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         let other = task.spawn(() => { fmt.println("other ran"); });
         sys.abort();
     }
     let r = process.runCaptured(args[0], ["child"]);
-    fmt.println(f"{r.exitCode} {r.stdoutResult.length}");
+    fmt.println(f"{r.exitCode} {(attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).length}");
     return 0;
 }
 """,
@@ -835,7 +835,7 @@ fn spin(seconds: real): int {
     return n;
 }
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         do unsafe { __c__("gc_event(GC_EVENT_START);"); };
         let n = spin(0.06);
@@ -853,8 +853,8 @@ fn main(): int {
     let r = process.runCaptured(args[0], ["child"]);
     let shortGc = process.runCaptured(args[0], ["short"]);
     // A long one is reported as a pause of its own (section 10).
-    let pause = r.stderrResult.contains("a garbage collection took");
-    fmt.println(f"{r.stdoutResult.trim()} {r.stderrResult.contains("without yielding")} {pause} {shortGc.stderrResult.contains("garbage collection")} {r.exitCode}");
+    let pause = (attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("a garbage collection took");
+    fmt.println(f"{(attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).trim()} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("without yielding")} {pause} {(attempt { shortGc.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("garbage collection")} {r.exitCode}");
     return 0;
 }
 """,
@@ -879,14 +879,14 @@ fn deep(n: int): int :: final {
     return deep(n + 1) + pad[n % 4] - n;
 }
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         do unsafe { __c__("hang_guard();"); };
         fmt.println(f"{deep(0)}");
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    fmt.println(f"{r.exitCode} {r.stderrResult.contains("Stack overflow")}");
+    fmt.println(f"{r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("Stack overflow")}");
     return 0;
 }
 """,
@@ -903,13 +903,13 @@ fn main(): int {
             """
 __c__("#include <gc/gc.h>\nstatic void gc_event(int e) { GC_get_on_collection_event()((GC_EventType)e); }\n#ifdef _WIN32\n#include <windows.h>\n#undef CreateThread\nstatic DWORD WINAPI hang_guard_main(LPVOID p) { (void)p; Sleep(30000); TerminateProcess(GetCurrentProcess(), 124); return 0; }\nstatic void hang_guard(void) { CloseHandle(CreateThread(NULL, 0, hang_guard_main, NULL, 0, NULL)); }\n#else\n#include <pthread.h>\n#include <unistd.h>\n#undef pthread_create\nstatic void *hang_guard_main(void *p) { (void)p; sleep(30); _exit(124); return NULL; }\nstatic void hang_guard(void) { pthread_t t; pthread_create(&t, NULL, hang_guard_main, NULL); pthread_detach(t); }\n#endif");
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         do unsafe { __c__("hang_guard(); gc_event(GC_EVENT_START);"); };
         sys.panic("boom");
     }
     let r = process.runCaptured(args[0], ["child"]);
-    fmt.println(f"{r.exitCode} {r.stderrResult.contains("boom while this thread was running a garbage collection")}");
+    fmt.println(f"{r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("boom while this thread was running a garbage collection")}");
     return 0;
 }
 """,
@@ -935,14 +935,14 @@ fn deep(n: int): int :: final {
     return deep(n + 1) + pad[n % 4] - n;
 }
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         do unsafe { __c__("hang_guard();"); };
         fmt.println(f"{deep(0)}");
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    fmt.println(f"{r.exitCode} {r.stderrResult.contains("Stack overflow while this thread was running a garbage collection")}");
+    fmt.println(f"{r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("Stack overflow while this thread was running a garbage collection")}");
     return 0;
 }
 """,
@@ -961,14 +961,14 @@ fn deep(n: int): int :: final {
     return deep(n + 1) + pad[n % 4] - n;
 }
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         do unsafe { __c__("hang_guard(); gc_start();"); };
         fmt.println(f"{deep(0)}");
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    fmt.println(f"{r.exitCode} {r.stderrResult.contains("Stack overflow while this thread was running a garbage collection")}");
+    fmt.println(f"{r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("Stack overflow while this thread was running a garbage collection")}");
     return 0;
 }
 """,
@@ -985,14 +985,14 @@ fn main(): int {
             """
 __c__("#ifdef _WIN32\n#include <windows.h>\nstatic void stall_in_lock(void) { HANDLE heap = GetProcessHeap(); LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f); HeapLock(heap); QueryPerformanceCounter(&a); do { QueryPerformanceCounter(&b); } while ((b.QuadPart - a.QuadPart) * 1000 < 60 * f.QuadPart); HeapUnlock(heap); }\n#else\n#define _GNU_SOURCE\n#include <link.h>\n#include <time.h>\nstatic int busy_in_loader(struct dl_phdr_info *info, size_t size, void *data) { (void)info; (void)size; struct timespec a, b; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a); do { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b); } while ((b.tv_sec - a.tv_sec) * 1000000000L + (b.tv_nsec - a.tv_nsec) < 60000000L); return 1; }\nstatic void stall_in_lock(void) { dl_iterate_phdr(busy_in_loader, NULL); }\n#endif\n#ifdef _WIN32\n#include <windows.h>\n#undef CreateThread\nstatic DWORD WINAPI hang_guard_main(LPVOID p) { (void)p; Sleep(30000); TerminateProcess(GetCurrentProcess(), 124); return 0; }\nstatic void hang_guard(void) { CloseHandle(CreateThread(NULL, 0, hang_guard_main, NULL, 0, NULL)); }\n#else\n#include <pthread.h>\n#include <unistd.h>\n#undef pthread_create\nstatic void *hang_guard_main(void *p) { (void)p; sleep(30); _exit(124); return NULL; }\nstatic void hang_guard(void) { pthread_t t; pthread_create(&t, NULL, hang_guard_main, NULL); pthread_detach(t); }\n#endif");
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         do unsafe { __c__("hang_guard(); stall_in_lock();"); };
         fmt.println("finished");
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    fmt.println(f"{r.exitCode} {r.stdoutResult.trim()} {r.stderrResult.contains("without yielding")}");
+    fmt.println(f"{r.exitCode} {(attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).trim()} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("without yielding")}");
     return 0;
 }
 """,

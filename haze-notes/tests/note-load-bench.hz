@@ -11,16 +11,20 @@ fn notesUnder(folder: str, out: []str): void :: final {
     }
     let entries: []fs.DirEntry = listed;
     for entry in entries {
+        let name = entry.name;
+        if !name {
+            continue;
+        }
         if entry.isDirectory {
-            notesUnder(f"{folder}/{entry.name}", out);
-        } else if entry.name.endsWith(".hznote") {
-            out.push(f"{folder}/{entry.name}");
+            notesUnder(f"{folder}/{name}", out);
+        } else if name.endsWith(".hznote") {
+            out.push(f"{folder}/{name}");
         }
     }
 }
 
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length != 2 {
         fmt.println("usage: note-load-bench <folder>");
         return 2;

@@ -179,6 +179,16 @@ export namespace Crossing {
           check(sr, def.datatype, isConst, assumed)
         );
 
+      // A value made of its elements, like a value struct of its fields.
+      case Semantic.ENode.TupleDatatype:
+        for (const [i, element] of def.elements.entries()) {
+          const f = check(sr, element, isConst, assumed);
+          if (f !== null) {
+            return through({ what: `element ${i}`, type: element }, f);
+          }
+        }
+        return null;
+
       case Semantic.ENode.SliceDatatype:
         return fail("a slice, a view into the storage of an array");
 
@@ -333,6 +343,8 @@ export namespace Crossing {
       case Semantic.ENode.FixedArrayDatatype:
       case Semantic.ENode.SliceDatatype:
         return reachesStackref(sr, def.datatype, seen);
+      case Semantic.ENode.TupleDatatype:
+        return def.elements.some((e) => reachesStackref(sr, e, seen));
       case Semantic.ENode.UntaggedUnionDatatype:
         return def.members.some((m) => reachesStackref(sr, m, seen));
       case Semantic.ENode.TaggedUnionDatatype:

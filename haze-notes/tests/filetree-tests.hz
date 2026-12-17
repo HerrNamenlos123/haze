@@ -39,7 +39,7 @@ ref struct State {
 // program's start, so a stamp from it names the same directory every run.
 fn fixtureDir(): str {
     let base = "/tmp";
-    if let tmp = env.get("TMPDIR") {
+    if let tmp = attempt { env.get("TMPDIR")?! } else { sys.panic("TMPDIR is not UTF-8 text") } {
         base = tmp;
     }
     for (let i = 0; i < 100000; i++) {

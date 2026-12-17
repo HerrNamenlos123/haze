@@ -277,24 +277,22 @@ static void hzcb_invalidate(int sel)
 
 /* ---------- writing ---------- */
 
-static int hzcb_offer_add_text(hzcb_offer_t *o, const unsigned char *utf8, size_t n)
+/* `latin1` is the same text in Latin-1 (the writer's, see
+   hzcb_native_text_encoding), for the legacy STRING target, whose encoding
+   ICCCM fixes as Latin-1. */
+static int hzcb_offer_add_text(hzcb_offer_t *o, const hzcb_buf_t *utf8, const hzcb_buf_t *latin1)
 {
-  hzcb_buf_t latin1 = { 0 };
-  int ok = hzcb_utf8_to_latin1(utf8, n, &latin1) &&
-           hzcb_offer_add(o, "text/plain;charset=utf-8", "text/plain;charset=utf-8", utf8, n) &&
-           hzcb_offer_add(o, "UTF8_STRING", "UTF8_STRING", utf8, n) &&
-           hzcb_offer_add(o, "text/plain", "text/plain", utf8, n) &&
-           hzcb_offer_add(o, "STRING", "STRING", latin1.data, latin1.size) &&
-           hzcb_offer_add(o, "TEXT", "UTF8_STRING", utf8, n);
-  hzcb_buf_free(&latin1);
-  return ok;
+  return hzcb_offer_add(o, "text/plain;charset=utf-8", "text/plain;charset=utf-8", utf8->data, utf8->size) &&
+         hzcb_offer_add(o, "UTF8_STRING", "UTF8_STRING", utf8->data, utf8->size) &&
+         hzcb_offer_add(o, "text/plain", "text/plain", utf8->data, utf8->size) &&
+         hzcb_offer_add(o, "STRING", "STRING", latin1->data, latin1->size) &&
+         hzcb_offer_add(o, "TEXT", "UTF8_STRING", utf8->data, utf8->size);
 }
 
-static int hzcb_offer_add_files(hzcb_offer_t *o, const hzcb_content_t *c, int has_text, hzcb_error_t *err)
+static int hzcb_offer_add_files(hzcb_offer_t *o, const hzcb_content_t *c, hzcb_error_t *err)
 {
   hzcb_buf_t uri_list = { 0 };
   hzcb_buf_t gnome = { 0 };
-  hzcb_buf_t plain = { 0 };
   int status = HZCB_OK;
   if (!hzcb_buf_append_str(&gnome, c->cut ? "cut" : "copy")) {
     status = HZCB_ERR_FAILED;
@@ -307,20 +305,18 @@ static int hzcb_offer_add_files(hzcb_offer_t *o, const hzcb_content_t *c, int ha
     }
     size_t length = uri_list.size - start;
     if (!hzcb_buf_append_byte(&gnome, '\n') || !hzcb_buf_append(&gnome, uri_list.data + start, length) ||
-        !hzcb_buf_append_str(&uri_list, "\r\n") || (i > 0 && !hzcb_buf_append_byte(&plain, '\n')) ||
-        !hzcb_buf_append_str(&plain, c->files.items[i])) {
+        !hzcb_buf_append_str(&uri_list, "\r\n")) {
       status = HZCB_ERR_FAILED;
     }
   }
   if (status == HZCB_OK) {
     /* text/uri-list for everyone; gnome-copied-files is what GNOME's and most
        other file managers paste from, and the only place "cut" is recorded
-       besides KDE's own flag. Paths as text too, as Nautilus does, so pasting
-       into a terminal or editor gives something useful. */
+       besides KDE's own flag. (The paths as text, as Nautilus offers them,
+       come from the writer: hzcb_files_as_text.) */
     int ok = hzcb_offer_add(o, HZCB_MIME_URI_LIST, HZCB_MIME_URI_LIST, uri_list.data, uri_list.size) &&
              hzcb_offer_add(o, HZCB_GNOME_FILES, HZCB_GNOME_FILES, gnome.data, gnome.size) &&
-             (!c->cut || hzcb_offer_add(o, HZCB_KDE_CUT, HZCB_KDE_CUT, "1", 1)) &&
-             (has_text || hzcb_offer_add_text(o, plain.data, plain.size));
+             (!c->cut || hzcb_offer_add(o, HZCB_KDE_CUT, HZCB_KDE_CUT, "1", 1));
     if (!ok) {
       status = HZCB_ERR_FAILED;
     }
@@ -330,14 +326,12 @@ static int hzcb_offer_add_files(hzcb_offer_t *o, const hzcb_content_t *c, int ha
   }
   hzcb_buf_free(&uri_list);
   hzcb_buf_free(&gnome);
-  hzcb_buf_free(&plain);
   return status;
 }
 
 static int hzcb_build_offer(const hzcb_content_t *c, hzcb_offer_t **out, hzcb_error_t *err)
 {
   hzcb_offer_t *o = hzcb_offer_new();
-  int has_text = 0;
   int ok = o != NULL;
   if (!ok) {
     return hzcb_fail(err, HZCB_ERR_FAILED, "out of memory");
@@ -345,9 +339,12 @@ static int hzcb_build_offer(const hzcb_content_t *c, hzcb_offer_t **out, hzcb_er
   o->sensitive = c->sensitive;
   for (size_t i = 0; ok && i < c->count; i++) {
     const hzcb_entry_t *e = &c->entries[i];
-    if (hzcb_is_text_target(e->type) && strchr(e->type, '/')) {
-      ok = hzcb_offer_add_text(o, e->data.data, e->data.size);
-      has_text = 1;
+    if (hzcb_is_plain_text(e->type)) {
+      if (!e->has_native) {
+        hzcb_offer_release(o);
+        return hzcb_fail(err, HZCB_ERR_FAILED, "%s came without its Latin-1 form", e->type);
+      }
+      ok = hzcb_offer_add_text(o, &e->data, &e->native);
     }
     else if (hzcb_is_html_target(e->type)) {
       /* Declare the encoding the way Chromium does, unless the markup
@@ -380,7 +377,7 @@ static int hzcb_build_offer(const hzcb_content_t *c, hzcb_offer_t **out, hzcb_er
     }
   }
   if (ok && c->files.count) {
-    int status = hzcb_offer_add_files(o, c, has_text, err);
+    int status = hzcb_offer_add_files(o, c, err);
     if (status != HZCB_OK) {
       hzcb_offer_release(o);
       return status;
@@ -483,23 +480,22 @@ int hzcb_drain(int fd, hzcb_buf_t *out, hzcb_error_t *err)
   return status;
 }
 
-static int hzcb_decode_text(const char *target, const char *actual, const hzcb_buf_t *in, hzcb_buf_t *out)
+/* How the text of a target is encoded: ICCCM fixes STRING as Latin-1, and
+   COMPOUND_TEXT is Latin-1 until its first escape sequence (only ancient
+   programs offer nothing but it, and only for text that fits Latin-1 in
+   practice; anything with escapes is refused: -1). Everything else is
+   guessed by the reader: byte order marks, BOM-less UTF-16 from old Firefox,
+   UTF-8 that is not. */
+static int hzcb_text_encoding_of(const char *target, const char *actual, const hzcb_buf_t *data)
 {
   const char *kind = actual ? actual : target;
-  size_t n = hzcb_trim_nuls(in->data, in->size);
   if (hzcb_streq_nocase(kind, "STRING")) {
-    return hzcb_latin1_to_utf8(in->data, n, out);
+    return HZCB_ENC_LATIN1;
   }
   if (hzcb_streq_nocase(kind, "COMPOUND_TEXT")) {
-    /* ISO 2022 compound text is Latin-1 until the first escape sequence.
-       Only ancient programs offer nothing but this, and only for text that
-       fits Latin-1 in practice; anything with escapes is refused. */
-    if (memchr(in->data, 0x1B, n)) {
-      return -1;
-    }
-    return hzcb_latin1_to_utf8(in->data, n, out);
+    return memchr(data->data, 0x1B, data->size) ? -1 : HZCB_ENC_LATIN1;
   }
-  return hzcb_text_to_utf8(in->data, n, out);
+  return HZCB_ENC_UNKNOWN;
 }
 
 /* Gets the first of `candidates` that the owner has on offer. */
@@ -533,42 +529,44 @@ static int hzcb_get_first(const hzcb_backend_t *b,
   return hzcb_fail(err, HZCB_ERR_NOT_FOUND, "the clipboard has no data of that type");
 }
 
+/* The text as the owner sent it, and its encoding. */
 static int hzcb_read_text_locked(const hzcb_backend_t *b,
                                  int sel,
                                  const hzcb_strlist_t *native,
                                  hzcb_buf_t *out,
+                                 int *encoding,
                                  hzcb_error_t *err)
 {
-  hzcb_buf_t raw = { 0 };
   char *chosen = NULL;
   char *actual = NULL;
-  int status = hzcb_get_first(b, sel, native, HZCB_TEXT_TARGETS, HZCB_COUNT(HZCB_TEXT_TARGETS), &raw, &chosen,
+  int status = hzcb_get_first(b, sel, native, HZCB_TEXT_TARGETS, HZCB_COUNT(HZCB_TEXT_TARGETS), out, &chosen,
                               &actual, err);
   if (status == HZCB_ERR_NOT_FOUND) {
-    /* Some other "text/plain;charset=..." -- UTF-16, typically. The
-       decoder sniffs byte order marks and falls back to Latin-1. */
+    /* Some other "text/plain;charset=..." -- UTF-16, typically, which the
+       reader's guess recognizes by its byte order mark. */
     for (size_t i = 0; i < native->count && status == HZCB_ERR_NOT_FOUND; i++) {
       if (hzcb_startswith_nocase(native->items[i], "text/plain;")) {
         const char *candidate[1] = { native->items[i] };
-        status = hzcb_get_first(b, sel, native, candidate, 1, &raw, &chosen, &actual, err);
+        status = hzcb_get_first(b, sel, native, candidate, 1, out, &chosen, &actual, err);
       }
     }
   }
   if (status == HZCB_OK) {
-    int decoded = hzcb_decode_text(chosen, actual, &raw, out);
-    if (decoded < 0) {
+    *encoding = hzcb_text_encoding_of(chosen, actual, out);
+    if (*encoding < 0) {
       status = hzcb_fail(err, HZCB_ERR_NOT_FOUND, "the clipboard text is in an encoding we cannot read");
-    }
-    else if (!decoded) {
-      status = hzcb_fail(err, HZCB_ERR_FAILED, "out of memory");
     }
   }
   free(actual);
-  hzcb_buf_free(&raw);
   return status;
 }
 
-static int hzcb_read_locked(const hzcb_backend_t *b, int sel, const char *type, hzcb_buf_t *out, hzcb_error_t *err)
+static int hzcb_read_locked(const hzcb_backend_t *b,
+                            int sel,
+                            const char *type,
+                            hzcb_buf_t *out,
+                            int *encoding,
+                            hzcb_error_t *err)
 {
   hzcb_strlist_t native = { 0 };
   hzcb_buf_t raw = { 0 };
@@ -582,7 +580,7 @@ static int hzcb_read_locked(const hzcb_backend_t *b, int sel, const char *type, 
     status = hzcb_fail(err, HZCB_ERR_NOT_FOUND, "the clipboard is empty");
   }
   else if (hzcb_is_text_target(type)) {
-    status = hzcb_read_text_locked(b, sel, &native, out, err);
+    status = hzcb_read_text_locked(b, sel, &native, out, encoding, err);
   }
   else if (hzcb_is_html_target(type)) {
     const char *candidates[2] = { "text/html", NULL };
@@ -594,22 +592,17 @@ static int hzcb_read_locked(const hzcb_backend_t *b, int sel, const char *type, 
     }
     status = hzcb_get_first(b, sel, &native, candidates, count, &raw, &chosen, &actual, err);
     if (status == HZCB_OK) {
-      hzcb_buf_t html = { 0 };
-      if (!hzcb_text_to_utf8(raw.data, raw.size, &html)) {
+      /* Undo the charset declaration Chromium (and we) put in front: UTF-8,
+         so it only ever stands at the start in these very bytes. */
+      size_t skip = 0;
+      size_t prefix = strlen(HZCB_HTML_META_PREFIX);
+      if (raw.size >= prefix && memcmp(raw.data, HZCB_HTML_META_PREFIX, prefix) == 0) {
+        skip = prefix;
+      }
+      *encoding = HZCB_ENC_UNKNOWN;
+      if (!hzcb_buf_append(out, raw.data + skip, raw.size - skip)) {
         status = hzcb_fail(err, HZCB_ERR_FAILED, "out of memory");
       }
-      else {
-        /* Undo the charset declaration Chromium (and we) put in front. */
-        size_t skip = 0;
-        size_t prefix = strlen(HZCB_HTML_META_PREFIX);
-        if (html.size >= prefix && memcmp(html.data, HZCB_HTML_META_PREFIX, prefix) == 0) {
-          skip = prefix;
-        }
-        if (!hzcb_buf_append(out, html.data + skip, html.size - skip)) {
-          status = hzcb_fail(err, HZCB_ERR_FAILED, "out of memory");
-        }
-      }
-      hzcb_buf_free(&html);
     }
   }
   else if (hzcb_in(type, HZCB_RTF_TARGETS, HZCB_COUNT(HZCB_RTF_TARGETS))) {
@@ -649,34 +642,44 @@ static int hzcb_read_locked(const hzcb_backend_t *b, int sel, const char *type, 
   return status;
 }
 
-int hzcb_read(int sel, const char *type, hzcb_buf_t *out, hzcb_error_t *err)
+int hzcb_read(int sel, const char *type, hzcb_buf_t *out, int *encoding, int *paths, hzcb_error_t *err)
 {
+  *encoding = HZCB_ENC_NONE;
+  *paths = 0;
   int status = hzcb_check_selection(sel, err);
   if (status != HZCB_OK) {
     return status;
   }
   hzcb_enter();
   const hzcb_backend_t *b = hzcb_pick();
-  status = b ? hzcb_read_locked(b, sel, type, out, err) : hzcb_unavailable(err);
+  status = b ? hzcb_read_locked(b, sel, type, out, encoding, err) : hzcb_unavailable(err);
   hzcb_leave();
   return status;
 }
 
-int hzcb_read_html(int sel, hzcb_buf_t *markup, size_t *frag_start, size_t *frag_end, char **source_url,
+int hzcb_read_html(int sel,
+                   hzcb_buf_t *markup,
+                   int *encoding,
+                   size_t *frag_start,
+                   size_t *frag_end,
+                   char **source_url,
                    hzcb_error_t *err)
 {
   *source_url = NULL;
-  int status = hzcb_read(sel, HZCB_MIME_HTML, markup, err);
+  int paths = 0;
+  int status = hzcb_read(sel, HZCB_MIME_HTML, markup, encoding, &paths, err);
   if (status != HZCB_OK) {
     return status;
   }
-  hzcb_html_fragment(markup->data, markup->size, frag_start, frag_end);
+  *frag_start = SIZE_MAX;
+  *frag_end = SIZE_MAX;
   *source_url = strdup("");
   return *source_url ? HZCB_OK : hzcb_fail(err, HZCB_ERR_FAILED, "out of memory");
 }
 
-int hzcb_read_files(int sel, hzcb_strlist_t *paths, int *cut, hzcb_error_t *err)
+int hzcb_read_files(int sel, hzcb_buf_t *paths, int *encoding, int *cut, hzcb_error_t *err)
 {
+  *encoding = HZCB_ENC_UTF8;
   int status = hzcb_check_selection(sel, err);
   if (status != HZCB_OK) {
     return status;
@@ -714,7 +717,10 @@ int hzcb_read_files(int sel, hzcb_strlist_t *paths, int *cut, hzcb_error_t *err)
       /* Nautilus on Wayland puts the whole list in the text as
          "x-special/nautilus-clipboard\ncopy\nfile://...". */
       hzcb_buf_t text = { 0 };
-      if (hzcb_read_text_locked(b, sel, &native, &text, err) == HZCB_OK) {
+      int text_encoding = HZCB_ENC_NONE;
+      if (hzcb_read_text_locked(b, sel, &native, &text, &text_encoding, err) == HZCB_OK) {
+        /* URIs are ASCII: in any encoding with ASCII at its bottom the list
+           parses as it is, and in any other it does not parse at all. */
         hzcb_gnome_files_parse(text.data, text.size, &uris, cut);
       }
       hzcb_buf_free(&text);
@@ -723,14 +729,20 @@ int hzcb_read_files(int sel, hzcb_strlist_t *paths, int *cut, hzcb_error_t *err)
        list: a timeout is a better answer than "no files". */
     int fetch_status = status;
     status = HZCB_OK;
+    size_t count = 0;
     for (size_t i = 0; i < uris.count; i++) {
       hzcb_buf_t path = { 0 };
       if (hzcb_file_uri_to_path(uris.items[i], strlen(uris.items[i]), 0, &path)) {
-        hzcb_strlist_push_n(paths, (const char *)path.data, path.size);
+        /* Percent-escapes decoded: bytes, which the reader checks are
+           UTF-8 (a %00 never gets here, so NUL ends each path). */
+        if (!hzcb_buf_append(paths, path.data, path.size) || !hzcb_buf_append_byte(paths, 0)) {
+          status = hzcb_fail(err, HZCB_ERR_FAILED, "out of memory");
+        }
+        count++;
       }
       hzcb_buf_free(&path);
     }
-    if (paths->count == 0) {
+    if (status == HZCB_OK && count == 0) {
       status = fetch_status != HZCB_OK && fetch_status != HZCB_ERR_NOT_FOUND
                    ? fetch_status
                    : hzcb_fail(err, HZCB_ERR_NOT_FOUND, "the clipboard holds no local files");
@@ -886,4 +898,20 @@ int hzcb_available(int sel)
 int hzcb_needs_pixels(void)
 {
   return 0;
+}
+
+int hzcb_native_text_encoding(int *crlf)
+{
+  *crlf = 0;
+  return HZCB_ENC_LATIN1;
+}
+
+int hzcb_native_path_encoding(void)
+{
+  return HZCB_ENC_NONE;
+}
+
+int hzcb_files_as_text(void)
+{
+  return 1;
 }

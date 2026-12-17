@@ -1,0 +1,93 @@
+// ============================================================================
+// REGRESSION TEST: a generic `[N]T` parameter deduces N and T from the
+// argument.
+//
+// The signature was elaborated with a placeholder length 0 for `[N]T`, so a
+// fixed array of any other length never fit it ("does not fit [0]T") and N
+// had to be given explicitly, which a fixed-array T could not be named
+// next to. Deduction now binds N to the argument's length like any other
+// generic parameter: several arguments must agree, and an N given
+// explicitly must equal the length.
+// ============================================================================
+
+namespace cases_fixed_array_deduction {
+
+    export fn register(s: mut testsuite.Suite) {
+
+        s.run(
+            "fixed array deduction: N and T come from the argument",
+            """
+fn total<T, N>(items: [N]T): int {
+    let sum = 0;
+    for x in items {
+        sum = sum + (x as int);
+    }
+    return sum * 100 + items.length;
+}
+
+fn firstOf<T, N>(items: [N]T): T {
+    return items[0];
+}
+
+fn reversed<T, N>(items: [N]T): [N]T {
+    let out = items;
+    for (let i = 0; i < items.length; i++) {
+        out[i] = items[items.length - 1 - i];
+    }
+    return out;
+}
+
+fn pair<T, N>(a: [N]T, b: [N]T): int {
+    return a.length + b.length;
+}
+
+fn main(): int {
+    let three: [3]int = [1, 2, 3];
+    let five: [5]u8 = [1, 1, 1, 1, 1];
+    let words: [3]str = ["a", "b", "c"];
+    let empty: [0]int = [];
+    let back = reversed(words);
+    fmt.println(f"{total(three)} {total(five)} {firstOf(words)} {total<int, 3>(three)}");
+    fmt.println(f"{back[0]}{back[1]}{back[2]} {back.length} {reversed(empty).length}");
+    fmt.println(f"{pair(three, reversed(three))}");
+    return 0;
+}
+""",
+            """
+603 505 a 603
+cba 3 0
+6
+""");
+
+        s.compileFails(
+            "fixed array deduction: two lengths for one N conflict",
+            """
+fn pair<T, N>(a: [N]T, b: [N]T): int {
+    return a.length;
+}
+
+fn main(): int {
+    let a: [3]int = [1, 2, 3];
+    let b: [4]int = [1, 2, 3, 4];
+    fmt.println(f"{pair(a, b)}");
+    return 0;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.ConflictingDeductionsGenericParameterFunctionPleaseSpecifyIt)]);
+
+        s.compileFails(
+            "fixed array deduction: an explicit N must be the argument's length",
+            """
+fn total<T, N>(items: [N]T): int {
+    return items.length;
+}
+
+fn main(): int {
+    let a: [3]int = [1, 2, 3];
+    fmt.println(f"{total<int, 4>(a)}");
+    return 0;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.NoSuitableConversionFound)]);
+    }
+}

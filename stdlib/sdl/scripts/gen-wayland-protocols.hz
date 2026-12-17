@@ -18,7 +18,7 @@ fn writePlaceholder(path: str): Result<none, fs.Error> {
 
 fn main(): int {
     attempt {
-        let binaryDir = env.get("HAZE_MODULE_BINARY_DIR");
+        let binaryDir = attempt { env.get("HAZE_MODULE_BINARY_DIR")?! } else { sys.panic("HAZE_MODULE_BINARY_DIR is not UTF-8 text") };
         if !binaryDir { raise f"HAZE_MODULE_BINARY_DIR not defined"; }
 
         let includeDir = f"{binaryDir}/include";

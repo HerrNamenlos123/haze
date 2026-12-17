@@ -4,10 +4,10 @@
 // `private` precedes any member of an opaque struct: a field (`private x: int`,
 // `private const x: int`, `private x = 3`) or a method (`private fn m()`,
 // `private static fn s()`, `private mut fn m()`, operators too). In a struct
-// that is not opaque it is H7237 (user decision 2026-11-23): a hidden member
+// that is not opaque it is H7249 (user decision 2026-11-23): a hidden member
 // makes the struct more than plain data, so only its own code may make one,
 // which is what `opaque` says. So a literal of such a struct outside its body
-// is the opaque error (H7118), and spreading one is H7206, never H7230.
+// is the opaque error (H7118), and spreading one is H7206, never H7243.
 //
 // A private member can be reached only by code lexically inside the body of
 // the struct that declares it: its methods (and every lambda nested in them),
@@ -87,14 +87,14 @@ export opaque struct Holder<T> {
     }
 
     // An opaque struct P whose operator `op` (declared by `decl`) is private,
-    // used from main by `use`: H7230 exactly once.
+    // used from main by `use`: H7243 exactly once.
     fn privateOperator(s: mut testsuite.Suite, op: str, decl: str, use: str) {
         s.compileFails(f"private: operator {op} is not usable from outside",
             f"opaque struct P {{\n    v: int = 0;\n    fn constructor(v: int): P {{ return P {{ v: v }}; }}\n{decl}\n}}\nfn main(): int {{\n{use}\n    return 0;\n}}\n",
             [testsuite.exactCount(errorcodes.Code.PrivateMemberAccess, 1)]);
     }
 
-    // A struct that is not opaque declaring a private member: H7237 once.
+    // A struct that is not opaque declaring a private member: H7249 once.
     fn needsOpaque(s: mut testsuite.Suite, name: str, source: str) {
         s.compileFails(f"private: {name} needs an opaque struct", source,
             [testsuite.exactCount(errorcodes.Code.PrivateMemberOfNonOpaqueStruct, 1)]);
@@ -106,7 +106,7 @@ export opaque struct Holder<T> {
         needsOpaque(s, "a private field", """
 struct Account {
     name: str = "";
-    private pin: int = 0; // <- H7237
+    private pin: int = 0; // <- H7249
 }
 fn main(): int { return 0; }
 """);
@@ -114,14 +114,14 @@ fn main(): int { return 0; }
         needsOpaque(s, "a private method", """
 struct Account {
     name: str = "";
-    private fn check(): bool { return true; } // <- H7237
+    private fn check(): bool { return true; } // <- H7249
 }
 fn main(): int { return 0; }
 """);
 
         needsOpaque(s, "a private static method", """
 struct Account {
-    private static fn make(): Account { return Account {}; } // <- H7237
+    private static fn make(): Account { return Account {}; } // <- H7249
 }
 fn main(): int { return 0; }
 """);
@@ -129,21 +129,21 @@ fn main(): int { return 0; }
         needsOpaque(s, "a private operator", """
 struct P {
     v: int = 0;
-    private fn operator==(o: P): bool { return this.v == o.v; } // <- H7237
+    private fn operator==(o: P): bool { return this.v == o.v; } // <- H7249
 }
 fn main(): int { return 0; }
 """);
 
         needsOpaque(s, "a private field of a generic struct", """
 struct Box<T> {
-    private item: T; // <- H7237
+    private item: T; // <- H7249
 }
 fn main(): int { return 0; }
 """);
 
         needsOpaque(s, "a private field of a ref struct", """
 ref struct Node {
-    private v: int = 1; // <- H7237
+    private v: int = 1; // <- H7249
 }
 fn main(): int { return 0; }
 """);
@@ -151,7 +151,7 @@ fn main(): int { return 0; }
         needsOpaque(s, "a private field of a struct nested in an opaque one", """
 opaque struct Outer {
     struct Inner {
-        private x: int = 1; // <- H7237: the outer struct's opaque is not the inner's
+        private x: int = 1; // <- H7249: the outer struct's opaque is not the inner's
     }
 }
 fn main(): int { return 0; }
@@ -159,7 +159,7 @@ fn main(): int { return 0; }
 
         needsOpaque(s, "a private field of an exported struct", """
 export struct Account {
-    private pin: int = 0; // <- H7237
+    private pin: int = 0; // <- H7249
 }
 fn main(): int { return 0; }
 """);
@@ -253,14 +253,14 @@ fn main(): int {
         vaultFails(s, "private: reading a field from a free function", """
 fn main(): int {
     let v = Vault();
-    return v.secret; // <- H7230
+    return v.secret; // <- H7243
 }
 """);
 
         vaultFails(s, "private: writing a field from a free function", """
 fn main(): int {
     let v = Vault();
-    v.secret = 3; // <- H7230
+    v.secret = 3; // <- H7243
     return 0;
 }
 """);
@@ -268,7 +268,7 @@ fn main(): int {
         vaultFails(s, "private: compound assignment to a field", """
 fn main(): int {
     let v = Vault();
-    v.secret += 1; // <- H7230
+    v.secret += 1; // <- H7243
     return 0;
 }
 """);
@@ -277,13 +277,13 @@ fn main(): int {
 fn main(): int {
     let v = Vault();
     let o: Vault | none = v;
-    return o?.secret ?? 0; // <- H7230
+    return o?.secret ?? 0; // <- H7243
 }
 """);
 
         vaultFails(s, "private: a field from a method of another struct", """
 struct Other {
-    fn peek(v: Vault): int { return v.secret; } // <- H7230
+    fn peek(v: Vault): int { return v.secret; } // <- H7243
 }
 fn main(): int {
     let o = Other {};
@@ -298,7 +298,7 @@ opaque ref struct Node {
 }
 fn main(): int {
     let n: ref Node = Node();
-    return n.v; // <- H7230
+    return n.v; // <- H7243
 }
 """);
 
@@ -307,7 +307,7 @@ opaque struct Twin {
     private secret: int = 1;
 }
 fn pick(u: Vault | Twin): int {
-    return u.secret; // <- H7230
+    return u.secret; // <- H7243
 }
 fn main(): int {
     return pick(Vault());
@@ -323,13 +323,13 @@ opaque struct Config {
 }
 fn main(): int {
     let c = Config();
-    return c.limit + c.open; // <- H7230
+    return c.limit + c.open; // <- H7243
 }
 """));
 
         vaultFails(s, "private: a field of a reactive struct", """
 fn peek(r: rx.Reactive<Vault>): int {
-    return r.secret; // <- H7230
+    return r.secret; // <- H7243
 }
 fn main(): int {
     return 0;
@@ -343,7 +343,7 @@ struct Outer {
         static fn make(): Inner { return Inner {}; }
     }
     // The body of Outer is not the body of Inner.
-    fn peek(i: Inner): int { return i.x; } // <- H7230
+    fn peek(i: Inner): int { return i.x; } // <- H7243
 }
 fn main(): int {
     return Outer {}.peek(Outer.Inner.make());
@@ -354,21 +354,21 @@ fn main(): int {
         vaultFails(s, "private: calling a method from a free function", """
 fn main(): int {
     let v = Vault();
-    return v.hidden(); // <- H7230
+    return v.hidden(); // <- H7243
 }
 """);
 
         vaultFails(s, "private: binding a method as a value", """
 fn main(): int {
     let v = Vault();
-    let f = v.hidden; // <- H7230
+    let f = v.hidden; // <- H7243
     return f();
 }
 """);
 
         vaultFails(s, "private: naming a static method through the type", """
 fn main(): int {
-    let v = Vault.make(); // <- H7230
+    let v = Vault.make(); // <- H7243
     return v.open;
 }
 """);
@@ -377,7 +377,7 @@ fn main(): int {
 fn main(): int {
     let v = Vault();
     let o: Vault | none = v;
-    return o?.hidden() ?? 0; // <- H7230
+    return o?.hidden() ?? 0; // <- H7243
 }
 """);
 
@@ -390,7 +390,7 @@ opaque struct Counter {
 }
 fn main(): int {
     let c = Counter();
-    c.bump(); // <- H7230
+    c.bump(); // <- H7243
     return 0;
 }
 """));
@@ -471,7 +471,7 @@ fn main(): int {
         vaultFails(s, "private: comptime member access by a literal name", """
 fn main(): int {
     let v = Vault();
-    return v.["secret"]; // <- H7230
+    return v.["secret"]; // <- H7243
 }
 """);
 
@@ -479,7 +479,7 @@ fn main(): int {
 fn sum<T>(t: T): int {
     let n = 0;
     for comptime f in T.fields {
-        n = n + t.[f.name]; // <- H7230 (the first private field reached)
+        n = n + t.[f.name]; // <- H7243 (the first private field reached)
     }
     return n;
 }
@@ -520,7 +520,7 @@ fn main(): int {
         // ── Rule 7: generics ────────────────────────────────────────────────
         vaultFails(s, "private: a generic function written outside, instantiated with the struct", """
 fn peek<T>(t: T): int {
-    return t.secret; // <- H7230
+    return t.secret; // <- H7243
 }
 fn main(): int {
     return peek(Vault());
@@ -534,7 +534,7 @@ opaque struct Box<T> {
 }
 fn main(): int {
     let b = Box<int>.of(1);
-    return b.item; // <- H7230
+    return b.item; // <- H7243
 }
 """));
 
@@ -546,7 +546,7 @@ opaque struct Box<T> {
 }
 fn main(): int {
     let b = Box<int>.of(1);
-    return b.peek(); // <- H7230
+    return b.peek(); // <- H7243
 }
 """));
 
@@ -582,7 +582,7 @@ import safelib;
 
 fn main(): int {
     let s = safelib.Safe.create();
-    return s.code; // <- H7230
+    return s.code; // <- H7243
 }
 """,
             [testsuite.exactCount(errorcodes.Code.PrivateMemberAccess, 1)]);
@@ -595,7 +595,7 @@ import safelib;
 
 fn main(): int {
     let s = safelib.Safe.create();
-    return s.hidden(); // <- H7230
+    return s.hidden(); // <- H7243
 }
 """,
             [testsuite.exactCount(errorcodes.Code.PrivateMemberAccess, 1)]);
@@ -607,7 +607,7 @@ fn main(): int {
 import safelib;
 
 fn main(): int {
-    let s = safelib.Safe.make(); // <- H7230
+    let s = safelib.Safe.make(); // <- H7243
     return s.open;
 }
 """,
@@ -650,7 +650,7 @@ import safelib;
 
 fn main(): int {
     let h = safelib.Holder<int>.of(4);
-    return h.item; // <- H7230
+    return h.item; // <- H7243
 }
 """,
             [testsuite.exactCount(errorcodes.Code.PrivateMemberAccess, 1)]);
@@ -662,7 +662,7 @@ fn main(): int {
 import safelib;
 
 fn peek<T>(t: T): int {
-    return t.code; // <- H7230
+    return t.code; // <- H7243
 }
 
 fn main(): int {

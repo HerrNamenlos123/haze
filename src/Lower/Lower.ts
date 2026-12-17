@@ -2205,10 +2205,13 @@ export function lowerExpr(
       }
 
       let objectExprId = lowerExpr(lr, expr.expr, flattened, instanceInfo)[1];
+      // A tuple is always a value (makeTupleDatatypeAvailable).
       let requiresDeref = isDeepAccess
         ? false
         : !(
-            structTypeDef.variant === Semantic.ENode.StructDatatype && isInline
+            (structTypeDef.variant === Semantic.ENode.StructDatatype ||
+              structTypeDef.variant === Semantic.ENode.TupleDatatype) &&
+            isInline
           );
       if (
         structTypeDef.variant === Semantic.ENode.StructDatatype &&
@@ -4403,6 +4406,28 @@ export function lowerTypeDef(
       };
     });
 
+    return pId;
+  }
+  // A tuple is a plain value struct, one member per element
+  // (docs/tuples.md).
+  if (type.variant === Semantic.ENode.TupleDatatype) {
+    if (lr.loweredTypeDefs.has(typeId)) {
+      return lr.loweredTypeDefs.get(typeId)!;
+    }
+    const [p, pId] = Lowered.addTypeDef<Lowered.StructDatatypeDef>(lr, {
+      variant: Lowered.ENode.StructDatatype,
+      noemit: false,
+      name: Semantic.makeNameSetTypeDef(lr.sr, typeId),
+      members: [],
+    });
+    lr.loweredTypeDefs.set(typeId, pId);
+    // An element is never atomic: `atomic` is a field's or a global's
+    // modifier (docs/async-decisions.md S5-3).
+    p.members = type.elements.map((element, i) => ({
+      name: Semantic.tupleElementName(i),
+      type: lowerTypeUse(lr, element),
+      atomic: false,
+    }));
     return pId;
   }
   if (type.variant === Semantic.ENode.PrimitiveDatatype) {

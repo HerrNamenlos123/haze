@@ -1,0 +1,133 @@
+// ============================================================================
+// fs.readText and the FileReader under it read a file to its end in binary
+// mode and decode it as text (Bytes.decodeText: CRLF and a lone CR become LF,
+// the BOM is dropped, invalid UTF-8 is fs.Error.InvalidEncoding).
+//
+// Regressions (ledger and the text design, 2026-12-04): readText opened the
+// file in text mode, so on Windows it ended at a 0x1A byte and on Linux it
+// kept CRLF; it read the length it saw first, so a file that changed under
+// it came back cut short or with bytes that were never read; it turned any
+// bytes into a str; and a NUL in the path cut the path short and read a
+// different file.
+// ============================================================================
+
+namespace cases_fs_read_text {
+
+    export fn register(s: mut testsuite.Suite) {
+        s.run(
+            "fs.readText: to the end, binary, decoded and normalized",
+            """
+fn workPath(name: str): str {
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
+    if dir is str {
+        return f"{dir}/{name}";
+    }
+    return f"/tmp/{name}";
+}
+
+fn bytesOf(parts: []str, raw: []u8): Bytes {
+    let b = ByteBuffer();
+    for p in parts {
+        b.push(p);
+    }
+    for r in raw {
+        b.push(r);
+    }
+    b.commit();
+    return b.bytes();
+}
+
+fn codes(text: str): str {
+    let out = "";
+    for (let i = 0; i < text.length; i++) {
+        out = out + f"{text[i] as int} ";
+    }
+    return out;
+}
+
+fn describe(r: Result<str, fs.Error>): str {
+    if !r {
+        if r == fs.Error.InvalidEncoding {
+            return "InvalidEncoding";
+        }
+        if r == fs.Error.InvalidPath {
+            return "InvalidPath";
+        }
+        if r == fs.Error.NotFound {
+            return "NotFound";
+        }
+        return "other error";
+    }
+    return codes(r as str);
+}
+
+fn main(): int {
+    let dir = workPath("fs_read_text");
+    fs.createDirectory(dir);
+    let path = f"{dir}/file.txt";
+
+    // Windows line endings and a byte order mark: read as plain text.
+    let raw: []u8 = [];
+    fs.writeBinary(path, bytesOf(["a\\r\\nb\\rc"], raw));
+    fmt.println(f"CRLF and CR: {describe(fs.readText(path))}");
+    fmt.println(f"kept: {describe(fs.readText(path, { normalize: false }))}");
+    let bom: []u8 = [239, 187, 191, 120];
+    fs.writeBinary(path, bytesOf([], bom));
+    fmt.println(f"BOM: {describe(fs.readText(path))}");
+
+    // 0x1A ends a text-mode read on Windows; the file goes on after it.
+    let sub: []u8 = [97, 26, 98];
+    fs.writeBinary(path, bytesOf([], sub));
+    fmt.println(f"0x1A: {describe(fs.readText(path))}");
+
+    // Not UTF-8: an error, or U+FFFD on request.
+    let bad: []u8 = [97, 255, 98];
+    fs.writeBinary(path, bytesOf([], bad));
+    fmt.println(f"invalid: {describe(fs.readText(path))}");
+    fmt.println(f"replaced: {describe(fs.readText(path, { replaceInvalid: true }))}");
+    let binary = fs.readBinary(path);
+    if binary {
+        fmt.println(f"readBinary: {(binary as Bytes).length} bytes");
+    }
+
+    // A NUL in the path would name a different file.
+    fs.writeText(f"{dir}/a", "the file a");
+    let cut = f"{dir}/a" + "\\0b";
+    fmt.println(f"NUL in the path: {describe(fs.readText(cut))}");
+
+    // A file that changes after it is opened is read as it ends up.
+    fs.writeText(path, "abc");
+    let opened = fs.openRead(path);
+    if !(opened is fs.Error) {
+        let reader = opened;
+        fs.writeText(path, "grown after opening");
+        reader.readAll();
+        fmt.println(f"grown: {describe(reader.text())}");
+    }
+    fs.writeText(path, "ten bytes!");
+    let opened2 = fs.openRead(path);
+    if !(opened2 is fs.Error) {
+        let reader = opened2;
+        fs.writeText(path, "ab");
+        while !reader.done() {
+            reader.readSome(3);
+        }
+        fmt.println(f"shrunk: {describe(reader.text())}");
+    }
+    return 0;
+}
+""",
+            """
+CRLF and CR: 97 10 98 10 99 
+kept: 97 13 10 98 13 99 
+BOM: 120 
+0x1A: 97 26 98 
+invalid: InvalidEncoding
+replaced: 97 239 191 189 98 
+readBinary: 3 bytes
+NUL in the path: InvalidPath
+grown: 103 114 111 119 110 32 97 102 116 101 114 32 111 112 101 110 105 110 103 
+shrunk: 97 98 
+""");
+    }
+}

@@ -43,15 +43,23 @@ import {
   printCompilerMessage,
   printWarningMessage,
   type SourceLoc,
+  type SourceLocNotNull,
 } from "../shared/Errors";
 import { HazeErrorCode } from "../shared/ErrorCodes";
 import { makeTempId, makeTempName } from "../shared/store";
+import { decodeTextFile } from "../shared/Text";
 import {
   ConditionFacts,
   type ConstraintPath,
   ConstraintSet,
 } from "./Constraint";
 import { Conversion } from "./Conversion";
+import {
+  COMPLETION_PLACEHOLDER,
+  CompletionProbe,
+  CompletionResult,
+  type CompletionPosition,
+} from "./Completion";
 import { computeTypeUseFingerprint, fingerprintToHazeInt } from "./Fingerprint";
 import {
   ctValueToExpr,
@@ -61,6 +69,7 @@ import {
   evalCT,
   evalCTMemberAccess,
   EvalCTFENumericValue,
+  getLiteralIntegerValue,
 } from "./CTFE";
 import {
   makeCallableDatatypeAvailable,
@@ -70,6 +79,7 @@ import {
   makeRawCallableDatatypeAvailable,
   makeRawFunctionDatatypeAvailable,
   makeStackArrayDatatypeAvailable,
+  makeTupleDatatypeAvailable,
   makeTypeUse,
   rejectNamespaceAsValueType,
 } from "./LookupDatatype";
@@ -100,6 +110,39 @@ function isPowerOfTwo(x: bigint): boolean {
 // conflicting ones). Callers may catch this to retry after eagerly elaborating a deferred
 // closure argument to provide a missing candidate; see callExpr()'s promote-and-retry logic.
 class GenericDeductionIncompleteError extends CompilerError {}
+
+// What a call's arguments say about generic parameters: for each one, every
+// type found where a parameter's declared type names it. depth=0 means T
+// appeared directly as the parameter type; higher values mean T is inside a
+// wrapper (reactive<T>, T[], callable<T>, Box<T>, etc.). Lower depth takes
+// priority (resolveGenericDeductions).
+type GenericDeductions = Map<
+  Collect.SymbolId,
+  { typeUseId: Semantic.TypeUseId; depth: number; paramIndex: number }[]
+>;
+
+// The arguments of a call as overload resolution and generic deduction see
+// them. exprId is null for an argument not elaborated yet (a lambda literal,
+// an untyped aggregate literal).
+type CallArguments = {
+  index: number;
+  exprId: Semantic.ExprId | null;
+  collectExprId?: Collect.ExprId;
+}[];
+
+// How collectGenericDeductions judges whether an argument fits a pattern.
+// `explicit`: the generic arguments written at the call. `topLevel`: set only
+// by overload matching, for the top level of a call argument, the one place
+// the argument itself can still convert; `conversions` is true in the
+// implicit-conversion tier.
+type GenericShape = {
+  explicit: ReadonlyMap<Collect.SymbolId, Semantic.ExprId>;
+  topLevel: {
+    exprId: Semantic.ExprId;
+    conversions: boolean;
+    sourceloc: SourceLoc;
+  } | null;
+};
 
 // Array methods the compiler implements itself, as synthetic functions with
 // inline C bodies (see the DynamicArrayDatatype branch of resolveMemberAccess).
@@ -132,6 +175,128 @@ const DYNAMIC_ARRAY_MUTATORS = new Set([
   "clear",
   "reserve",
 ]);
+
+/**
+ * The calls every type value takes under a concrete name
+ * (tryResolveTypeReflectionCall): only as a call, `T.hasField("x")`, never as
+ * a value. Part of the member table completion reads.
+ */
+const TYPE_REFLECTION_CALLS: ReadonlySet<string> = new Set([
+  "hasAttribute",
+  "isAttributeOfType",
+  "getAttribute",
+  "hasField",
+  "hasFieldDefault",
+  "fieldDefault",
+  "isFieldPrivate",
+  "hasFieldAttribute",
+  "isFieldAttributeOfType",
+  "getFieldAttribute",
+  "hasVariant",
+]);
+
+/**
+ * The context intrinsic (tryContextIntrinsicCall), only as a call:
+ * `context.clone(fn)` on the context variable.
+ */
+const CONTEXT_CLONE_CALL = "clone";
+
+/**
+ * The members a dynamic array value has under a concrete name
+ * (resolveMemberAccess). A call `items.m(...)` goes to an exported
+ * `array.m` first unless m is in ARRAY_BUILTIN_METHODS; the stdlib's array
+ * namespace adds the rest of an array's methods (tryResolveArrayExtensionCall).
+ */
+const DYNAMIC_ARRAY_MEMBERS = [
+  "length",
+  "push",
+  "reserve",
+  "insert",
+  "remove",
+  "pop",
+  "clear",
+] as const;
+type DynamicArrayMember = (typeof DYNAMIC_ARRAY_MEMBERS)[number];
+function isDynamicArrayMember(name: string): name is DynamicArrayMember {
+  return (DYNAMIC_ARRAY_MEMBERS as readonly string[]).includes(name);
+}
+
+/** The members a reactive dynamic array has (resolveMemberAccessOnReactiveArray). */
+const REACTIVE_ARRAY_MEMBERS = ["length", "push", "pop", "reserve"] as const;
+type ReactiveArrayMember = (typeof REACTIVE_ARRAY_MEMBERS)[number];
+function isReactiveArrayMember(name: string): name is ReactiveArrayMember {
+  return (REACTIVE_ARRAY_MEMBERS as readonly string[]).includes(name);
+}
+
+/** Every value's `toString()` (generateToStringMethod). */
+const TO_STRING_MEMBER = "toString";
+/** `length` on str, tuple and fixed array values. */
+const LENGTH_MEMBER = "length";
+
+/** What one str method is built from (see provideBuiltinMethod). */
+type StrMethodSpec = {
+  lowLevelFuncName: string;
+  cFunction: string;
+  parameters: {
+    name: string;
+    optional?: boolean;
+    type: Semantic.TypeUseId;
+  }[];
+  returnType: Semantic.TypeUseId;
+  trailingCArgs: string[];
+  /**
+   * Haze source of the method body; by default it returns
+   * cFunction(this, parameters..., trailingCArgs...).
+   */
+  body: string | undefined;
+};
+type StrMethodBuilder = (name: string, sourceloc: SourceLoc) => StrMethodSpec;
+
+/** The integer types `T.min` and `T.max` exist on. */
+function hasIntegerLimits(def: Semantic.PrimitiveDatatypeDef): def is Semantic.PrimitiveDatatypeDef & {
+  primitive:
+    | EPrimitive.u8
+    | EPrimitive.u16
+    | EPrimitive.u32
+    | EPrimitive.u64
+    | EPrimitive.usize
+    | EPrimitive.i8
+    | EPrimitive.i16
+    | EPrimitive.i32
+    | EPrimitive.i64
+    | EPrimitive.int;
+} {
+  return (
+    def.primitive === EPrimitive.u8 ||
+    def.primitive === EPrimitive.u16 ||
+    def.primitive === EPrimitive.u32 ||
+    def.primitive === EPrimitive.u64 ||
+    def.primitive === EPrimitive.usize ||
+    def.primitive === EPrimitive.i8 ||
+    def.primitive === EPrimitive.i16 ||
+    def.primitive === EPrimitive.i32 ||
+    def.primitive === EPrimitive.i64 ||
+    def.primitive === EPrimitive.int
+  );
+}
+
+/** What a type value member's resolve gets from resolveMemberAccess. */
+type TypeValueMemberContext = {
+  expr: Semantic.Expression;
+  resolvedTypeUse: Semantic.TypeUse;
+  resolvedTypeDef: Semantic.TypeDef;
+  generics: Collect.ExprId[];
+  sourceloc: SourceLoc;
+};
+/** A compile-time member of a type value (see typeValueMemberTable). */
+type TypeValueMember = {
+  name: string;
+  /** Dispatch: the entry handles the name on this kind of type. */
+  appliesTo: (def: Semantic.TypeDef) => boolean;
+  /** Completion offers it here; appliesTo when absent. */
+  listedOn?: (def: Semantic.TypeDef) => boolean;
+  resolve: (c: TypeValueMemberContext) => [Semantic.Expression, Semantic.ExprId];
+};
 
 /**
  * What an alias's target turned out to name.
@@ -179,19 +344,32 @@ type UnionDispatchVariant = {
   label: string | null;
 };
 
-// The union value a member is accessed across, bound so that it is
-// evaluated once however many branches refer to it.
-type UnionDispatchReceiver = {
+// A value a dispatch reads in every branch (a union a member is accessed
+// across, a tuple indexed at run time), bound so that it is evaluated once
+// however many branches refer to it.
+type DispatchReceiver = {
   // Runs before the dispatch: binds a receiver that is not an lvalue path
   // to a temporary. Empty for an lvalue path, which is re-read instead.
   prelude: Semantic.StatementId[];
-  // A fresh expression of the union value, one per use.
+  // A fresh expression of the value, one per use.
   ref: () => Semantic.ExprId;
   // The dispatch works on a copy, so a write through it would be lost.
   isTemporary: boolean;
   source: Semantic.Expression;
   sourceId: Semantic.ExprId;
+};
+
+type UnionDispatchReceiver = DispatchReceiver & {
   variants: UnionDispatchVariant[];
+};
+
+// A value evaluated once into a hidden local: `statement` binds it, and every
+// read goes through `symbol` (or, from collected code, its `name`).
+type BoundTemporary = {
+  name: string;
+  symbol: Semantic.SymbolId;
+  statement: Semantic.StatementId;
+  value: Semantic.ExprId;
 };
 
 // A member accessed across a union, resolved on every variant but not yet
@@ -213,15 +391,14 @@ type UnionDispatch = {
 export class SemanticElaborator {
   currentContext: Semantic.ElaborationContext;
 
-  // Declarations never compile definitions. A function signature is cached
-  // before its parameter and return types are elaborated (so that a type
-  // naming it finds it) and is complete only once they are, so nothing may
-  // compile a function body while one is being built: a body calling its
-  // overload set would see it half-built and choose another overload, or
-  // none, depending on which declaration happened to be reached first
-  // (cases_elaboration_order.hz). These are the signatures being built;
-  // elaborateFunctionSignature never hands one of them out.
-  signaturesInProgress = new Set<Semantic.SymbolId>();
+  // Declarations never compile definitions. While a function signature's
+  // parameter and return types are elaborated, nothing may compile a function
+  // body: a body calling the overload set being built would choose another
+  // overload, or none, depending on which declaration happened to be reached
+  // first (cases_elaboration_order.hz). How many signatures are being built
+  // (nested: a type can need another function's signature). A signature is
+  // cached only once complete (elaborateFunctionSignature).
+  signatureBuildDepth = 0;
   // The struct method passes (every method body of a struct, see
   // instantiateAndElaborateStruct) asked for while a signature was being
   // built. They run, in the context they were asked for in, as soon as no
@@ -1419,7 +1596,18 @@ export class SemanticElaborator {
             );
           }
 
-          const _fileContent = readFileSync(absolutePath);
+          const content = readFileSync(absolutePath);
+          if (!isBinary) {
+            const decoded = decodeTextFile(content);
+            if ("notTextAt" in decoded) {
+              const at = decoded.notTextAt;
+              throw new CompilerError(
+                `Embedded text file is not valid UTF-8 text: ${absolutePath}:${at.line}:${at.column + 1}`,
+                callExpr.sourceloc,
+                HazeErrorCode.EmbeddedTextNotValidText
+              );
+            }
+          }
         } catch (error) {
           if (error instanceof CompilerError) {
             throw error;
@@ -1532,62 +1720,92 @@ export class SemanticElaborator {
     assert(false, "Unhandled intrinsic type: " + intrinsicExpr.intrinsicType);
   }
 
-  // `f(a, ...pack, b)` -> `f(a, pack[0], pack[1], ..., b)`.
+  // `f(a, ...pack, b)` -> `f(a, pack[0], pack[1], ..., b)`, and the same for
+  // a tuple `...t` (docs/tuples.md).
   //
-  // Spreading is a pure desugaring on the collected tree: every `...pack`
-  // argument is replaced by one synthetic `pack[i]` subscript per element,
-  // which the existing comptime pack indexing then resolves to the i-th pack
-  // parameter. Everything downstream (overload resolution, generic deduction,
+  // Spreading is a pure desugaring on the collected tree: every spread
+  // argument is replaced by one synthetic `x[i]` subscript per element, which
+  // the existing comptime pack and tuple indexing then resolve to the i-th
+  // element. Everything downstream (overload resolution, generic deduction,
   // the callee's own pack, optional parameters, conversions) therefore sees a
   // plain argument list and needs no knowledge of spreads: forwarding through
   // several layers of `values: ...` works the same as writing the arguments
   // out by hand, and a mismatch between the expanded types and the callee's
   // parameters fails exactly like a hand-written call would.
   //
+  // A tuple must be evaluated once. A stable path (a variable, a field) is
+  // re-read per element like a pack; anything else is evaluated into a
+  // temporary, bound before the call and found by its hidden name while the
+  // call is elaborated (see callExpr). That temporary runs before the call's
+  // other arguments: wrong for left-to-right order, like every call argument
+  // until all of them are evaluated into temporaries in source order (the
+  // known issue of cases_evaluation_order.hz), which must then place this one
+  // in order too.
+  //
   // The returned node is a detached copy when anything was expanded; the
   // original call expression is never mutated, because the same collected
-  // call is elaborated once per instantiation and each may see a pack of a
-  // different length.
-  expandSpreadArguments(callExpr: Collect.ExprCallExpr): Collect.ExprCallExpr {
+  // call is elaborated once per instantiation and each may see a pack or a
+  // tuple of a different length.
+  expandSpreadArguments(callExpr: Collect.ExprCallExpr): {
+    call: Collect.ExprCallExpr;
+    temporaries: BoundTemporary[];
+  } {
     if (
       !callExpr.arguments.some(
         (a) => this.sr.cc.exprNodes.get(a).variant === Collect.ENode.SpreadExpr
       )
     ) {
-      return callExpr;
+      return { call: callExpr, temporaries: [] };
     }
 
     const expanded: Collect.ExprId[] = [];
-    for (const argId of callExpr.arguments) {
+    const temporaries: BoundTemporary[] = [];
+    callExpr.arguments.forEach((argId, position) => {
       const arg = this.sr.cc.exprNodes.get(argId);
       if (arg.variant !== Collect.ENode.SpreadExpr) {
         expanded.push(argId);
-        continue;
+        return;
       }
 
-      // An untyped literal (`...[1, 2]`, `...{ a: 1 }`) cannot be a pack and
-      // would only fail later with an unrelated inference error.
+      // An untyped literal (`...[1, 2]`, `...{ a: 1 }`) cannot be a pack or
+      // a tuple and would only fail later with an unrelated inference error.
       if (!IsExprDecisiveForOverloadResolution(this.sr, arg.expr)) {
         throw new CompilerError(
-          `Only a parameter pack can be spread with '...'`,
+          `Only a parameter pack or a tuple can be spread with '...'`,
           arg.sourceloc,
-          HazeErrorCode.SpreadOperandNotParameterPack
+          HazeErrorCode.SpreadOperandNotPackOrTuple
         );
       }
-      const [operand] = this.expr(arg.expr, undefined);
+      const [operand, operandId] = this.expr(arg.expr, undefined);
       const operandType = this.sr.typeDefNodes.get(
-        this.sr.typeUseNodes.get(operand.type).type
+        this.sr.typeUseNodes.get(this.resolveAlias(operand.type)).type
       );
-      if (operandType.variant !== Semantic.ENode.ParameterPackDatatype) {
+      let elementCount: number;
+      let source = arg.expr;
+      if (operandType.variant === Semantic.ENode.ParameterPackDatatype) {
+        assert(operandType.parameters);
+        elementCount = operandType.parameters.length;
+      } else if (operandType.variant === Semantic.ENode.TupleDatatype) {
+        elementCount = operandType.elements.length;
+        if (!this.isStableLvaluePath(operandId)) {
+          const temporary = this.bindTemporary(operandId, arg.sourceloc);
+          temporaries.push(temporary);
+          source = Collect.makeExpr(this.sr.cc, {
+            variant: Collect.ENode.SymbolValueExpr,
+            name: temporary.name,
+            genericArgs: [],
+            sourceloc: arg.sourceloc,
+          })[1];
+        }
+      } else {
         throw new CompilerError(
-          `Only a parameter pack can be spread with '...', but this expression is of type '${Semantic.serializeTypeUseWithAliasAKA(this.sr, operand.type)}'`,
+          `Only a parameter pack or a tuple can be spread with '...', but this expression is of type '${Semantic.serializeTypeUseWithAliasAKA(this.sr, operand.type)}'`,
           arg.sourceloc,
-          HazeErrorCode.SpreadOperandNotParameterPack
+          HazeErrorCode.SpreadOperandNotPackOrTuple
         );
       }
-      assert(operandType.parameters);
 
-      for (let i = 0; i < operandType.parameters.length; i++) {
+      for (let i = 0; i < elementCount; i++) {
         const [_, indexId] = Collect.makeExpr(this.sr.cc, {
           variant: Collect.ENode.LiteralExpr,
           literal: { type: EPrimitive.int, value: BigInt(i), unit: null },
@@ -1595,15 +1813,18 @@ export class SemanticElaborator {
         });
         const [__, elementId] = Collect.makeExpr(this.sr.cc, {
           variant: Collect.ENode.ArraySubscriptExpr,
-          expr: arg.expr,
+          expr: source,
           indices: [{ type: "index", value: indexId }],
           sourceloc: arg.sourceloc,
         });
         expanded.push(elementId);
       }
-    }
+    });
 
-    return { ...callExpr, arguments: expanded };
+    return {
+      call: { ...callExpr, arguments: expanded },
+      temporaries: temporaries,
+    };
   }
 
   // A pack can only travel through a call by being spread; handing the whole
@@ -1711,10 +1932,63 @@ export class SemanticElaborator {
   }
 
   callExpr(
+    collectedCall: Collect.ExprCallExpr,
+    inference: Semantic.Inference
+  ): [Semantic.Expression, Semantic.ExprId] {
+    const { call, temporaries } = this.expandSpreadArguments(collectedCall);
+    if (temporaries.length === 0) {
+      return this.expandedCallExpr(call, inference);
+    }
+
+    // The spread tuples' temporaries are found by their hidden names, in this
+    // scope and only while the call is elaborated (see expandSpreadArguments);
+    // the call then runs after their bindings.
+    const scope = this.currentContext.currentScope;
+    const existing = this.sr.syntheticScopeToVariableMap.get(scope);
+    const names = existing ?? new Map<string, Semantic.SymbolId>();
+    if (!existing) {
+      this.sr.syntheticScopeToVariableMap.set(scope, names);
+    }
+    for (const t of temporaries) {
+      names.set(t.name, t.symbol);
+    }
+    try {
+      const [callResult, callResultId] = this.expandedCallExpr(
+        call,
+        inference
+      );
+      const flow = Semantic.FlowResult.empty();
+      let writes = Semantic.WriteResult.empty();
+      for (const t of temporaries) {
+        const value = this.sr.exprNodes.get(t.value);
+        flow.addExitFlows(value.flow);
+        writes = writes.withAll(value.writes);
+      }
+      flow.addAll(callResult.flow);
+      writes = writes.withAll(callResult.writes);
+      return this.sr.b.blockScopeExpr(
+        this.sr.b.blockScope(
+          temporaries.map((t) => t.statement),
+          callResultId,
+          collectedCall.sourceloc
+        )[1],
+        flow,
+        writes
+      );
+    } finally {
+      for (const t of temporaries) {
+        names.delete(t.name);
+      }
+      if (!existing) {
+        this.sr.syntheticScopeToVariableMap.delete(scope);
+      }
+    }
+  }
+
+  private expandedCallExpr(
     callExpr: Collect.ExprCallExpr,
     inference: Semantic.Inference
   ): [Semantic.Expression, Semantic.ExprId] {
-    callExpr = this.expandSpreadArguments(callExpr);
     const collectedExpr = this.sr.cc.exprNodes.get(callExpr.calledExpr);
 
     // Detect if the callee is a non-generic struct type called with generic args.
@@ -2752,15 +3026,6 @@ export class SemanticElaborator {
       return null;
     }
 
-    const constructorId = this.FunctionOverloadChoose(
-      constructorOverloadGroupId,
-      decisiveArguments,
-      callSourceloc
-    );
-
-    const collectedMethod = this.sr.cc.symbolNodes.get(constructorId);
-    assert(collectedMethod.variant === Collect.ENode.FunctionSymbol);
-
     let elaboratedStructCache = null as Semantic.StructDef | null;
     for (const [_, cache] of this.sr.elaboratedStructDatatypes) {
       for (const entry of cache) {
@@ -2774,6 +3039,22 @@ export class SemanticElaborator {
     }
     assert(elaboratedStructCache);
 
+    // Elaborated once, before the choice: the generic arguments written at
+    // the call take part in it.
+    const constructorGenericArgs = constructorCalleeGenericArgs.map((g) =>
+      this.expressionAsGenericArg(g)
+    );
+    const constructorId = this.FunctionOverloadChoose(
+      constructorOverloadGroupId,
+      decisiveArguments,
+      callSourceloc,
+      constructorGenericArgs,
+      elaboratedStructCache
+    );
+
+    const collectedMethod = this.sr.cc.symbolNodes.get(constructorId);
+    assert(collectedMethod.variant === Collect.ENode.FunctionSymbol);
+
     const parameterPackTypes = this.prepareParameterPackTypes(
       "constructor",
       collectedMethod.parameters,
@@ -2782,32 +3063,14 @@ export class SemanticElaborator {
     );
 
     const elaboratedMethodId = this.withContext(
-      {
-        context: Semantic.mergeSubstitutionContext(
-          elaboratedStructCache.substitutionContext,
-          this.currentContext,
-          {
-            currentScope: this.currentContext.currentScope,
-            genericsScope: this.currentContext.currentScope,
-            instanceDeps: {
-              instanceDependsOn: new Map(),
-              structMembersDependOn: new Map(),
-              symbolDependsOn: new Map(),
-            },
-          }
-        ),
-        inFunction: null,
-        inAttemptExpr: null,
-      },
+      this.structMemberContext(elaboratedStructCache),
       () => {
         const signature = this.elaborateFunctionSignature(constructorId);
         const sig = this.sr.symbolNodes.get(signature);
         assert(sig.variant === Semantic.ENode.FunctionSignature);
         return this.elaborateFunctionSymbolWithGenerics(
           signature,
-          constructorCalleeGenericArgs.map((g) =>
-            this.expressionAsGenericArg(g)
-          ),
+          constructorGenericArgs,
           callSourceloc,
           parameterPackTypes,
           {
@@ -3088,7 +3351,10 @@ export class SemanticElaborator {
           [],
           sourceloc
         );
-      } catch {
+      } catch (error) {
+        if (error instanceof CompletionResult) {
+          throw error;
+        }
         // No constructor overload matched the given value.
         return false;
       }
@@ -3647,6 +3913,50 @@ export class SemanticElaborator {
       );
     }
 
+    // A tuple is compared element by element, like a struct member by
+    // member; `()` has one value, so it always equals itself.
+    if (def.variant === Semantic.ENode.TupleDatatype) {
+      if (def.elements.length === 0) {
+        return this.sr.b.literal(
+          operation === EBinaryOperation.Equal,
+          sourceloc
+        );
+      }
+      const parts = def.elements.map((elementType, i) => {
+        const l = this.sr.b.memberAccessRaw(
+          leftId,
+          Semantic.tupleElementName(i),
+          elementType,
+          true,
+          sourceloc
+        )[1];
+        const r = this.sr.b.memberAccessRaw(
+          rightId,
+          Semantic.tupleElementName(i),
+          elementType,
+          true,
+          sourceloc
+        )[1];
+        return this.compareElaboratedExprs(
+          l,
+          r,
+          EBinaryOperation.Equal,
+          sourceloc,
+          inference
+        )[1];
+      });
+      const allEqual = this.sr.b.binaryAnd(parts, sourceloc);
+      if (operation === EBinaryOperation.Equal) {
+        return allEqual;
+      }
+      return this.sr.b.unaryExpr(
+        allEqual[1],
+        EUnaryOperation.Negate,
+        this.sr.b.boolType(),
+        sourceloc
+      );
+    }
+
     if (def.variant !== Semantic.ENode.StructDatatype) {
       return null;
     }
@@ -3701,6 +4011,161 @@ export class SemanticElaborator {
     );
   }
 
+  // The call `receiver.operator<op>(argument)` when the receiver's type is a
+  // struct declaring that operator with an overload that takes the argument;
+  // null when it declares none or none of its overloads takes the argument.
+  overloadedOperatorCall(
+    receiverId: Semantic.ExprId,
+    argumentId: Semantic.ExprId,
+    operation: EBinaryOperation,
+    sourceloc: SourceLoc,
+    inference?: { unsafe?: boolean }
+  ): [Semantic.Expression, Semantic.ExprId] | null {
+    const receiver = this.sr.exprNodes.get(receiverId);
+    const receiverTypeUse = this.sr.typeUseNodes.get(
+      this.resolveAlias(receiver.type)
+    );
+    const receiverTypeDef = this.sr.typeDefNodes.get(receiverTypeUse.type);
+    if (receiverTypeDef.variant !== Semantic.ENode.StructDatatype) {
+      return null;
+    }
+
+    // Map binary operations to overloaded operators
+    const operatorMap: Record<EBinaryOperation, EOverloadedOperator | null> = {
+      [EBinaryOperation.Equal]: EOverloadedOperator.Equal,
+      [EBinaryOperation.NotEqual]: EOverloadedOperator.NotEqual,
+      [EBinaryOperation.LessThan]: EOverloadedOperator.LessThan,
+      [EBinaryOperation.GreaterThan]: EOverloadedOperator.GreaterThan,
+      [EBinaryOperation.LessEqual]: EOverloadedOperator.LessThanOrEqual,
+      [EBinaryOperation.GreaterEqual]: EOverloadedOperator.GreaterThanOrEqual,
+      [EBinaryOperation.Add]: EOverloadedOperator.Add,
+      [EBinaryOperation.Subtract]: EOverloadedOperator.Sub,
+      [EBinaryOperation.Multiply]: EOverloadedOperator.Mul,
+      [EBinaryOperation.Divide]: EOverloadedOperator.Div,
+      [EBinaryOperation.Modulo]: EOverloadedOperator.Mod,
+      [EBinaryOperation.BitwiseOr]: null,
+      [EBinaryOperation.BoolAnd]: null,
+      [EBinaryOperation.BoolOr]: null,
+      [EBinaryOperation.NullishCoalesce]: null,
+    };
+    const overloadedOp = operatorMap[operation];
+    if (overloadedOp === null) {
+      return null;
+    }
+
+    const original = this.sr.cc.typeDefNodes.get(
+      receiverTypeDef.originalCollectedDefinition
+    );
+    assert(original.variant === Collect.ENode.StructTypeDef);
+    const structScope = this.sr.cc.scopeNodes.get(original.lexicalScope);
+    assert(structScope.variant === Collect.ENode.StructLexicalScope);
+
+    const overloadGroupId = [...structScope.symbols].find((mId) => {
+      const m = this.sr.cc.symbolNodes.get(mId);
+      return (
+        m.variant === Collect.ENode.FunctionOverloadGroupSymbol &&
+        m.overloadedOperator === overloadedOp
+      );
+    });
+    if (!overloadGroupId) {
+      return null;
+    }
+
+    let elaboratedStructCache = null as Semantic.StructDef | null;
+    for (const [_, cache] of this.sr.elaboratedStructDatatypes) {
+      for (const entry of cache) {
+        if (entry.result === receiverTypeUse.type) {
+          elaboratedStructCache = entry;
+        }
+      }
+    }
+    assert(elaboratedStructCache);
+
+    const thisExprType = () =>
+      makeTypeUse(
+        this.sr,
+        receiverTypeUse.type,
+        EDatatypeMutability.Mut,
+        EStorageClass.Ref,
+        sourceloc
+      )[1];
+
+    // An operator whose overloads cannot take the argument is not an
+    // operator for this comparison: that is an answer, not an error. Errors
+    // inside the chosen operator's own signature still surface.
+    let operatorId: Collect.SymbolId;
+    try {
+      operatorId = this.FunctionOverloadChoose(
+        overloadGroupId,
+        [{ index: 0, exprId: argumentId }],
+        sourceloc,
+        [],
+        elaboratedStructCache
+      );
+    } catch (e) {
+      if (e instanceof CompilerError) {
+        return null;
+      }
+      throw e;
+    }
+    const collectedMethod = this.sr.cc.symbolNodes.get(operatorId);
+    assert(collectedMethod.variant === Collect.ENode.FunctionSymbol);
+
+    const parameterPackTypes = this.prepareParameterPackTypes(
+      collectedMethod.name,
+      collectedMethod.parameters,
+      undefined,
+      sourceloc
+    );
+    const elaboratedMethodId = this.withContext(
+      this.structMemberContext(elaboratedStructCache),
+      () =>
+        this.elaborateFunctionSymbolWithGenerics(
+          this.elaborateFunctionSignature(operatorId),
+          [],
+          sourceloc,
+          parameterPackTypes,
+          { type: "method", thisExprType: thisExprType() }
+        )
+    );
+    assert(elaboratedMethodId);
+    const elaboratedMethod = this.sr.symbolNodes.get(elaboratedMethodId);
+    assert(elaboratedMethod.variant === Semantic.ENode.FunctionSymbol);
+    const operatorFunctype = this.sr.typeDefNodes.get(elaboratedMethod.type);
+    assert(operatorFunctype.variant === Semantic.ENode.FunctionDatatype);
+
+    // A single overload is chosen without looking at the argument, so the
+    // argument may still not convert to its parameter.
+    const convertedArgument = Conversion.MakeConversion(
+      this.sr,
+      argumentId,
+      operatorFunctype.parameters[0].type,
+      this.currentContext.constraints,
+      sourceloc,
+      Conversion.Mode.Implicit,
+      inference?.unsafe ?? false
+    );
+    if (!convertedArgument.ok) {
+      return null;
+    }
+
+    // Create a callable expression that wraps the method with the this pointer
+    const callableExpr = this.sr.b.callableExpr(
+      elaboratedMethodId,
+      { type: "method", thisExprType: thisExprType() },
+      { type: "method", thisExpr: receiverId },
+      sourceloc
+    )[1];
+
+    assert(this.inFunction);
+    return this.sr.b.callExpr(
+      callableExpr,
+      [convertedArgument.expr],
+      this.inFunction,
+      sourceloc
+    );
+  }
+
   compareElaboratedExprs(
     leftId: Semantic.ExprId,
     rightId: Semantic.ExprId,
@@ -3710,177 +4175,48 @@ export class SemanticElaborator {
   ): [Semantic.Expression, Semantic.ExprId] {
     const left = this.sr.exprNodes.get(leftId);
     const _right2 = this.sr.exprNodes.get(rightId);
-    // Try to find an overloaded operator on the left operand's type
-    const leftTypeUse = this.sr.typeUseNodes.get(this.resolveAlias(left.type));
-    const leftTypeDef = this.sr.typeDefNodes.get(leftTypeUse.type);
 
-    if (leftTypeDef.variant === Semantic.ENode.StructDatatype) {
-      const original = this.sr.cc.typeDefNodes.get(
-        leftTypeDef.originalCollectedDefinition
+    // A declared operator decides. `==` and `!=` are symmetric: the left
+    // operand's operator when it takes the right operand, else the right
+    // operand's with the sides swapped (so `text == s` works like
+    // `s == text`). When two different types both offer one, neither may
+    // silently win. Everything else keeps its order: `a < b` and `b < a` ask
+    // different questions.
+    const viaLeft = this.overloadedOperatorCall(
+      leftId,
+      rightId,
+      operation,
+      sourceloc,
+      inference
+    );
+    const symmetric =
+      operation === EBinaryOperation.Equal ||
+      operation === EBinaryOperation.NotEqual;
+    const sameType =
+      this.sr.typeUseNodes.get(this.resolveAlias(left.type)).type ===
+      this.sr.typeUseNodes.get(this.resolveAlias(_right2.type)).type;
+    const viaRight =
+      symmetric && !sameType
+        ? this.overloadedOperatorCall(
+            rightId,
+            leftId,
+            operation,
+            sourceloc,
+            inference
+          )
+        : null;
+    if (viaLeft && viaRight) {
+      throw new CompilerError(
+        `Both '${Semantic.serializeTypeUse(this.sr, left.type)}' and '${Semantic.serializeTypeUse(this.sr, _right2.type)}' declare an operator for this comparison; it is ambiguous which one decides`,
+        sourceloc,
+        HazeErrorCode.ComparisonOperatorOnBothOperands
       );
-      assert(original.variant === Collect.ENode.StructTypeDef);
-
-      const structScope = this.sr.cc.scopeNodes.get(original.lexicalScope);
-      assert(structScope.variant === Collect.ENode.StructLexicalScope);
-
-      // Map binary operations to overloaded operators
-      const operatorMap: Record<EBinaryOperation, EOverloadedOperator | null> =
-        {
-          [EBinaryOperation.Equal]: EOverloadedOperator.Equal,
-          [EBinaryOperation.NotEqual]: EOverloadedOperator.NotEqual,
-          [EBinaryOperation.LessThan]: EOverloadedOperator.LessThan,
-          [EBinaryOperation.GreaterThan]: EOverloadedOperator.GreaterThan,
-          [EBinaryOperation.LessEqual]: EOverloadedOperator.LessThanOrEqual,
-          [EBinaryOperation.GreaterEqual]:
-            EOverloadedOperator.GreaterThanOrEqual,
-          [EBinaryOperation.Add]: EOverloadedOperator.Add,
-          [EBinaryOperation.Subtract]: EOverloadedOperator.Sub,
-          [EBinaryOperation.Multiply]: EOverloadedOperator.Mul,
-          [EBinaryOperation.Divide]: EOverloadedOperator.Div,
-          [EBinaryOperation.Modulo]: EOverloadedOperator.Mod,
-          [EBinaryOperation.BitwiseOr]: null,
-          [EBinaryOperation.BoolAnd]: null,
-          [EBinaryOperation.BoolOr]: null,
-          [EBinaryOperation.NullishCoalesce]: null,
-        };
-
-      const overloadedOp = operatorMap[operation];
-      if (overloadedOp !== null) {
-        const overloadGroupId = [...structScope.symbols].find((mId) => {
-          const m = this.sr.cc.symbolNodes.get(mId);
-          return (
-            m.variant === Collect.ENode.FunctionOverloadGroupSymbol &&
-            m.overloadedOperator === overloadedOp
-          );
-        });
-
-        if (overloadGroupId) {
-          // Found an overloaded operator, try to use it
-          const decisiveArguments = [{ index: 0, exprId: rightId }];
-
-          try {
-            const operatorId = this.FunctionOverloadChoose(
-              overloadGroupId,
-              decisiveArguments,
-              sourceloc
-            );
-
-            const collectedMethod = this.sr.cc.symbolNodes.get(operatorId);
-            assert(collectedMethod.variant === Collect.ENode.FunctionSymbol);
-
-            let elaboratedStructCache = null as Semantic.StructDef | null;
-            for (const [_, cache] of this.sr.elaboratedStructDatatypes) {
-              for (const entry of cache) {
-                if (entry.result === leftTypeUse.type) {
-                  elaboratedStructCache = entry;
-                }
-              }
-            }
-            assert(elaboratedStructCache);
-
-            const parameterPackTypes = this.prepareParameterPackTypes(
-              collectedMethod.name,
-              collectedMethod.parameters,
-              undefined,
-              sourceloc
-            );
-
-            const elaboratedMethodId = this.withContext(
-              {
-                context: Semantic.mergeSubstitutionContext(
-                  elaboratedStructCache.substitutionContext,
-                  this.currentContext,
-                  {
-                    currentScope: this.currentContext.currentScope,
-                    genericsScope: this.currentContext.currentScope,
-                    instanceDeps: {
-                      instanceDependsOn: new Map(),
-                      structMembersDependOn: new Map(),
-                      symbolDependsOn: new Map(),
-                    },
-                  }
-                ),
-                inAttemptExpr: null,
-                inFunction: null,
-              },
-              () =>
-                this.elaborateFunctionSymbolWithGenerics(
-                  this.elaborateFunctionSignature(operatorId),
-                  [],
-                  sourceloc,
-                  parameterPackTypes,
-                  {
-                    type: "method",
-                    thisExprType: makeTypeUse(
-                      this.sr,
-                      leftTypeUse.type,
-                      EDatatypeMutability.Mut,
-                      EStorageClass.Ref,
-                      sourceloc
-                    )[1],
-                  }
-                )
-            );
-            assert(elaboratedMethodId);
-            const elaboratedMethod =
-              this.sr.symbolNodes.get(elaboratedMethodId);
-            assert(elaboratedMethod.variant === Semantic.ENode.FunctionSymbol);
-
-            const operatorFunctype = this.sr.typeDefNodes.get(
-              elaboratedMethod.type
-            );
-            assert(
-              operatorFunctype.variant === Semantic.ENode.FunctionDatatype
-            );
-
-            // Create a callable expression that wraps the method with the this pointer
-            const callableExpr = this.sr.b.callableExpr(
-              elaboratedMethodId,
-              {
-                type: "method",
-                thisExprType: makeTypeUse(
-                  this.sr,
-                  leftTypeUse.type,
-                  EDatatypeMutability.Mut,
-                  EStorageClass.Ref,
-                  sourceloc
-                )[1],
-              },
-              {
-                type: "method",
-                thisExpr: leftId,
-              },
-              sourceloc
-            )[1];
-
-            // Apply implicit conversions for the right operand
-            const rightParam = operatorFunctype.parameters[0];
-            const convertedRight = Conversion.MakeConversionOrThrow(
-              this.sr,
-              rightId,
-              rightParam.type,
-              this.currentContext.constraints,
-              sourceloc,
-              Conversion.Mode.Implicit,
-              inference?.unsafe ?? false
-            );
-
-            assert(this.inFunction);
-            return this.sr.b.callExpr(
-              callableExpr,
-              [convertedRight],
-              this.inFunction,
-              sourceloc
-            );
-          } catch (e) {
-            // If overload resolution fails, fall through to default behavior
-            console.error(
-              "Operator overload resolution failed:",
-              e instanceof Error ? e.message : String(e)
-            );
-          }
-        }
-      }
+    }
+    if (viaLeft) {
+      return viaLeft;
+    }
+    if (viaRight) {
+      return viaRight;
     }
 
     // No user-defined operator on the left type. If this is a type the
@@ -4153,6 +4489,15 @@ export class SemanticElaborator {
       case Collect.ENode.ParenthesisExpr:
         return this.parenthesisExpr(expr, inference);
 
+      case Collect.ENode.TupleLiteralExpr:
+        return this.tupleLiteral(expr, inference);
+
+      case Collect.ENode.TupleTypeDefinitionExpr:
+        return this.sr.b.datatypeUseAsValue(
+          this.elaborateDatatype(exprId),
+          expr.sourceloc
+        );
+
       case Collect.ENode.BlockScopeExpr:
         return this.blockScopeExpr(expr, inference);
 
@@ -4371,14 +4716,16 @@ export class SemanticElaborator {
     }
   }
 
-  // The namespace itself: the semantic namespace type that `ns.X`, the parent
-  // of a symbol inside it and the module interface refer to, one per namespace
-  // (shared by all its blocks). Elaborates nothing inside it: what it holds is
-  // compiled by elaborateNamespaceContents, from the top-level pass only. A
-  // reference to a namespace can sit anywhere, also in the parameter types of
-  // a function signature still being built, and compiling bodies from there
-  // let them see that signature half-built (cases_elaboration_order.hz).
-  elaborateNamespace(namespaceId: Collect.TypeDefId) {
+  /**
+   * The namespace itself: its type, under its parent's. Elaborates none of its
+   * members. Everything that only needs the namespace to exist (a parent of a
+   * function, struct, enum or namespace; a name that resolves to it) uses
+   * this, so reaching a namespace never elaborates unrelated bodies in the
+   * middle of another elaboration. A member is elaborated when it is used
+   * (lookup elaborates the symbol it finds) and, for the build, when the
+   * top-level driver reaches the namespace (elaborateNamespaceMembers).
+   */
+  namespaceIdentity(namespaceId: Collect.TypeDefId): Semantic.TypeDefId {
     const namespace = this.sr.cc.typeDefNodes.get(namespaceId);
     assert(namespace.variant === Collect.ENode.NamespaceTypeDef);
 
@@ -4394,7 +4741,7 @@ export class SemanticElaborator {
         parentScope.owningSymbol
       );
       assert(namespaceSymbol.variant === Collect.ENode.TypeDefSymbol);
-      parentNamespace = this.elaborateNamespace(namespaceSymbol.typeDef);
+      parentNamespace = this.namespaceIdentity(namespaceSymbol.typeDef);
     }
 
     const [, nsId] = this.sr.b.namespaceType(
@@ -4417,12 +4764,12 @@ export class SemanticElaborator {
         constraints: ConstraintSet.empty(),
       }),
       result: nsId,
-      contentsElaborated: false,
+      membersElaborated: false,
     });
     return nsId;
   }
 
-  namespaceCacheEntry(sharedInstance: Collect.NSSharedInstanceId) {
+  private namespaceCacheEntry(sharedInstance: Collect.NSSharedInstanceId) {
     for (const s of this.sr.elaboratedNamespaceSymbols) {
       if (s.originalSharedInstance === sharedInstance) {
         return s;
@@ -4431,56 +4778,72 @@ export class SemanticElaborator {
     return null;
   }
 
-  // Compiles everything the namespace holds, in all of its blocks, once: its
-  // functions, structs, globals and nested namespaces. Called by the
-  // top-level pass only (topLevelSymbol, which also reaches the nested
-  // namespaces through here), never from a reference to the namespace.
-  elaborateNamespaceContents(namespaceId: Collect.TypeDefId) {
-    const nsId = this.elaborateNamespace(namespaceId);
+  /**
+   * The namespace and every member of every block of it, once: the top-level
+   * driver's step (preElaborateTypeDef). A member already elaborated through
+   * a lookup is served from its cache. Marked before the loop, so a member
+   * that reaches the namespace again finds it in progress and elaborates only
+   * what it uses.
+   */
+  elaborateNamespaceMembers(namespaceId: Collect.TypeDefId): Semantic.TypeDefId {
     const namespace = this.sr.cc.typeDefNodes.get(namespaceId);
     assert(namespace.variant === Collect.ENode.NamespaceTypeDef);
-    const cached = this.namespaceCacheEntry(namespace.sharedInstance);
-    assert(cached);
-    if (cached.contentsElaborated) {
-      return nsId;
-    }
-    cached.contentsElaborated = true;
-    const ns = this.sr.typeDefNodes.get(nsId);
-    assert(ns.variant === Semantic.ENode.NamespaceDatatype);
     const sharedInstance = this.sr.cc.nsSharedInstances.get(
       namespace.sharedInstance
     );
     assert(sharedInstance.variant === Collect.ENode.NamespaceSharedInstance);
 
+    const nsId = this.namespaceIdentity(namespaceId);
+    const entry = this.namespaceCacheEntry(namespace.sharedInstance);
+    assert(entry);
+    if (entry.membersElaborated) {
+      return nsId;
+    }
+    entry.membersElaborated = true;
+    const ns = this.sr.typeDefNodes.get(nsId);
+    assert(ns.variant === Semantic.ENode.NamespaceDatatype);
+
     for (const scopeId of sharedInstance.namespaceScopes) {
       const nsScope = this.sr.cc.scopeNodes.get(scopeId);
       assert(nsScope.variant === Collect.ENode.NamespaceScope);
       for (const symbolId of nsScope.symbols) {
-        this.withContext(
-          {
-            context: Semantic.isolateElaborationContext(this.currentContext, {
-              currentScope: scopeId,
-              genericsScope: scopeId,
-              constraints: this.currentContext.constraints,
-              instanceDeps: {
-                instanceDependsOn: new Map(),
-                structMembersDependOn: new Map(),
-                symbolDependsOn: new Map(),
-              },
-            }),
-            inAttemptExpr: null,
-            inFunction: null,
-          },
-          () => {
-            const sym = this.sr.e.topLevelSymbol(symbolId);
-            for (const s of sym) {
-              ns.symbols.push(s);
-            }
+        this.inDeclarationScope(scopeId, () => {
+          const sym = this.sr.e.topLevelSymbol(symbolId);
+          for (const s of sym) {
+            ns.symbols.push(s);
           }
-        );
+        });
       }
     }
     return nsId;
+  }
+
+  /**
+   * Runs `elaborate` for a declaration in the scope it is declared in, never
+   * in the context of whoever reached it: outside any function, without the
+   * reacher's narrowing facts, with its own instance dependencies. Names in
+   * a declaration (an enum's values, a global's type and initializer, a
+   * namespace member) therefore resolve the same whether the top-level driver
+   * gets there first or a lookup from another namespace does.
+   */
+  inDeclarationScope<T>(scopeId: Collect.ScopeId, elaborate: () => T): T {
+    return this.withContext(
+      {
+        context: Semantic.isolateElaborationContext(this.currentContext, {
+          currentScope: scopeId,
+          genericsScope: scopeId,
+          constraints: ConstraintSet.empty(),
+          instanceDeps: {
+            instanceDependsOn: new Map(),
+            structMembersDependOn: new Map(),
+            symbolDependsOn: new Map(),
+          },
+        }),
+        inAttemptExpr: null,
+        inFunction: null,
+      },
+      elaborate
+    );
   }
 
   elaborateEnum(enumId: Collect.TypeDefId) {
@@ -4494,7 +4857,7 @@ export class SemanticElaborator {
         parentScope.owningSymbol
       );
       assert(namespaceSymbol.variant === Collect.ENode.TypeDefSymbol);
-      const parentNamespaceId = this.elaborateNamespace(
+      const parentNamespaceId = this.namespaceIdentity(
         namespaceSymbol.typeDef
       );
       parentNamespace = this.sr.b.typeDefSymbol(parentNamespaceId)[1];
@@ -4516,19 +4879,13 @@ export class SemanticElaborator {
       return found;
     }
 
-    // The values are written in the enum's own scope, so they are elaborated
-    // there, with nothing of the context of whatever reached the enum first
-    // (its scope, substitutions, constraints).
+    // An enum has no generics: its cache entry substitutes nothing, whatever
+    // context reached it first.
     const enumContext = Semantic.makeElaborationContext({
       currentScope: enumValue.parentScope,
       genericsScope: enumValue.parentScope,
       constraints: ConstraintSet.empty(),
     });
-    const valueExpr = (value: Collect.ExprId) =>
-      this.withContext(
-        { context: enumContext, inAttemptExpr: null, inFunction: null },
-        () => this.expr(value, undefined)[1]
-      );
 
     const [enumType, enumTypeId] = this.sr.b.addType<Semantic.EnumDatatypeDef>(
       this.sr,
@@ -4609,6 +4966,13 @@ export class SemanticElaborator {
         HazeErrorCode.EnumValuesCanOnlyBeTypeStringOr
       );
     };
+
+    // A value names things from where the enum is declared, whoever reached it.
+    const valueExpr = (exprId: Collect.ExprId) =>
+      this.inDeclarationScope(
+        enumValue.parentScope,
+        () => this.expr(exprId, undefined)[1]
+      );
 
     const getEnumType = () => {
       if (enumValue.values[0].value) {
@@ -5727,9 +6091,9 @@ export class SemanticElaborator {
       }
 
       case Collect.ENode.NamespaceTypeDef: {
-        // The top-level pass is where a namespace's contents are compiled.
+        // The top-level driver: the namespace and all of its members.
         return this.sr.b.typeDefSymbol(
-          this.elaborateNamespaceContents(typeDefSymbol.typeDef)
+          this.elaborateNamespaceMembers(typeDefSymbol.typeDef)
         )[1];
       }
 
@@ -5760,7 +6124,7 @@ export class SemanticElaborator {
 
       case Collect.ENode.NamespaceTypeDef: {
         return this.sr.b.typeDefSymbol(
-          this.sr.e.elaborateNamespace(typeDefSymbol.typeDef)
+          this.sr.e.namespaceIdentity(typeDefSymbol.typeDef)
         )[1];
       }
 
@@ -5852,75 +6216,83 @@ export class SemanticElaborator {
     );
     this.sr.elaboratedGlobalVariableSymbols.set(variableSymbolId, variableId);
 
-    const storage =
-      variableSymbol.type === null
-        ? null
-        : this.elaborateStorageType(variableSymbol.type);
-    let type = storage?.type ?? null;
-    if (storage?.atomic === true) {
-      // A task-local value is only ever reached by its own task, which runs
-      // on one thread at a time: nothing to synchronize.
-      if (variableSymbol.globalStorage === EGlobalStorage.Task) {
-        throw new CompilerError(
-          `'${variableSymbol.name}' cannot be atomic: a tasklocal variable is reached only by its own task`,
-          variableSymbol.sourceloc,
-          HazeErrorCode.AtomicPrimitiveOutsideFieldOrGlobal
-        );
-      }
-      const node = this.sr.symbolNodes.get(variableId);
-      assert(node.variant === Semantic.ENode.VariableSymbol);
-      node.atomic = true;
-    }
-    if (type !== null) {
-      rejectNamespaceAsValueType(
-        this.sr,
-        type,
-        `Variable '${variableSymbol.name}'`,
-        variableSymbol.sourceloc
-      );
-    }
+    // The type and initializer name things from where the global is
+    // declared, whoever reached it.
+    const { type, comptimeValue, global } = this.inDeclarationScope(
+      variableSymbol.inScope,
+      () => {
+        const storage =
+          variableSymbol.type === null
+            ? null
+            : this.elaborateStorageType(variableSymbol.type);
+        let type = storage?.type ?? null;
+        if (storage?.atomic === true) {
+          // A task-local value is only ever reached by its own task, which
+          // runs on one thread at a time: nothing to synchronize.
+          if (variableSymbol.globalStorage === EGlobalStorage.Task) {
+            throw new CompilerError(
+              `'${variableSymbol.name}' cannot be atomic: a tasklocal variable is reached only by its own task`,
+              variableSymbol.sourceloc,
+              HazeErrorCode.AtomicPrimitiveOutsideFieldOrGlobal
+            );
+          }
+          const node = this.sr.symbolNodes.get(variableId);
+          assert(node.variant === Semantic.ENode.VariableSymbol);
+          node.atomic = true;
+        }
+        if (type !== null) {
+          rejectNamespaceAsValueType(
+            this.sr,
+            type,
+            `Variable '${variableSymbol.name}'`,
+            variableSymbol.sourceloc
+          );
+        }
 
-    let comptimeValue: Semantic.ExprId | null = null;
-    let global = false;
-    if (type === null) {
-      if (!variableSymbol.globalValueInitializer) {
-        throw new CompilerError(
-          "A global constant is by definition immutable and is always required to be initialized with a value that can be evaluated at compile time.",
-          variableSymbol.sourceloc,
-          HazeErrorCode.GlobalConstantByDefinitionImmutableAndAlwaysRequired
-        );
+        let comptimeValue: Semantic.ExprId | null = null;
+        let global = false;
+        if (type === null) {
+          if (!variableSymbol.globalValueInitializer) {
+            throw new CompilerError(
+              "A global constant is by definition immutable and is always required to be initialized with a value that can be evaluated at compile time.",
+              variableSymbol.sourceloc,
+              HazeErrorCode.GlobalConstantByDefinitionImmutableAndAlwaysRequired
+            );
+          }
+          const [_expr, exprId] = this.sr.e.expr(
+            variableSymbol.globalValueInitializer,
+            undefined
+          );
+          type = _expr.type;
+          rejectNamespaceAsValueType(
+            this.sr,
+            type,
+            `Variable '${variableSymbol.name}'`,
+            variableSymbol.sourceloc
+          );
+          global = true;
+          comptimeValue = exprId;
+        } else if (variableSymbol.globalValueInitializer) {
+          // Type is provided and there's an initializer, process the initializer and convert to the declared type
+          const [_expr, exprId] = this.sr.e.expr(
+            variableSymbol.globalValueInitializer,
+            { gonnaInstantiateStructWithType: type ?? undefined }
+          );
+          const conversionResult = Conversion.MakeConversionOrThrow(
+            this.sr,
+            exprId,
+            type,
+            this.currentContext.constraints,
+            variableSymbol.sourceloc,
+            Conversion.Mode.Implicit,
+            false
+          );
+          global = true;
+          comptimeValue = conversionResult;
+        }
+        return { type, comptimeValue, global };
       }
-      const [_expr, exprId] = this.sr.e.expr(
-        variableSymbol.globalValueInitializer,
-        undefined
-      );
-      type = _expr.type;
-      rejectNamespaceAsValueType(
-        this.sr,
-        type,
-        `Variable '${variableSymbol.name}'`,
-        variableSymbol.sourceloc
-      );
-      global = true;
-      comptimeValue = exprId;
-    } else if (variableSymbol.globalValueInitializer) {
-      // Type is provided and there's an initializer, process the initializer and convert to the declared type
-      const [_expr, exprId] = this.sr.e.expr(
-        variableSymbol.globalValueInitializer,
-        { gonnaInstantiateStructWithType: type ?? undefined }
-      );
-      const conversionResult = Conversion.MakeConversionOrThrow(
-        this.sr,
-        exprId,
-        type,
-        this.currentContext.constraints,
-        variableSymbol.sourceloc,
-        Conversion.Mode.Implicit,
-        false
-      );
-      global = true;
-      comptimeValue = conversionResult;
-    }
+    );
 
     variable.type = type;
     variable.comptimeValue = comptimeValue;
@@ -6351,7 +6723,7 @@ export class SemanticElaborator {
     const semanticStruct = this.sr.typeDefNodes.get(semanticStructId);
     assert(semanticStruct.variant === Semantic.ENode.StructDatatype);
     assert(
-      this.signaturesInProgress.size === 0,
+      this.signatureBuildDepth === 0,
       "A struct's method pass ran while a function signature was being built"
     );
     const collectedStructDef = this.sr.cc.symbolNodes.get(
@@ -6818,7 +7190,11 @@ export class SemanticElaborator {
   // downstream modules parsing import.hz saw a type with a missing method.
   //
   // The elaboration stack is guaranteed empty here, so finish the job.
-  finalizeAllStructMethods() {
+  //
+  // `includeUnexported`: also structs outside the exported interface. Only
+  // completion passes it (src/Lsp/Engine.ts), to reach the bodies of methods
+  // no code calls; a build never elaborates those.
+  finalizeAllStructMethods(includeUnexported = false) {
     assert(this.currentContext.elaborationRecursiveStructStack.length === 0);
     // Elaborating a struct's methods can instantiate further structs (return
     // types, nested definitions), which may themselves land unfinalized, so
@@ -6853,7 +7229,7 @@ export class SemanticElaborator {
         // Only the exported interface is actually at stake here. Restricting
         // the sweep keeps it from force-elaborating internal methods that no
         // code calls and that were therefore never type-checked before.
-        if (!node.export) {
+        if (!node.export && !includeUnexported) {
           continue;
         }
         pending.push(id);
@@ -7172,7 +7548,10 @@ export class SemanticElaborator {
     let resolved: Semantic.ResolvedLiteralElement[];
     try {
       resolved = this.resolveLiteralElements(literal.elements, {});
-    } catch {
+    } catch (error) {
+      if (error instanceof CompletionResult) {
+        throw error;
+      }
       return null;
     }
     const exactly = this.literalMatchesExactly(
@@ -7239,16 +7618,64 @@ export class SemanticElaborator {
     return null;
   }
 
+  /**
+   * The context a member of an elaborated struct is elaborated in: the
+   * struct's own substitutions (its generic parameters bound) over the
+   * current context. Overload choice among the members elaborates their
+   * signatures in it too (FunctionOverloadChoose's `memberOf`), so they name
+   * the struct's generic parameters as the types they are bound to.
+   */
+  private structMemberContext(structCache: Semantic.StructDef) {
+    return {
+      context: Semantic.mergeSubstitutionContext(
+        structCache.substitutionContext,
+        this.currentContext,
+        {
+          currentScope: this.currentContext.currentScope,
+          genericsScope: this.currentContext.currentScope,
+          instanceDeps: {
+            instanceDependsOn: new Map(),
+            structMembersDependOn: new Map(),
+            symbolDependsOn: new Map(),
+          },
+        }
+      ),
+      inFunction: null,
+      inAttemptExpr: null,
+    };
+  }
+
+  /**
+   * Picks the overload a call means. Tiers, each tried only when the one
+   * before matched nothing: non-generic overloads whose parameter types are
+   * exactly the arguments' types; all overloads, concrete parameters of the
+   * same type, mutability allowed to drop; all overloads, concrete parameters
+   * reached by implicit conversion; overloads with a parameter pack.
+   *
+   * A generic overload is a candidate only where its generic parameters can
+   * be deduced from the arguments (genericCandidateMisfit): each argument is
+   * an instance of its parameter's type (in the implicit-conversion tier it
+   * may also convert into a union, or to an explicitly given generic
+   * parameter), and each generic parameter comes out as one type. When
+   * several candidates of one tier remain, the one more specialized than every
+   * other wins (mostSpecializedOverload): `f<T>(v: Box<T>)` over the
+   * catch-all `f<T>(v: T)`, and a non-generic overload over a generic one.
+   *
+   * `explicitGenerics` are the generic arguments written at the call; an
+   * overload is a candidate only when it has exactly that many generic
+   * parameters, and they stand in for deduction.
+   *
+   * `memberOf`: the elaborated struct whose members (methods, constructors,
+   * operators) the overloads are. Their signatures are elaborated in its
+   * context (structMemberContext), so its generic parameters are the types
+   * they are bound to; the arguments stay in the caller's context.
+   */
   FunctionOverloadChoose(
     overloadGroupId: Collect.SymbolId,
-    calledWithArgs:
-      | {
-          index: number;
-          exprId: Semantic.ExprId | null;
-          collectExprId?: Collect.ExprId;
-        }[]
-      | undefined,
-    usageSourceLocation: SourceLoc
+    calledWithArgs: CallArguments | undefined,
+    usageSourceLocation: SourceLoc,
+    explicitGenerics: Semantic.ExprId[],
+    memberOf: Semantic.StructDef | null
   ) {
     const overloadGroup = this.sr.cc.symbolNodes.get(overloadGroupId);
     assert(overloadGroup.variant === Collect.ENode.FunctionOverloadGroupSymbol);
@@ -7265,6 +7692,19 @@ export class SemanticElaborator {
       );
     }
 
+    const signatureOf = (overloadId: Collect.SymbolId) =>
+      memberOf === null
+        ? this.elaborateFunctionSignature(overloadId)
+        : this.withContext(this.structMemberContext(memberOf), () =>
+            this.elaborateFunctionSignature(overloadId)
+          );
+
+    const explicitGenericsMismatch = (overload: Collect.FunctionSymbol) =>
+      explicitGenerics.length > 0 &&
+      overload.generics.length !== explicitGenerics.length
+        ? `Has ${overload.generics.length} generic parameters, ${explicitGenerics.length} generic arguments given`
+        : null;
+
     // packsOnly: the last-resort tier that considers only overloads with a
     // parameter pack (they are skipped by every other tier, see below).
     const matchSignatures = (exact: boolean, packsOnly: boolean = false) => {
@@ -7277,16 +7717,26 @@ export class SemanticElaborator {
         const overload = this.sr.cc.symbolNodes.get(overloadId);
         assert(overload.variant === Collect.ENode.FunctionSymbol);
 
+        const explicitMismatch = explicitGenericsMismatch(overload);
+        if (explicitMismatch !== null) {
+          matchingSignatures.push({
+            matches: false,
+            signature: signatureOf(overloadId),
+            reason: explicitMismatch,
+          });
+          continue;
+        }
+
         if (exact && overload.generics.length > 0) {
           matchingSignatures.push({
             matches: false,
-            signature: this.elaborateFunctionSignature(overloadId),
+            signature: signatureOf(overloadId),
             reason: "Contains generic parameters (exact match not possible)",
           });
           continue;
         }
 
-        const signatureId = this.elaborateFunctionSignature(overloadId);
+        const signatureId = signatureOf(overloadId);
         const signature = this.sr.symbolNodes.get(signatureId);
         assert(signature.variant === Semantic.ENode.FunctionSignature);
 
@@ -7397,12 +7847,14 @@ export class SemanticElaborator {
             this.sr.e.resolveAlias(signatureParam.type)
           );
 
+          // Through the alias: NoInfer<T> and other aliases of generic types
+          // are concrete as aliases but hold a generic parameter.
           const parameterIsConcrete = isTypeConcrete(
             this.sr,
-            signatureParam.type
+            this.sr.e.resolveAlias(signatureParam.type)
           );
-          // For non-exact overload matching, generic/non-concrete parameters are loose
-          // placeholders and should not reject otherwise viable candidates.
+          // A parameter type that holds a generic parameter is matched by its
+          // shape once all parameters are through (genericCandidateMisfit).
           if (!(exact || parameterIsConcrete)) {
             return;
           }
@@ -7467,6 +7919,23 @@ export class SemanticElaborator {
           }
           // Else it fits
         });
+
+        // The exact tier takes no generic overload, the pack tier matches
+        // only the parameters before the pack.
+        if (matches && !exact && !packsOnly) {
+          const misfit = this.genericCandidateMisfit(
+            overload,
+            signature,
+            calledWithArgs,
+            explicitGenerics,
+            false,
+            usageSourceLocation
+          );
+          if (misfit !== null) {
+            matches = false;
+            reason = misfit;
+          }
+        }
 
         matchingSignatures.push({
           matches: matches,
@@ -7535,16 +8004,25 @@ export class SemanticElaborator {
       assert(signature.variant === Semantic.ENode.FunctionSignature);
       return signature.originalFunction;
     }
+    const nonExactMatches = nonExactMatchingSignatures.filter((s) => s.matches);
+    if (nonExactMatches.length > 1) {
+      const best = this.mostSpecializedOverload(
+        nonExactMatches.map((s) => s.signature),
+        calledWithArgs
+      );
+      if (best !== null) {
+        return best;
+      }
+    }
 
     // When no exact/non-exact match was found, try a third tier: check whether all
     // arguments can be implicitly converted to the parameter types.  If exactly one
     // overload accepts all arguments under implicit-conversion rules, pick it.
     // Generic overloads take part like in the non-exact tier: a parameter whose
-    // type is still a generic placeholder does not reject the candidate, the
-    // concrete ones must convert (`json.stringify<T>(arena, value)` with an
-    // Arena for its `allocator: Allocator`). This tier only runs when nothing
-    // matched before, so it never changes which overload a call that compiled
-    // already picks.
+    // type holds a generic parameter is matched by its shape, the concrete ones
+    // must convert (`json.stringify<T>(arena, value)` with an Arena for its
+    // `allocator: Allocator`). This tier only runs when nothing matched before,
+    // so it never changes which overload a call that compiled already picks.
     if (nonExactMatchingSignatures.filter((s) => s.matches).length === 0) {
       const implicitMatchingSignatures = (() => {
         const result = [] as {
@@ -7556,7 +8034,7 @@ export class SemanticElaborator {
           const overload = this.sr.cc.symbolNodes.get(overloadId);
           assert(overload.variant === Collect.ENode.FunctionSymbol);
 
-          const signatureId = this.elaborateFunctionSignature(overloadId);
+          const signatureId = signatureOf(overloadId);
           const signature = this.sr.symbolNodes.get(signatureId);
           assert(signature.variant === Semantic.ENode.FunctionSignature);
 
@@ -7565,6 +8043,16 @@ export class SemanticElaborator {
               matches: false,
               signature: signatureId,
               reason: "Contains a parameter pack",
+            });
+            continue;
+          }
+
+          const explicitMismatch = explicitGenericsMismatch(overload);
+          if (explicitMismatch !== null) {
+            result.push({
+              matches: false,
+              signature: signatureId,
+              reason: explicitMismatch,
             });
             continue;
           }
@@ -7627,7 +8115,12 @@ export class SemanticElaborator {
             // Only closure signatures ever have a null parameter type, and closures
             // are never part of a named overload group.
             assert(signatureParam.type !== null);
-            if (!isTypeConcrete(this.sr, signatureParam.type)) {
+            if (
+              !isTypeConcrete(
+                this.sr,
+                this.sr.e.resolveAlias(signatureParam.type)
+              )
+            ) {
               continue;
             }
             const conversion = Conversion.CanImplicitlyConvert(
@@ -7641,6 +8134,20 @@ export class SemanticElaborator {
               matches = false;
               reason = `Parameter #${i + 1} cannot be implicitly converted: ${conversion.error}`;
               break;
+            }
+          }
+          if (matches) {
+            const misfit = this.genericCandidateMisfit(
+              overload,
+              signature,
+              calledWithArgs!,
+              explicitGenerics,
+              true,
+              usageSourceLocation
+            );
+            if (misfit !== null) {
+              matches = false;
+              reason = misfit;
             }
           }
           result.push({
@@ -7658,6 +8165,18 @@ export class SemanticElaborator {
         );
         assert(signature.variant === Semantic.ENode.FunctionSignature);
         return signature.originalFunction;
+      }
+      const implicitMatches = implicitMatchingSignatures.filter(
+        (s) => s.matches
+      );
+      if (implicitMatches.length > 1) {
+        const best = this.mostSpecializedOverload(
+          implicitMatches.map((s) => s.signature),
+          calledWithArgs
+        );
+        if (best !== null) {
+          return best;
+        }
       }
 
       if (implicitMatchingSignatures.filter((s) => s.matches).length === 0) {
@@ -8006,9 +8525,148 @@ export class SemanticElaborator {
     };
   }
 
-  // Represents a single deduction of a generic parameter from one position in the call site.
-  // depth=0 means T appeared directly as the parameter type; higher values mean T is inside
-  // a wrapper (reactive<T>, T[], callable<T>, etc.). Lower depth takes priority.
+  /**
+   * Why a candidate's generic parameters reject a call, or null: an argument
+   * does not fit a parameter type that holds a generic parameter, or the
+   * arguments deduce one of the candidate's generic parameters as two
+   * different types or not at all, on which inferGenericArgumentsFromCallSite
+   * would fail.
+   * Every generic parameter a candidate's types name is its own: members of a
+   * generic struct are chosen in the struct's context (structMemberContext).
+   * `explicitGenerics` are empty or exactly as many as the candidate's generic
+   * parameters (FunctionOverloadChoose checks the count). `conversions`: the
+   * implicit-conversion tier asks, where an argument may still convert into a
+   * union or to an explicitly given generic parameter.
+   */
+  private genericCandidateMisfit(
+    overload: Collect.FunctionSymbol,
+    signature: Semantic.FunctionSignature,
+    calledWithArgs: CallArguments,
+    explicitGenerics: Semantic.ExprId[],
+    conversions: boolean,
+    sourceloc: SourceLoc
+  ): string | null {
+    assert(
+      explicitGenerics.length === 0 ||
+        explicitGenerics.length === overload.generics.length
+    );
+    const explicit = new Map<Collect.SymbolId, Semantic.ExprId>();
+    explicitGenerics.forEach((g, i) => explicit.set(overload.generics[i], g));
+
+    const { deductions, misfit } = this.collectCallSiteDeductions(
+      signature,
+      calledWithArgs,
+      explicit,
+      { conversions: conversions },
+      sourceloc
+    );
+    if (misfit !== null) {
+      const param = signature.parameters[misfit];
+      assert(param.kind === "normal" && param.type !== null);
+      return `Parameter #${misfit + 1} does not fit ${Semantic.serializeTypeUse(this.sr, param.type)}`;
+    }
+    for (const genericId of deductions.keys()) {
+      assert(
+        overload.generics.includes(genericId),
+        "Overload matching met a generic parameter that is not the candidate's own"
+      );
+    }
+    const { types, conflict } = this.resolveGenericDeductions(deductions);
+    if (conflict !== null) {
+      const genericSym = this.sr.cc.symbolNodes.get(conflict);
+      assert(genericSym.variant === Collect.ENode.GenericTypeParameterSymbol);
+      return `The arguments deduce generic parameter '${genericSym.name}' as different types`;
+    }
+    // Without generic arguments at the call, every generic parameter must be
+    // deduced. A deferred argument (a lambda) may still deduce one once
+    // callExpr promotes it, so then the candidate stays.
+    if (
+      explicitGenerics.length === 0 &&
+      calledWithArgs.every((a) => a.exprId !== null)
+    ) {
+      const undeduced = overload.generics.find((g) => !types.has(g));
+      if (undeduced !== undefined) {
+        const genericSym = this.sr.cc.symbolNodes.get(undeduced);
+        assert(genericSym.variant === Collect.ENode.GenericTypeParameterSymbol);
+        return `The arguments do not deduce generic parameter '${genericSym.name}'`;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Of several overloads that all accept a call, the one more specialized
+   * than every other, or null. A is at least as specialized as B when B's
+   * parameter types accept A's at every position the call passes, each of A's
+   * own generic parameters standing for some type and each of B's bound to one
+   * type throughout (collectGenericDeductions, A's parameter types as the
+   * arguments). More specialized means this holds one way only: `Box<T>` over
+   * `T`, `Map<str, V>` over `Map<K, V>`, `f(int)` over `f<T>(T)`,
+   * `f<T>(T, T)` over `f<T, U>(T, U)`. Storage and mutability play no part.
+   */
+  private mostSpecializedOverload(
+    signatureIds: Semantic.SymbolId[],
+    calledWithArgs: CallArguments
+  ): Collect.SymbolId | null {
+    const signatures = signatureIds.map((id) => {
+      const signature = this.sr.symbolNodes.get(id);
+      assert(signature.variant === Semantic.ENode.FunctionSignature);
+      return signature;
+    });
+
+    const typeDefOf = (typeUseId: Semantic.TypeUseId) =>
+      this.sr.typeUseNodes.get(this.sr.e.resolveAlias(typeUseId)).type;
+
+    const atLeastAsSpecialized = (
+      a: Semantic.FunctionSignature,
+      b: Semantic.FunctionSignature
+    ) => {
+      const bFunc = this.sr.cc.symbolNodes.get(b.originalFunction);
+      assert(bFunc.variant === Collect.ENode.FunctionSymbol);
+      const deductions: GenericDeductions = new Map();
+      for (const arg of calledWithArgs) {
+        const pa = a.parameters[arg.index];
+        const pb = b.parameters[arg.index];
+        // Both took the call, so both have a parameter at every index it
+        // passes, and neither has a pack (the pack tier ranks on its own).
+        assert(pa?.kind === "normal" && pb?.kind === "normal");
+        assert(pa.type !== null && pb.type !== null);
+        // B's type as declared, alias included: NoInfer<T> binds nothing.
+        if (
+          !this.collectGenericDeductions(
+            this.sr.typeUseNodes.get(pb.type).type,
+            pa.type,
+            0,
+            arg.index,
+            deductions,
+            { explicit: new Map(), topLevel: null }
+          )
+        ) {
+          return false;
+        }
+      }
+      return bFunc.generics.every((g) => {
+        const found = deductions.get(g) ?? [];
+        return found.every(
+          (c) => typeDefOf(c.typeUseId) === typeDefOf(found[0].typeUseId)
+        );
+      });
+    };
+
+    for (const candidate of signatures) {
+      const beatsAll = signatures.every(
+        (other) =>
+          other === candidate ||
+          (atLeastAsSpecialized(candidate, other) &&
+            !atLeastAsSpecialized(other, candidate))
+      );
+      if (beatsAll) {
+        return candidate.originalFunction;
+      }
+    }
+    return null;
+  }
+
   /** Is this declared parameter type the standard library's NoInfer<T>? */
   private isNoInferType(typeUseId: Semantic.TypeUseId): boolean {
     const typeDef = this.sr.typeDefNodes.get(
@@ -8020,193 +8678,390 @@ export class SemanticElaborator {
     );
   }
 
+  /**
+   * Walks a parameter's declared type (the pattern) and an argument's type in
+   * lockstep. Every generic parameter the pattern names records the type at
+   * its position in `out`: that is generic deduction. The result says whether
+   * the argument is an instance of the pattern: the same constructor wherever
+   * the pattern has one (the same generic struct, the same kind of array, a
+   * slice, a reactive or callable type, a union with corresponding members),
+   * the identical type wherever the pattern is concrete, and anything where it
+   * is a generic parameter. Deduction only collects; overload resolution drops
+   * a generic candidate whose argument does not fit, and ranks two candidates
+   * by walking one's parameter types against the other's
+   * (FunctionOverloadChoose).
+   *
+   * A walk never stops early where it collects into `out`, so deduction
+   * collects the same whether or not the argument fits. A union deduces
+   * nothing.
+   *
+   * `shape.explicit` holds the generic arguments written at the call: their
+   * parameters record nothing and fit only their own type. `shape.topLevel` is
+   * set by overload matching for the top level of a call argument, the one
+   * place an argument can still convert: in the implicit-conversion tier a
+   * value converts into a union with a member for it, and to an explicitly
+   * given generic parameter like to any concrete parameter.
+   */
   private collectGenericDeductions(
     patternTypeDefId: Semantic.TypeDefId,
     argTypeUseId: Semantic.TypeUseId,
     depth: number,
     paramIndex: number,
-    out: Map<
-      Collect.SymbolId,
-      { typeUseId: Semantic.TypeUseId; depth: number; paramIndex: number }[]
-    >
-  ): void {
+    out: GenericDeductions,
+    shape: GenericShape
+  ): boolean {
     const patternDef = this.sr.typeDefNodes.get(patternTypeDefId);
     const resolvedArgTypeUseId = this.sr.e.resolveAlias(argTypeUseId);
     const argTypeUse = this.sr.typeUseNodes.get(resolvedArgTypeUseId);
     const argTypeDef = this.sr.typeDefNodes.get(argTypeUse.type);
+    const typeDefOf = (typeUseId: Semantic.TypeUseId) =>
+      this.sr.typeUseNodes.get(this.sr.e.resolveAlias(typeUseId)).type;
+    // Below the top level nothing converts any more.
+    const innerShape: GenericShape =
+      shape.topLevel === null
+        ? shape
+        : { explicit: shape.explicit, topLevel: null };
+    // One position further in, collecting into the same deductions.
+    const inner = (
+      patternUseId: Semantic.TypeUseId,
+      innerArgTypeUseId: Semantic.TypeUseId
+    ) =>
+      this.collectGenericDeductions(
+        this.sr.typeUseNodes.get(patternUseId).type,
+        innerArgTypeUseId,
+        depth + 1,
+        paramIndex,
+        out,
+        innerShape
+      );
+    // A union member against an argument's type, for the shape only.
+    const fitsMember = (
+      patternUseId: Semantic.TypeUseId,
+      innerArgTypeUseId: Semantic.TypeUseId
+    ) =>
+      this.collectGenericDeductions(
+        this.sr.typeUseNodes.get(patternUseId).type,
+        innerArgTypeUseId,
+        depth + 1,
+        paramIndex,
+        new Map(),
+        innerShape
+      );
+    // In the implicit-conversion tier, whether the call argument itself
+    // converts into one of these union members.
+    const convertsIntoMember = (
+      members: Semantic.TypeUseId[],
+      top: NonNullable<GenericShape["topLevel"]>
+    ) =>
+      members.some((member) =>
+        isTypeConcrete(this.sr, this.sr.e.resolveAlias(member))
+          ? Conversion.CanImplicitlyConvert(
+              this.sr,
+              top.exprId,
+              member,
+              ConstraintSet.empty(),
+              top.sourceloc
+            ).ok
+          : fitsMember(member, resolvedArgTypeUseId)
+      );
 
     switch (patternDef.variant) {
       case Semantic.ENode.GenericParameterDatatype: {
-        const key = patternDef.collectedParameter;
-        if (!out.has(key)) {
-          out.set(key, []);
+        const given = shape.explicit.get(patternDef.collectedParameter);
+        if (given === undefined) {
+          const key = patternDef.collectedParameter;
+          if (!out.has(key)) {
+            out.set(key, []);
+          }
+          out.get(key)!.push({
+            typeUseId: argTypeUseId,
+            depth: depth,
+            paramIndex: paramIndex,
+          });
+          return true;
         }
-        out.get(key)!.push({
-          typeUseId: argTypeUseId,
-          depth: depth,
-          paramIndex: paramIndex,
-        });
-        break;
+        const givenExpr = this.sr.exprNodes.get(given);
+        if (givenExpr.variant !== Semantic.ENode.DatatypeAsValueExpr) {
+          return false;
+        }
+        if (shape.topLevel !== null && shape.topLevel.conversions) {
+          return Conversion.CanImplicitlyConvert(
+            this.sr,
+            shape.topLevel.exprId,
+            givenExpr.type,
+            ConstraintSet.empty(),
+            shape.topLevel.sourceloc
+          ).ok;
+        }
+        return typeDefOf(givenExpr.type) === argTypeUse.type;
       }
       case Semantic.ENode.ReactiveDatatype: {
-        if (argTypeDef.variant === Semantic.ENode.ReactiveDatatype) {
-          const innerPattern = this.sr.typeUseNodes.get(patternDef.wrappedType);
-          this.collectGenericDeductions(
-            innerPattern.type,
-            argTypeDef.wrappedType,
-            depth + 1,
-            paramIndex,
-            out
-          );
-        }
-        break;
+        return (
+          argTypeDef.variant === Semantic.ENode.ReactiveDatatype &&
+          inner(patternDef.wrappedType, argTypeDef.wrappedType)
+        );
       }
       case Semantic.ENode.ShallowReactiveDatatype: {
-        if (argTypeDef.variant === Semantic.ENode.ShallowReactiveDatatype) {
-          const innerPattern = this.sr.typeUseNodes.get(patternDef.wrappedType);
-          this.collectGenericDeductions(
-            innerPattern.type,
-            argTypeDef.wrappedType,
-            depth + 1,
-            paramIndex,
-            out
-          );
-        }
-        break;
+        return (
+          argTypeDef.variant === Semantic.ENode.ShallowReactiveDatatype &&
+          inner(patternDef.wrappedType, argTypeDef.wrappedType)
+        );
       }
       case Semantic.ENode.ComputedDatatype: {
-        if (argTypeDef.variant === Semantic.ENode.ComputedDatatype) {
-          const innerPattern = this.sr.typeUseNodes.get(patternDef.wrappedType);
-          this.collectGenericDeductions(
-            innerPattern.type,
-            argTypeDef.wrappedType,
-            depth + 1,
-            paramIndex,
-            out
-          );
-        }
-        break;
+        return (
+          argTypeDef.variant === Semantic.ENode.ComputedDatatype &&
+          inner(patternDef.wrappedType, argTypeDef.wrappedType)
+        );
       }
       case Semantic.ENode.DeepDatatype: {
-        if (argTypeDef.variant === Semantic.ENode.DeepDatatype) {
-          const innerPattern = this.sr.typeUseNodes.get(
-            patternDef.originalType
-          );
-          this.collectGenericDeductions(
-            innerPattern.type,
-            argTypeDef.originalType,
-            depth + 1,
-            paramIndex,
-            out
-          );
-        }
-        break;
+        return (
+          argTypeDef.variant === Semantic.ENode.DeepDatatype &&
+          inner(patternDef.originalType, argTypeDef.originalType)
+        );
       }
+      // `[N]T` binds N, a generic parameter, to the argument's length the
+      // way any parameter binds to a type: N's deduction is the length as a
+      // literal type (`const 3`), and an N given explicitly must equal it.
       case Semantic.ENode.FixedArrayDatatype: {
-        if (
-          argTypeDef.variant === Semantic.ENode.FixedArrayDatatype &&
-          patternDef.length === argTypeDef.length
-        ) {
-          const innerPattern = this.sr.typeUseNodes.get(patternDef.datatype);
-          this.collectGenericDeductions(
-            innerPattern.type,
-            argTypeDef.datatype,
-            depth + 1,
-            paramIndex,
-            out
-          );
+        if (argTypeDef.variant !== Semantic.ENode.FixedArrayDatatype) {
+          return false;
         }
-        break;
+        if (patternDef.lengthParameter === null) {
+          if (patternDef.length !== argTypeDef.length) {
+            return false;
+          }
+        } else {
+          const lengthParameter = this.sr.typeDefNodes.get(
+            patternDef.lengthParameter
+          );
+          assert(
+            lengthParameter.variant === Semantic.ENode.GenericParameterDatatype
+          );
+          const lengthType = this.sr.b.literalType(
+            { type: EPrimitive.int, unit: null, value: argTypeDef.length },
+            argTypeUse.sourceloc
+          );
+          const given = shape.explicit.get(lengthParameter.collectedParameter);
+          if (given !== undefined) {
+            if (
+              typeDefOf(this.evaluateExpressionToDatatype(given)) !==
+              typeDefOf(lengthType)
+            ) {
+              return false;
+            }
+          } else {
+            const key = lengthParameter.collectedParameter;
+            if (!out.has(key)) {
+              out.set(key, []);
+            }
+            out.get(key)!.push({
+              typeUseId: lengthType,
+              depth: depth + 1,
+              paramIndex: paramIndex,
+            });
+          }
+        }
+        return inner(patternDef.datatype, argTypeDef.datatype);
+      }
+      // A tuple pattern, `(A, B)`, matches a tuple of the same length
+      // element by element.
+      case Semantic.ENode.TupleDatatype: {
+        if (
+          argTypeDef.variant !== Semantic.ENode.TupleDatatype ||
+          patternDef.elements.length !== argTypeDef.elements.length
+        ) {
+          return false;
+        }
+        // Every element is walked, so a failing one still leaves the others'
+        // deductions recorded, as the struct generics case does.
+        let all = true;
+        patternDef.elements.forEach((element, i) => {
+          if (!inner(element, argTypeDef.elements[i])) {
+            all = false;
+          }
+        });
+        return all;
       }
       case Semantic.ENode.DynamicArrayDatatype: {
-        if (argTypeDef.variant === Semantic.ENode.DynamicArrayDatatype) {
-          const innerPattern = this.sr.typeUseNodes.get(patternDef.datatype);
-          this.collectGenericDeductions(
-            innerPattern.type,
-            argTypeDef.datatype,
-            depth + 1,
-            paramIndex,
-            out
-          );
-        }
-        break;
+        return (
+          argTypeDef.variant === Semantic.ENode.DynamicArrayDatatype &&
+          inner(patternDef.datatype, argTypeDef.datatype)
+        );
       }
       case Semantic.ENode.SliceDatatype: {
-        if (argTypeDef.variant === Semantic.ENode.SliceDatatype) {
-          const innerPattern = this.sr.typeUseNodes.get(patternDef.datatype);
-          this.collectGenericDeductions(
-            innerPattern.type,
-            argTypeDef.datatype,
-            depth + 1,
-            paramIndex,
-            out
-          );
-        }
-        break;
+        return (
+          argTypeDef.variant === Semantic.ENode.SliceDatatype &&
+          inner(patternDef.datatype, argTypeDef.datatype)
+        );
       }
       case Semantic.ENode.CallableDatatype: {
-        if (argTypeDef.variant === Semantic.ENode.CallableDatatype) {
-          const patternFunc = this.sr.typeDefNodes.get(patternDef.functionType);
-          assert(patternFunc.variant === Semantic.ENode.FunctionDatatype);
-          const argFunc = this.sr.typeDefNodes.get(argTypeDef.functionType);
-          assert(argFunc.variant === Semantic.ENode.FunctionDatatype);
-          this.collectGenericDeductionsFromFunctionTypes(
-            patternFunc,
-            argFunc,
-            depth + 1,
-            paramIndex,
-            out
-          );
+        if (argTypeDef.variant !== Semantic.ENode.CallableDatatype) {
+          return false;
         }
-        break;
+        const patternFunc = this.sr.typeDefNodes.get(patternDef.functionType);
+        assert(patternFunc.variant === Semantic.ENode.FunctionDatatype);
+        const argFunc = this.sr.typeDefNodes.get(argTypeDef.functionType);
+        assert(argFunc.variant === Semantic.ENode.FunctionDatatype);
+        return this.collectGenericDeductionsFromFunctionTypes(
+          patternFunc,
+          argFunc,
+          depth + 1,
+          paramIndex,
+          out,
+          innerShape
+        );
       }
       case Semantic.ENode.FunctionDatatype: {
-        if (argTypeDef.variant === Semantic.ENode.FunctionDatatype) {
-          this.collectGenericDeductionsFromFunctionTypes(
-            patternDef,
-            argTypeDef,
-            depth + 1,
-            paramIndex,
-            out
-          );
+        if (argTypeDef.variant !== Semantic.ENode.FunctionDatatype) {
+          return false;
         }
-        break;
+        return this.collectGenericDeductionsFromFunctionTypes(
+          patternDef,
+          argTypeDef,
+          depth + 1,
+          paramIndex,
+          out,
+          innerShape
+        );
       }
       case Semantic.ENode.StructDatatype: {
         // `Box<T>` against a `Box<int>`: the same generic struct, so each of
         // its type arguments deduces from the argument's in the same position.
         if (
-          argTypeDef.variant === Semantic.ENode.StructDatatype &&
-          patternDef.originalCollectedSymbol ===
-            argTypeDef.originalCollectedSymbol &&
-          patternDef.generics.length === argTypeDef.generics.length
+          argTypeDef.variant !== Semantic.ENode.StructDatatype ||
+          patternDef.originalCollectedSymbol !==
+            argTypeDef.originalCollectedSymbol ||
+          patternDef.generics.length !== argTypeDef.generics.length
         ) {
-          for (let i = 0; i < patternDef.generics.length; i++) {
-            const patternArg = this.sr.exprNodes.get(patternDef.generics[i]);
-            const actualArg = this.sr.exprNodes.get(argTypeDef.generics[i]);
-            if (
-              patternArg.variant !== Semantic.ENode.DatatypeAsValueExpr ||
-              actualArg.variant !== Semantic.ENode.DatatypeAsValueExpr
-            ) {
-              continue;
-            }
-            const innerPattern = this.sr.typeUseNodes.get(
-              this.sr.e.resolveAlias(patternArg.type)
-            );
-            this.collectGenericDeductions(
-              innerPattern.type,
-              actualArg.type,
-              depth + 1,
-              paramIndex,
-              out
-            );
-          }
+          return false;
         }
-        break;
+        let fits = true;
+        for (let i = 0; i < patternDef.generics.length; i++) {
+          const patternArg = this.sr.exprNodes.get(patternDef.generics[i]);
+          const actualArg = this.sr.exprNodes.get(argTypeDef.generics[i]);
+          if (patternArg.variant !== Semantic.ENode.DatatypeAsValueExpr) {
+            // A value in the pattern (`Buffer<16>`): only the same value fits.
+            fits =
+              Semantic.canonicalizeGenericExpr(
+                this.sr,
+                patternDef.generics[i]
+              ) ===
+                Semantic.canonicalizeGenericExpr(
+                  this.sr,
+                  argTypeDef.generics[i]
+                ) && fits;
+            continue;
+          }
+          const patternArgDefId = typeDefOf(patternArg.type);
+          if (actualArg.variant === Semantic.ENode.DatatypeAsValueExpr) {
+            fits =
+              this.collectGenericDeductions(
+                patternArgDefId,
+                actualArg.type,
+                depth + 1,
+                paramIndex,
+                out,
+                innerShape
+              ) && fits;
+            continue;
+          }
+          // A value argument (`Buffer<16>`) deduces nothing. It fits where
+          // the pattern names a generic parameter, and where that parameter
+          // was given explicitly, only as that same value.
+          const patternArgDef = this.sr.typeDefNodes.get(patternArgDefId);
+          if (
+            patternArgDef.variant !== Semantic.ENode.GenericParameterDatatype
+          ) {
+            fits = false;
+            continue;
+          }
+          const given = shape.explicit.get(patternArgDef.collectedParameter);
+          fits =
+            (given === undefined ||
+              Semantic.canonicalizeGenericExpr(this.sr, given) ===
+                Semantic.canonicalizeGenericExpr(
+                  this.sr,
+                  argTypeDef.generics[i]
+                )) &&
+            fits;
+        }
+        return fits;
+      }
+      case Semantic.ENode.UntaggedUnionDatatype: {
+        if (patternDef.concrete) {
+          return argTypeUse.type === patternTypeDefId;
+        }
+        const top = shape.topLevel;
+        if (argTypeDef.variant !== Semantic.ENode.UntaggedUnionDatatype) {
+          return (
+            top !== null &&
+            top.conversions &&
+            convertsIntoMember(patternDef.members, top)
+          );
+        }
+        const eachArgMemberFits = argTypeDef.members.every((m) =>
+          patternDef.members.some((p) => fitsMember(p, m))
+        );
+        if (top !== null && top.conversions) {
+          // A union widens into one that has a member for each of its own.
+          return eachArgMemberFits;
+        }
+        // An instance has the pattern's members, no more: `T | none` is no
+        // `int | str | none`. While a union deduces nothing this cannot
+        // change a choice (an explicit T is one type, an undeduced T drops
+        // the candidate), so no test can tell it is here.
+        return (
+          eachArgMemberFits &&
+          argTypeDef.members.length === patternDef.members.length &&
+          patternDef.members.every((p) =>
+            argTypeDef.members.some((m) => fitsMember(p, m))
+          )
+        );
+      }
+      case Semantic.ENode.TaggedUnionDatatype: {
+        if (patternDef.concrete) {
+          return argTypeUse.type === patternTypeDefId;
+        }
+        if (argTypeDef.variant === Semantic.ENode.TaggedUnionDatatype) {
+          return (
+            argTypeDef.members.length === patternDef.members.length &&
+            argTypeDef.members.every(
+              (m, i) =>
+                m.tag === patternDef.members[i].tag &&
+                fitsMember(patternDef.members[i].type, m.type)
+            )
+          );
+        }
+        const top = shape.topLevel;
+        return (
+          top !== null &&
+          top.conversions &&
+          convertsIntoMember(
+            patternDef.members.map((m) => m.type),
+            top
+          )
+        );
+      }
+      case Semantic.ENode.TypeAliasDatatype: {
+        // An alias is transparent to deduction. NoInfer<T>
+        // (stdlib/core/src/util.hz) is matched like a T but deduces nothing.
+        return this.collectGenericDeductions(
+          typeDefOf(patternDef.targetType),
+          argTypeUseId,
+          depth,
+          paramIndex,
+          patternDef.name === "NoInfer" ? new Map() : out,
+          shape
+        );
       }
       default: {
-        // All other concrete types produce no deductions.
-        break;
+        // Every constructor that can hold a generic parameter is a case
+        // above; what is left is concrete and fits only itself.
+        assert(
+          "concrete" in patternDef && patternDef.concrete,
+          `Generic deduction has no rule for a non-concrete ${Semantic.ENode[patternDef.variant]}`
+        );
+        return argTypeUse.type === patternTypeDefId;
       }
     }
   }
@@ -8216,11 +9071,10 @@ export class SemanticElaborator {
     argFunc: Semantic.FunctionDatatypeDef,
     depth: number,
     paramIndex: number,
-    out: Map<
-      Collect.SymbolId,
-      { typeUseId: Semantic.TypeUseId; depth: number; paramIndex: number }[]
-    >
-  ): void {
+    out: GenericDeductions,
+    shape: GenericShape
+  ): boolean {
+    let fits = patternFunc.parameters.length === argFunc.parameters.length;
     const paramCount = Math.min(
       patternFunc.parameters.length,
       argFunc.parameters.length
@@ -8229,22 +9083,27 @@ export class SemanticElaborator {
       const innerPattern = this.sr.typeUseNodes.get(
         patternFunc.parameters[i].type
       );
-      this.collectGenericDeductions(
-        innerPattern.type,
-        argFunc.parameters[i].type,
-        depth,
-        paramIndex,
-        out
-      );
+      fits =
+        this.collectGenericDeductions(
+          innerPattern.type,
+          argFunc.parameters[i].type,
+          depth,
+          paramIndex,
+          out,
+          shape
+        ) && fits;
     }
     const returnPattern = this.sr.typeUseNodes.get(patternFunc.returnType);
-    this.collectGenericDeductions(
-      returnPattern.type,
-      argFunc.returnType,
-      depth,
-      paramIndex,
-      out
-    );
+    fits =
+      this.collectGenericDeductions(
+        returnPattern.type,
+        argFunc.returnType,
+        depth,
+        paramIndex,
+        out,
+        shape
+      ) && fits;
+    return fits;
   }
 
   // A deferred call argument (not yet elaborated, so its overall type is unknown)
@@ -8260,10 +9119,8 @@ export class SemanticElaborator {
     param: Semantic.FunctionSignature["parameters"][number],
     collectExprId: Collect.ExprId,
     paramIndex: number,
-    out: Map<
-      Collect.SymbolId,
-      { typeUseId: Semantic.TypeUseId; depth: number; paramIndex: number }[]
-    >
+    out: GenericDeductions,
+    shape: GenericShape
   ): void {
     if (param.kind !== "normal" || param.type === null) {
       return;
@@ -8309,50 +9166,41 @@ export class SemanticElaborator {
       const patternParamTypeUse = this.sr.typeUseNodes.get(
         this.sr.e.resolveAlias(patternParam.type)
       );
+      // Deduction only: the closure as a whole is checked once elaborated.
       this.collectGenericDeductions(
         patternParamTypeUse.type,
         elaboratedType,
         1,
         paramIndex,
-        out
+        out,
+        shape
       );
     });
   }
 
-  inferGenericArgumentsFromCallSite(
-    functionSignatureId: Semantic.SymbolId,
-    collectedFunctionSymbolId: Collect.SymbolId,
-    inference: Semantic.Inference,
+  /**
+   * Walks every parameter of a signature against the argument passed for it
+   * (collectGenericDeductions): the shared first half of generic deduction
+   * and of overload matching. `misfit` is the first parameter whose type holds
+   * a generic parameter and whose argument does not fit it, or null.
+   * `matching` is null for deduction, which ignores the fit; overload
+   * matching says whether its tier converts arguments.
+   */
+  private collectCallSiteDeductions(
+    functionSignature: Semantic.FunctionSignature,
+    calledWithArgs: CallArguments,
+    explicit: ReadonlyMap<Collect.SymbolId, Semantic.ExprId>,
+    matching: { conversions: boolean } | null,
     sourceloc: SourceLoc
-  ): Semantic.ExprId[] | null {
-    const functionSignature = this.sr.symbolNodes.get(functionSignatureId);
-    assert(functionSignature.variant === Semantic.ENode.FunctionSignature);
-
-    const collectedFunc = this.sr.cc.symbolNodes.get(collectedFunctionSymbolId);
-    assert(collectedFunc.variant === Collect.ENode.FunctionSymbol);
-
-    if (collectedFunc.generics.length === 0) {
-      return null;
-    }
-
-    if (!inference?.gonnaCallFunctionWithParameterValues) {
-      return null;
-    }
-
-    // Collect all deduction candidates across all parameter positions.
-    // Each entry records the candidate type, its nesting depth (0 = direct), and which param it came from.
-    const allDeductions = new Map<
-      Collect.SymbolId,
-      { typeUseId: Semantic.TypeUseId; depth: number; paramIndex: number }[]
-    >();
+  ): { deductions: GenericDeductions; misfit: number | null } {
+    const deductions: GenericDeductions = new Map();
+    let misfit: number | null = null;
 
     for (let i = 0; i < functionSignature.parameters.length; i++) {
       const param = functionSignature.parameters[i];
       assert(param.kind !== "param-pack");
 
-      const actualArg = inference.gonnaCallFunctionWithParameterValues.find(
-        (arg) => arg.index === i
-      );
+      const actualArg = calledWithArgs.find((arg) => arg.index === i);
       if (!actualArg) {
         continue;
       }
@@ -8361,9 +9209,8 @@ export class SemanticElaborator {
       // another one instead of competing with it: it converts like a T but
       // contributes nothing to working out what T is. Checked before the alias
       // is resolved away, because resolving it is exactly what erases the mark.
-      if (param.type !== null && this.isNoInferType(param.type)) {
-        continue;
-      }
+      // Its argument still has to have a T's shape.
+      const noInfer = param.type !== null && this.isNoInferType(param.type);
 
       if (actualArg.exprId === null) {
         // The argument is deferred (not yet elaborated), so its overall type
@@ -8371,18 +9218,30 @@ export class SemanticElaborator {
         // explicitly typed, those annotations alone can still seed a deduction
         // (e.g. `foo((a: string, b) => ...)` where the callee's generic is only
         // ever recoverable from `a`'s own annotation, nowhere else in the call).
-        this.collectGenericDeductionsFromDeferredClosureParams(
-          param,
-          actualArg.collectExprId,
-          i,
-          allDeductions
-        );
+        if (!noInfer) {
+          assert(
+            actualArg.collectExprId !== undefined,
+            "A deferred call argument always carries its collected expression"
+          );
+          this.collectGenericDeductionsFromDeferredClosureParams(
+            param,
+            actualArg.collectExprId,
+            i,
+            deductions,
+            { explicit: explicit, topLevel: null }
+          );
+        }
         continue;
       }
 
+      // A literal deduces its own comptime literal type (`1` is `const 1`).
+      // An enum value has none (literalType asserts): its type is the enum.
       const actualExpr = this.sr.exprNodes.get(actualArg.exprId);
       let argTypeUseId: Semantic.TypeUseId;
-      if (actualExpr.variant === Semantic.ENode.LiteralExpr) {
+      if (
+        actualExpr.variant === Semantic.ENode.LiteralExpr &&
+        actualExpr.literal.type !== "enum"
+      ) {
         argTypeUseId = this.sr.b.literalType(actualExpr.literal, sourceloc);
       } else {
         argTypeUseId = actualExpr.type;
@@ -8393,26 +9252,53 @@ export class SemanticElaborator {
       // own signature can have a null parameter type, and this signature always
       // belongs to the named function being called, never to a lambda argument.
       assert(param.type !== null);
-      const paramTypeUse = this.sr.typeUseNodes.get(
-        this.sr.e.resolveAlias(param.type)
-      );
-      this.collectGenericDeductions(
+      const paramTypeUseId = this.sr.e.resolveAlias(param.type);
+      const paramTypeUse = this.sr.typeUseNodes.get(paramTypeUseId);
+      const fits = this.collectGenericDeductions(
         paramTypeUse.type,
         argTypeUseId,
         0,
         i,
-        allDeductions
+        noInfer ? new Map() : deductions,
+        {
+          explicit: explicit,
+          topLevel:
+            matching === null
+              ? null
+              : {
+                  exprId: actualArg.exprId,
+                  conversions: matching.conversions,
+                  sourceloc: sourceloc,
+                },
+        }
       );
+      if (
+        !fits &&
+        misfit === null &&
+        !isTypeConcrete(this.sr, paramTypeUseId)
+      ) {
+        misfit = i;
+      }
     }
 
-    // Resolve the best candidate for each generic parameter using priority rules:
-    //   1. Among all candidates, keep only those with the minimum depth (direct > wrapped).
-    //   2. If all minimum-depth candidates agree on the resolved type → accept.
-    //   3. If they disagree → conflicting deductions, error.
-    //   4. If no candidates at all → cannot infer, error.
-    const inferredTypes = new Map<Collect.SymbolId, Semantic.TypeUseId>();
+    return { deductions: deductions, misfit: misfit };
+  }
 
-    for (const [genericId, candidates] of allDeductions) {
+  /**
+   * The second half of generic deduction: one type per generic parameter from
+   * what collectCallSiteDeductions found, by these rules:
+   *   1. Among all candidates, keep only those with the minimum depth (direct > wrapped).
+   *   2. If all minimum-depth candidates agree on the resolved type → accept.
+   *   3. If they disagree → `conflict` names the generic parameter.
+   * A generic parameter with no candidate at all is absent from `types`.
+   */
+  private resolveGenericDeductions(deductions: GenericDeductions): {
+    types: Map<Collect.SymbolId, Semantic.TypeUseId>;
+    conflict: Collect.SymbolId | null;
+  } {
+    const types = new Map<Collect.SymbolId, Semantic.TypeUseId>();
+
+    for (const [genericId, candidates] of deductions) {
       // A literal argument deduces its own comptime literal type (`1` binds T
       // to `const 1`, not to `int`), which is a worse answer than a real type
       // deduced from any other position in the same call: `push(items, 1)`
@@ -8442,16 +9328,155 @@ export class SemanticElaborator {
       );
 
       if (!allAgree) {
-        const genericSym = this.sr.cc.symbolNodes.get(genericId);
-        assert(genericSym.variant === Collect.ENode.GenericTypeParameterSymbol);
-        throw new CompilerError(
-          `Conflicting deductions for generic parameter '${genericSym.name}' of function '${collectedFunc.name}'. Please specify it explicitly.`,
-          sourceloc,
-          HazeErrorCode.ConflictingDeductionsGenericParameterFunctionPleaseSpecifyIt
-        );
+        return { types: types, conflict: genericId };
       }
 
-      inferredTypes.set(genericId, primaryCandidates[0].typeUseId);
+      types.set(genericId, primaryCandidates[0].typeUseId);
+    }
+
+    return { types: types, conflict: null };
+  }
+
+  // The call's arguments with every deferred closure elaborated whose
+  // parameters left for inference get concrete types from the callee's
+  // declared parameter type once `deduced` is substituted into it; null when
+  // there is no such closure. A closure that still misses a type stays
+  // deferred.
+  private elaborateClosuresAgainstDeducedParameters(
+    collectedFunc: Collect.FunctionSymbol,
+    args: CallArguments,
+    deduced: ReadonlyMap<Collect.SymbolId, Semantic.TypeUseId>,
+    sourceloc: SourceLoc
+  ): CallArguments | null {
+    const bound = new Map<Collect.SymbolId, Semantic.ExprId>();
+    for (const [g, type] of deduced) {
+      bound.set(g, this.sr.b.datatypeUseAsValue(type, sourceloc)[1]);
+    }
+    let elaboratedAny = false;
+    const result = args.map((arg) => {
+      if (arg.exprId !== null || arg.collectExprId === undefined) {
+        return arg;
+      }
+      const inferredParams = closureParametersLeftForInference(
+        this.sr,
+        arg.collectExprId
+      );
+      const declared = collectedFunc.parameters[arg.index];
+      if (
+        inferredParams.length === 0 ||
+        declared === undefined ||
+        declared.kind !== "normal" ||
+        declared.type === null
+      ) {
+        return arg;
+      }
+      const expected = this.elaborateDeclaredParameterType(
+        collectedFunc,
+        declared.type,
+        bound
+      );
+      const expectedDef = this.sr.typeDefNodes.get(
+        this.sr.typeUseNodes.get(this.resolveAlias(expected)).type
+      );
+      if (expectedDef.variant !== Semantic.ENode.CallableDatatype) {
+        return arg;
+      }
+      const expectedFunc = this.sr.typeDefNodes.get(expectedDef.functionType);
+      assert(expectedFunc.variant === Semantic.ENode.FunctionDatatype);
+      if (
+        !inferredParams.every((i) => {
+          const p = expectedFunc.parameters[i];
+          return p !== undefined && this.isConcreteType(p.type);
+        })
+      ) {
+        return arg;
+      }
+      elaboratedAny = true;
+      return {
+        ...arg,
+        exprId: this.sr.e.expr(arg.collectExprId, {
+          gonnaInstantiateStructWithType: expected,
+          immediateCallable: declared.immediate,
+        })[1],
+      };
+    });
+    return elaboratedAny ? result : null;
+  }
+
+  // Whether a type holds no generic placeholder anywhere.
+  private isConcreteType(typeUseId: Semantic.TypeUseId): boolean {
+    const def = this.sr.typeDefNodes.get(
+      this.sr.typeUseNodes.get(this.resolveAlias(typeUseId)).type
+    );
+    assert("concrete" in def, `${Semantic.ENode[def.variant]} has no concreteness`);
+    return def.concrete;
+  }
+
+  inferGenericArgumentsFromCallSite(
+    functionSignatureId: Semantic.SymbolId,
+    collectedFunctionSymbolId: Collect.SymbolId,
+    inference: Semantic.Inference,
+    sourceloc: SourceLoc
+  ): Semantic.ExprId[] | null {
+    const functionSignature = this.sr.symbolNodes.get(functionSignatureId);
+    assert(functionSignature.variant === Semantic.ENode.FunctionSignature);
+
+    const collectedFunc = this.sr.cc.symbolNodes.get(collectedFunctionSymbolId);
+    assert(collectedFunc.variant === Collect.ENode.FunctionSymbol);
+
+    if (collectedFunc.generics.length === 0) {
+      return null;
+    }
+
+    if (!inference?.gonnaCallFunctionWithParameterValues) {
+      return null;
+    }
+
+    // Deduction only runs when no generic argument was written at the call,
+    // and it ignores whether the arguments have their parameters' shapes: a
+    // misfit simply deduces nothing there, and the argument's conversion
+    // reports it.
+    const deduce = (args: CallArguments) =>
+      this.resolveGenericDeductions(
+        this.collectCallSiteDeductions(
+          functionSignature,
+          args,
+          new Map(),
+          null,
+          sourceloc
+        ).deductions
+      );
+    let { types: inferredTypes, conflict } = deduce(
+      inference.gonnaCallFunctionWithParameterValues
+    );
+
+    // A generic only a closure's result reveals (`map`'s U) while the
+    // closure's parameters come from the other arguments (`map`'s T): the
+    // closure is elaborated against the parameter types deduced so far, and
+    // its type deduces the rest. This elaboration only feeds deduction; the
+    // call elaborates the closure again against the substituted signature.
+    if (
+      conflict === null &&
+      collectedFunc.generics.some((g) => !inferredTypes.has(g))
+    ) {
+      const withClosures = this.elaborateClosuresAgainstDeducedParameters(
+        collectedFunc,
+        inference.gonnaCallFunctionWithParameterValues,
+        inferredTypes,
+        sourceloc
+      );
+      if (withClosures !== null) {
+        ({ types: inferredTypes, conflict } = deduce(withClosures));
+      }
+    }
+    if (conflict !== null) {
+      const genericSym = this.sr.cc.symbolNodes.get(conflict);
+      assert(genericSym.variant === Collect.ENode.GenericTypeParameterSymbol);
+      throw new CompilerError(
+        `Conflicting deductions for generic parameter '${genericSym.name}' of function '${collectedFunc.name}'. Please specify it explicitly.`,
+        sourceloc,
+        HazeErrorCode.ConflictingDeductionsGenericParameterFunctionPleaseSpecifyIt
+      );
     }
 
     // Verify every generic parameter was covered and build the result.
@@ -8883,7 +9908,7 @@ export class SemanticElaborator {
     callee: Collect.MemberAccessExpr,
     inference: Semantic.Inference
   ): [Semantic.Expression, Semantic.ExprId] | null {
-    if (callee.memberName !== "clone") {
+    if (callee.memberName !== CONTEXT_CLONE_CALL) {
       return null;
     }
     const object = this.sr.cc.exprNodes.get(callee.expr);
@@ -9059,7 +10084,7 @@ export class SemanticElaborator {
             return existing;
           }
           assert(
-            this.signaturesInProgress.size === 0,
+            this.signatureBuildDepth === 0,
             `The function '${func.name}' was compiled while a function signature was being built`
           );
 
@@ -9939,6 +10964,11 @@ export class SemanticElaborator {
    * for a duplicate of a different shape.
    */
   anonymousStructKeysByStruct = new Map<Semantic.TypeDefId, string>();
+  private strMethods: ReadonlyMap<string, StrMethodBuilder> | null = null;
+  private typeValueMembers: ReadonlyMap<
+    string,
+    readonly TypeValueMember[]
+  > | null = null;
 
   /**
    * The generation an alias should be cached under.
@@ -10514,7 +11544,7 @@ export class SemanticElaborator {
    * the only places an atomic primitive may be written (`n: atomic int`). The
    * atomicity belongs to the storage, so the type is the plain primitive and
    * `atomic` says how the storage is accessed; everywhere else
-   * `atomic int` is H7239 (atomicTypeUse). `atomic []T` is a type of its
+   * `atomic int` is H7251 (atomicTypeUse). `atomic []T` is a type of its
    * own and goes through elaborateDatatype like any other type.
    */
   elaborateStorageType(typeId: Collect.ExprId): {
@@ -10649,6 +11679,9 @@ export class SemanticElaborator {
     const type = this.sr.cc.exprNodes.get(typeId);
     switch (type.variant) {
       case Collect.ENode.SymbolValueExpr: {
+        if (this.isCompletionPlaceholder(type.name)) {
+          throw this.completeScope("type");
+        }
         return this.evaluateExpressionToDatatype(this.expr(typeId, {})[1]);
       }
 
@@ -10823,6 +11856,9 @@ export class SemanticElaborator {
           }
         }
 
+        if (this.isCompletionPlaceholder(type.memberName)) {
+          throw this.completeMembers(this.expr(type.expr, {})[1], "type");
+        }
         const result = this.resolveMemberAccess(
           this.expr(type.expr, {})[1],
           type.memberName,
@@ -10921,6 +11957,8 @@ export class SemanticElaborator {
         // call-site instantiation (elaborateFunctionSymbol), where `N` is
         // concrete and this placeholder length is discarded in favor of the
         // real one.
+        // The placeholder remembers N, so that overload resolution can
+        // deduce it from an argument's length (collectGenericDeductions).
         if (
           lengthExpr.variant === Semantic.ENode.DatatypeAsValueExpr &&
           this.sr.typeDefNodes.get(
@@ -10933,7 +11971,8 @@ export class SemanticElaborator {
             0n,
             type.mutability,
             EStorageClass.Value,
-            type.sourceloc
+            type.sourceloc,
+            this.sr.typeUseNodes.get(lengthExpr.type).type
           );
         }
 
@@ -11504,6 +12543,20 @@ export class SemanticElaborator {
         return this.sr.b.untaggedUnionTypeUse(rawMembers, type.sourceloc);
       }
 
+      case Collect.ENode.TupleTypeDefinitionExpr: {
+        const elements = type.elements.map((e) => {
+          const element = this.elaborateDatatype(e);
+          this.rejectVoidTupleElement(element, type.sourceloc);
+          return element;
+        });
+        return makeTupleDatatypeAvailable(
+          this.sr,
+          elements,
+          EDatatypeMutability.Default,
+          type.sourceloc
+        );
+      }
+
       case Collect.ENode.TaggedUnionTypeDefinitionExpr: {
         const rawMembers = type.members.map((m) => ({
           tag: m.tag,
@@ -11570,11 +12623,11 @@ export class SemanticElaborator {
    * variant), or inside data reached through a reference (a ref or stackref
    * struct, a dynamic array). Walking from the place outwards:
    * - the first reference on the way decides: a `mut` one can change its data
-   *   (C601), one without a modifier cannot (C602, H7225), a const one points
-   *   to data that never changes (C596, H7226). What lies behind it is shared,
+   *   (C601), one without a modifier cannot (C602, H7241), a const one points
+   *   to data that never changes (C596, H7242). What lies behind it is shared,
    *   so a closure that captured the reference may write there;
    * - a const value on the way, or a member declared const (C166), is const
-   *   data (H7226);
+   *   data (H7242);
    * - reached through value steps only, the place is in a variable's own
    *   storage. A closure never writes what it captured as a copy (C458), and
    *   its environment is never written after it is created (C460): writing a
@@ -11897,6 +12950,7 @@ export class SemanticElaborator {
     const [targetExpr, targetExprId] = this.expr(assignment.expr, {
       unsafe: inference?.unsafe,
     });
+    this.rejectTupleDynamicWrite(targetExprId, assignment.sourceloc);
 
     // A field accessed across a union with a different type per variant:
     // assign every variant's own field, the value converted for each.
@@ -12403,6 +13457,7 @@ export class SemanticElaborator {
     const [exprNode, exprId] = this.expr(preIncr.expr, {
       unsafe: inference?.unsafe,
     });
+    this.rejectTupleDynamicWrite(exprId, preIncr.sourceloc);
 
     // Across a union with a different type per variant: every variant's own
     // field (see assignmentExpr), each checked on its own.
@@ -12477,6 +13532,7 @@ export class SemanticElaborator {
     const [exprNode, exprId] = this.expr(postIncr.expr, {
       unsafe: inference?.unsafe,
     });
+    this.rejectTupleDynamicWrite(exprId, postIncr.sourceloc);
 
     // Across a union with a different type per variant: every variant's own
     // field (see assignmentExpr), each checked on its own.
@@ -12588,7 +13644,7 @@ export class SemanticElaborator {
     } else if (parentScope.variant === Collect.ENode.NamespaceScope) {
       const sym = this.sr.cc.symbolNodes.get(parentScope.owningSymbol);
       assert(sym.variant === Collect.ENode.TypeDefSymbol);
-      const namespace = this.elaborateNamespace(sym.typeDef);
+      const namespace = this.namespaceIdentity(sym.typeDef);
       return this.sr.b.typeDefSymbol(namespace)[1];
     } else if (parentScope.variant === Collect.ENode.FunctionScope) {
       const collectedFunc = this.sr.cc.symbolNodes.get(
@@ -12687,6 +13743,47 @@ export class SemanticElaborator {
     assert(false);
   }
 
+  // A parameter type as the function declares it, in the function's own
+  // scope: its generic parameters in `bound` stand for their types (as
+  // type values), every other one stays a generic placeholder (the
+  // signature passes none).
+  private elaborateDeclaredParameterType(
+    functionSymbol: Collect.FunctionSymbol,
+    paramType: Collect.ExprId,
+    bound: ReadonlyMap<Collect.SymbolId, Semantic.ExprId>
+  ): Semantic.TypeUseId {
+    const isolatedContext = Semantic.isolateElaborationContext(
+      this.currentContext,
+      {
+        currentScope: functionSymbol.signatureScope,
+        genericsScope: functionSymbol.signatureScope,
+        constraints: ConstraintSet.empty(),
+        instanceDeps: {
+          instanceDependsOn: new Map(),
+          structMembersDependOn: new Map(),
+          symbolDependsOn: new Map(),
+        },
+      }
+    );
+    // Remove this function's own generic substitutions so they don't leak from
+    // an outer instantiation (e.g. format_to_proxy<T=X> nested via f-strings).
+    for (const gId of functionSymbol.generics) {
+      isolatedContext.substitute.delete(gId);
+      const type = bound.get(gId);
+      if (type !== undefined) {
+        isolatedContext.substitute.set(gId, type);
+      }
+    }
+    return this.withContext(
+      {
+        context: isolatedContext,
+        inAttemptExpr: null,
+        inFunction: null,
+      },
+      () => this.elaborateDatatype(paramType, { noSubstituteGenerics: true })
+    );
+  }
+
   elaborateFunctionSignature(
     functionSymbolId: Collect.SymbolId
   ): Semantic.SymbolId {
@@ -12708,10 +13805,10 @@ export class SemanticElaborator {
       functionSymbol.parentScope
     );
 
-    if (this.sr.elaboratedFunctionSignatures.has(functionSymbolId)) {
-      const signatures =
-        this.sr.elaboratedFunctionSignatures.get(functionSymbolId)!;
-      for (const signatureId of signatures) {
+    const cachedSignature = () => {
+      for (const signatureId of this.sr.elaboratedFunctionSignatures.get(
+        functionSymbolId
+      ) ?? []) {
         const signature = this.sr.symbolNodes.get(signatureId);
         assert(signature.variant === Semantic.ENode.FunctionSignature);
         if (
@@ -12721,37 +13818,26 @@ export class SemanticElaborator {
           ) &&
           signature.parentSymbolId === parent
         ) {
-          assert(
-            !this.signaturesInProgress.has(signatureId),
-            `The signature of '${functionSymbol.name}' was asked for while its own parameter and return types were being elaborated`
-          );
           return signatureId;
         }
       }
+      return null;
+    };
+    const cached = cachedSignature();
+    if (cached !== null) {
+      return cached;
     }
 
-    const [signature, signatureId] =
-      this.sr.b.addSymbol<Semantic.FunctionSignature>(this.sr, {
-        variant: Semantic.ENode.FunctionSignature,
-        genericPlaceholders: genericPlaceholders,
-        originalFunction: functionSymbolId,
-        extern: functionSymbol.extern,
-        name: functionSymbol.name,
-        parentSymbolId: parent,
-        parameters: [],
-        returnType: null,
-      });
-    if (!this.sr.elaboratedFunctionSignatures.get(functionSymbolId)) {
-      this.sr.elaboratedFunctionSignatures.set(functionSymbolId, []);
-    }
-    this.sr.elaboratedFunctionSignatures
-      .get(functionSymbolId)!
-      .push(signatureId);
-
-    this.signaturesInProgress.add(signatureId);
-    let built = false;
+    // The parameter and return types are elaborated before the signature is
+    // cached, never after: a signature in the cache is complete. Elaborating a
+    // type can elaborate unrelated code that asks for this same signature; such
+    // a nested request builds and caches the signature itself, and it is used
+    // here. Meanwhile no struct method pass runs (signatureBuildDepth).
+    this.signatureBuildDepth += 1;
+    let parameters: Semantic.FunctionSignature["parameters"];
+    let returnType: Semantic.TypeUseId | null;
     try {
-      signature.parameters = functionSymbol.parameters.map((p) => {
+      parameters = functionSymbol.parameters.map((p) => {
         if (p.kind === "param-pack") {
           return {
             kind: "param-pack",
@@ -12767,44 +13853,20 @@ export class SemanticElaborator {
             immediate: p.immediate,
           };
         } else {
-          const isolatedContext = Semantic.isolateElaborationContext(
-            this.currentContext,
-            {
-              currentScope: functionSymbol.signatureScope,
-              genericsScope: functionSymbol.signatureScope,
-              constraints: ConstraintSet.empty(),
-              instanceDeps: {
-                instanceDependsOn: new Map(),
-                structMembersDependOn: new Map(),
-                symbolDependsOn: new Map(),
-              },
-            }
-          );
-          // Remove this function's own generic substitutions so they don't leak from
-          // an outer instantiation (e.g. format_to_proxy<T=X> nested via f-strings).
-          for (const gId of functionSymbol.generics) {
-            isolatedContext.substitute.delete(gId);
-          }
-          const paramType = p.type;
-          const type = this.withContext(
-            {
-              context: isolatedContext,
-              inAttemptExpr: null,
-              inFunction: null,
-            },
-            () =>
-              this.elaborateDatatype(paramType, { noSubstituteGenerics: true })
-          );
           return {
             kind: "normal",
             name: p.name,
-            type: type,
+            type: this.elaborateDeclaredParameterType(
+              functionSymbol,
+              p.type,
+              new Map()
+            ),
             immediate: p.immediate,
           };
         }
       });
 
-      signature.returnType =
+      returnType =
         functionSymbol.returnType &&
         this.withContext(
           {
@@ -12823,17 +13885,32 @@ export class SemanticElaborator {
           },
           () => this.elaborateDatatype(functionSymbol.returnType!)
         );
-      built = true;
     } finally {
-      this.signaturesInProgress.delete(signatureId);
-      if (!built) {
-        // Its types failed: never hand out what was built of it. Something
-        // that recovers from the error builds it anew.
-        const signatures =
-          this.sr.elaboratedFunctionSignatures.get(functionSymbolId)!;
-        signatures.splice(signatures.indexOf(signatureId), 1);
-      }
+      this.signatureBuildDepth -= 1;
     }
+
+    const builtMeanwhile = cachedSignature();
+    if (builtMeanwhile !== null) {
+      return builtMeanwhile;
+    }
+
+    const [signature, signatureId] =
+      this.sr.b.addSymbol<Semantic.FunctionSignature>(this.sr, {
+        variant: Semantic.ENode.FunctionSignature,
+        genericPlaceholders: genericPlaceholders,
+        originalFunction: functionSymbolId,
+        extern: functionSymbol.extern,
+        name: functionSymbol.name,
+        parentSymbolId: parent,
+        parameters: parameters,
+        returnType: returnType,
+      });
+    if (!this.sr.elaboratedFunctionSignatures.get(functionSymbolId)) {
+      this.sr.elaboratedFunctionSignatures.set(functionSymbolId, []);
+    }
+    this.sr.elaboratedFunctionSignatures
+      .get(functionSymbolId)!
+      .push(signatureId);
 
     let parentName = "";
     if (parent) {
@@ -12921,7 +13998,7 @@ export class SemanticElaborator {
   // Runs a struct method pass now, or, while a function signature is being
   // built, as soon as none is (see deferredStructMethodPasses).
   structMethodPassWhenNoSignatureIsBuilt(run: () => void) {
-    if (this.signaturesInProgress.size === 0) {
+    if (this.signatureBuildDepth === 0) {
       run();
       return;
     }
@@ -12933,7 +14010,7 @@ export class SemanticElaborator {
 
   runDeferredStructMethodPasses() {
     while (
-      this.signaturesInProgress.size === 0 &&
+      this.signatureBuildDepth === 0 &&
       this.deferredStructMethodPasses.length > 0
     ) {
       const pass = this.deferredStructMethodPasses.shift()!;
@@ -12968,7 +14045,7 @@ export class SemanticElaborator {
 
   elaborateFunctionSymbolDirectly(
     symbolId: Collect.SymbolId,
-    generics: Collect.ExprId[],
+    explicitGenericArgs: Semantic.ExprId[],
     inference: Semantic.Inference,
     sourceloc: SourceLoc
   ) {
@@ -12985,7 +14062,7 @@ export class SemanticElaborator {
     const functionSignature = this.sr.symbolNodes.get(functionSignatureId);
     assert(functionSignature.variant === Semantic.ENode.FunctionSignature);
     // Try to infer generic arguments if none were provided
-    let genericArgs = generics.map((g) => this.expressionAsGenericArg(g));
+    let genericArgs = explicitGenericArgs;
     if (genericArgs.length === 0 && funcsym.generics.length > 0) {
       const inferredArgs = this.inferGenericArgumentsFromCallSite(
         functionSignatureId,
@@ -13055,15 +14132,20 @@ export class SemanticElaborator {
     const overloadGroup = this.sr.cc.symbolNodes.get(overloadGroupId);
     assert(overloadGroup.variant === Collect.ENode.FunctionOverloadGroupSymbol);
 
+    // Elaborated once, before the choice: the generic arguments written at
+    // the call take part in it.
+    const genericArgs = generics.map((g) => this.expressionAsGenericArg(g));
     const chosenOverloadId = this.FunctionOverloadChoose(
       overloadGroupId,
       inference?.gonnaCallFunctionWithParameterValues,
-      sourceloc
+      sourceloc,
+      genericArgs,
+      null
     );
 
     return this.elaborateFunctionSymbolDirectly(
       chosenOverloadId,
-      generics,
+      genericArgs,
       inference,
       sourceloc
     );
@@ -13282,19 +14364,6 @@ export class SemanticElaborator {
         overloadGroup.variant === Collect.ENode.FunctionOverloadGroupSymbol
       );
 
-      const chosenOverloadId = this.FunctionOverloadChoose(
-        overloadGroupId,
-        inference?.gonnaCallFunctionWithParameterValues,
-        sourceloc
-      );
-
-      const collectedMethod = this.sr.cc.symbolNodes.get(chosenOverloadId);
-      assert(collectedMethod.variant === Collect.ENode.FunctionSymbol);
-      if (collectedMethod.private) {
-        this.assertMemberAccessible(exprTypeDef, name, sourceloc);
-      }
-      this.rejectCallOutsideFunction(inference, sourceloc);
-
       let elaboratedStructCache = null as Semantic.StructDef | null;
       for (const [_, cache] of this.sr.elaboratedStructDatatypes) {
         for (const entry of cache) {
@@ -13305,6 +14374,21 @@ export class SemanticElaborator {
       }
       assert(elaboratedStructCache);
 
+      const chosenOverloadId = this.FunctionOverloadChoose(
+        overloadGroupId,
+        inference?.gonnaCallFunctionWithParameterValues,
+        sourceloc,
+        genericArgs,
+        elaboratedStructCache
+      );
+
+      const collectedMethod = this.sr.cc.symbolNodes.get(chosenOverloadId);
+      assert(collectedMethod.variant === Collect.ENode.FunctionSymbol);
+      if (collectedMethod.private) {
+        this.assertMemberAccessible(exprTypeDef, name, sourceloc);
+      }
+      this.rejectCallOutsideFunction(inference, sourceloc);
+
       const parameterPackTypes = this.prepareParameterPackTypes(
         overloadGroup.name,
         collectedMethod.parameters,
@@ -13313,23 +14397,7 @@ export class SemanticElaborator {
       );
 
       const elaboratedMethodId = this.withContext(
-        {
-          context: Semantic.mergeSubstitutionContext(
-            elaboratedStructCache.substitutionContext,
-            this.currentContext,
-            {
-              currentScope: this.currentContext.currentScope,
-              genericsScope: this.currentContext.currentScope,
-              instanceDeps: {
-                instanceDependsOn: new Map(),
-                structMembersDependOn: new Map(),
-                symbolDependsOn: new Map(),
-              },
-            }
-          ),
-          inAttemptExpr: null,
-          inFunction: null,
-        },
+        this.structMemberContext(elaboratedStructCache),
         () => {
           const functionSignatureId =
             this.elaborateFunctionSignature(chosenOverloadId);
@@ -13723,6 +14791,563 @@ export class SemanticElaborator {
     return [expr, exprId];
   }
 
+  // -------------------------------------------------------------------------
+  // Completion (src/Semantic/Completion.ts). Only the language server sets
+  // the probe; a build never does, and every hook below tests it first.
+  // -------------------------------------------------------------------------
+
+  completionProbe: CompletionProbe | null = null;
+
+  /**
+   * Elaborates, before anything else, the declaration the completion
+   * placeholder stands in: the innermost function around `at` declared in a
+   * file, namespace or struct (a method through its struct). So the
+   * placeholder is met first, and an error elsewhere in the module does not
+   * stop completion. Nothing for a generic function or struct: only an
+   * instantiation has a body to elaborate.
+   */
+  elaborateDeclarationAt(at: SourceLocNotNull) {
+    const contains = (loc: SourceLoc) =>
+      loc !== null &&
+      loc.end !== undefined &&
+      loc.filename === at.filename &&
+      (loc.start.line < at.start.line ||
+        (loc.start.line === at.start.line &&
+          loc.start.column <= at.start.column)) &&
+      (loc.end.line > at.start.line ||
+        (loc.end.line === at.start.line && loc.end.column >= at.start.column));
+    let innermost: Collect.FunctionSymbol | null = null;
+    for (let i = 0; i < this.sr.cc.symbolNodes.length; i++) {
+      const symbol = this.sr.cc.symbolNodes.get(i as Collect.SymbolId);
+      if (
+        !symbol ||
+        symbol.variant !== Collect.ENode.FunctionSymbol ||
+        !contains(symbol.sourceloc)
+      ) {
+        continue;
+      }
+      const parent = this.sr.cc.scopeNodes.get(symbol.parentScope);
+      if (
+        parent.variant !== Collect.ENode.FileScope &&
+        parent.variant !== Collect.ENode.NamespaceScope &&
+        parent.variant !== Collect.ENode.StructLexicalScope
+      ) {
+        continue;
+      }
+      if (innermost === null || contains(innermost.sourceloc)) {
+        // The first one found, or one inside the one found so far.
+        innermost = symbol;
+      }
+    }
+    if (innermost === null || innermost.generics.length !== 0) {
+      return;
+    }
+    const parent = this.sr.cc.scopeNodes.get(innermost.parentScope);
+    if (parent.variant === Collect.ENode.StructLexicalScope) {
+      const owner = this.sr.cc.symbolNodes.get(parent.owningSymbol);
+      assert(owner.variant === Collect.ENode.TypeDefSymbol);
+      const struct = this.sr.cc.typeDefNodes.get(owner.typeDef);
+      if (
+        struct.variant !== Collect.ENode.StructTypeDef ||
+        struct.generics.length !== 0
+      ) {
+        return;
+      }
+      this.inDeclarationScope(owner.inScope, () =>
+        this.topLevelSymbol(parent.owningSymbol)
+      );
+      return;
+    }
+    const group = innermost.overloadGroup;
+    this.inDeclarationScope(innermost.parentScope, () =>
+      this.topLevelSymbol(group)
+    );
+  }
+
+  /** Whether `name` is the completion placeholder of a running probe. */
+  private isCompletionPlaceholder(name: string) {
+    return this.completionProbe !== null && name === COMPLETION_PLACEHOLDER;
+  }
+
+  /**
+   * Everything a bare name at the placeholder can be: the names lookup sees
+   * from the current scope (walkLookupScopes, innermost first, so a shadowed
+   * name is offered as the inner one), then the primitive types. A type
+   * position takes only types.
+   */
+  private completeScope(position: CompletionPosition): CompletionResult {
+    const probe = this.completionProbe;
+    assert(probe !== null);
+    Semantic.walkLookupScopes(
+      this.sr,
+      this.currentContext.currentScope,
+      (source) => {
+        if (source.kind === "synthetic") {
+          if (position === "expression") {
+            for (const [name, id] of source.variables) {
+              probe.offer(name, "variable", () => {
+                const symbol = this.sr.symbolNodes.get(id);
+                return symbol.variant === Semantic.ENode.VariableSymbol &&
+                  symbol.type
+                  ? Semantic.serializeTypeUse(this.sr, symbol.type)
+                  : null;
+              });
+            }
+          }
+        } else {
+          for (const symbolId of source.symbols) {
+            const symbol = this.sr.cc.symbolNodes.get(symbolId);
+            if (!Semantic.isNameableSymbol(this.sr.cc, symbol, false)) {
+              continue;
+            }
+            if (
+              symbol.variant === Collect.ENode.VariableSymbol &&
+              symbol.variableContext === EVariableContext.FunctionLocal &&
+              this.declaredAfterProbe(symbol.sourceloc)
+            ) {
+              continue;
+            }
+            this.offerCollectedSymbol(symbol, position);
+          }
+        }
+        return probe.full ? true : undefined;
+      }
+    );
+    for (const name of Object.keys(EPrimitive)) {
+      if (Number.isNaN(Number(name)) && stringToPrimitive(name)) {
+        probe.offer(name, "primitive");
+      }
+    }
+    return probe.result(position);
+  }
+
+  /** A local declared after the placeholder is not in scope there yet. */
+  private declaredAfterProbe(loc: SourceLoc) {
+    const at = this.completionProbe?.at ?? null;
+    if (at === null || loc === null || loc.filename !== at.filename) {
+      return false;
+    }
+    return (
+      loc.start.line > at.start.line ||
+      (loc.start.line === at.start.line && loc.start.column > at.start.column)
+    );
+  }
+
+  private offerCollectedSymbol(
+    symbol: Collect.Symbols,
+    position: CompletionPosition
+  ) {
+    const probe = this.completionProbe;
+    assert(probe !== null);
+    switch (symbol.variant) {
+      case Collect.ENode.FunctionOverloadGroupSymbol:
+        if (position === "expression") {
+          probe.offer(symbol.name, "function");
+        }
+        return;
+      case Collect.ENode.TypeDefSymbol: {
+        const typedef = this.sr.cc.typeDefNodes.get(symbol.typeDef);
+        switch (typedef.variant) {
+          case Collect.ENode.StructTypeDef:
+            probe.offer(symbol.name, "struct");
+            return;
+          case Collect.ENode.NamespaceTypeDef:
+            probe.offer(symbol.name, "namespace");
+            return;
+          case Collect.ENode.EnumTypeDef:
+            probe.offer(symbol.name, "enum");
+            return;
+          case Collect.ENode.AliasDef:
+            probe.offer(symbol.name, "typeAlias");
+            return;
+          default:
+            return;
+        }
+      }
+      case Collect.ENode.GenericTypeParameterSymbol:
+        probe.offer(symbol.name, "typeParameter");
+        return;
+      case Collect.ENode.VariableSymbol:
+        if (position === "expression") {
+          probe.offer(
+            symbol.name,
+            symbol.comptime || symbol.mutability === EVariableMutability.Const
+              ? "constant"
+              : "variable"
+          );
+        }
+        return;
+      default:
+        return;
+    }
+  }
+
+  /**
+   * The members `receiver.` has: the same receivers, in the same order, as
+   * resolveMemberAccess resolves a name on, and from the same tables.
+   */
+  private completeMembers(
+    receiverId: Semantic.ExprId,
+    position: CompletionPosition
+  ): CompletionResult {
+    const probe = this.completionProbe;
+    assert(probe !== null);
+    let [expr, exprId] = this.normalizeTypeDefValueExpr(receiverId, null);
+    if (expr.variant === Semantic.ENode.DatatypeAsValueExpr) {
+      this.offerTypeValueMembers(expr.type, position);
+      return probe.result(position);
+    }
+    if (position === "type") {
+      // Only a type value has members that are types.
+      return probe.result(position);
+    }
+
+    const preUnwrap = this.typeDefOf(expr.type);
+    if (preUnwrap.variant === Semantic.ENode.ReactiveDatatype) {
+      const inner = this.typeDefOf(preUnwrap.wrappedType);
+      if (inner.variant === Semantic.ENode.DynamicArrayDatatype) {
+        for (const name of REACTIVE_ARRAY_MEMBERS) {
+          probe.offer(name, name === LENGTH_MEMBER ? "field" : "method");
+        }
+        return probe.result(position);
+      }
+    }
+
+    exprId = this.unwrapReactiveOrComputedIfPossible(exprId);
+    [expr, exprId] = this.narrowUnionReceiver(exprId, null);
+    if (expr.variant === Semantic.ENode.DatatypeAsValueExpr) {
+      this.offerTypeValueMembers(expr.type, position);
+      return probe.result(position);
+    }
+    if (this.contextVariableBehind(exprId) !== null) {
+      probe.offer(CONTEXT_CLONE_CALL, "method");
+    }
+    const exprType = this.typeDefOf(expr.type);
+    if (exprType.variant === Semantic.ENode.DeepDatatype) {
+      const cloned = this.typeDefOf(exprType.clonedType);
+      assert(cloned.variant === Semantic.ENode.StructDatatype);
+      this.offerStructFields(cloned);
+    } else if (exprType.variant === Semantic.ENode.StructDatatype) {
+      this.offerStructFields(exprType);
+      this.offerStructScope(exprType, "value");
+    } else if (
+      exprType.variant === Semantic.ENode.PrimitiveDatatype &&
+      exprType.primitive === EPrimitive.str
+    ) {
+      probe.offer(LENGTH_MEMBER, "field", () => "int");
+      for (const name of this.strMethodTable().keys()) {
+        probe.offer(name, "method");
+      }
+    } else if (exprType.variant === Semantic.ENode.DynamicArrayDatatype) {
+      for (const name of DYNAMIC_ARRAY_MEMBERS) {
+        probe.offer(name, name === LENGTH_MEMBER ? "field" : "method");
+      }
+      this.offerArrayExtensions(() => true);
+    } else if (exprType.variant === Semantic.ENode.FixedArrayDatatype) {
+      probe.offer(LENGTH_MEMBER, "field", () => "int");
+      // What tryResolveArrayExtensionCall accepts on a fixed array.
+      this.offerArrayExtensions(
+        (name, extensionId) =>
+          Semantic.tryFindBuiltinSymbolByName(
+            this.sr,
+            `array.fixedArray${name.charAt(0).toUpperCase()}${name.slice(1)}`,
+            null
+          ) !== null ||
+          this.arrayMethodReceiverGenericIndex(extensionId) !== null ||
+          this.arrayMethodHasFixedArrayForm(extensionId)
+      );
+    } else if (exprType.variant === Semantic.ENode.TupleDatatype) {
+      probe.offer(LENGTH_MEMBER, "field", () => "int");
+    } else if (
+      exprType.variant === Semantic.ENode.NamespaceDatatype ||
+      exprType.variant === Semantic.ENode.EnumDatatype ||
+      exprType.variant === Semantic.ENode.ParameterPackDatatype
+    ) {
+      this.offerTypeValueMembers(expr.type, position);
+    } else if (
+      exprType.variant === Semantic.ENode.UntaggedUnionDatatype ||
+      exprType.variant === Semantic.ENode.TaggedUnionDatatype
+    ) {
+      // Across a union: every variant must be a struct, and a member any
+      // of them has can be accessed (resolveUnionMemberAccess).
+      const { variants } = this.unionDispatchVariants(exprId);
+      const structs = variants.map((v) => this.typeDefOf(v.resolvedType));
+      if (structs.every((s) => s.variant === Semantic.ENode.StructDatatype)) {
+        for (const struct of structs) {
+          assert(struct.variant === Semantic.ENode.StructDatatype);
+          this.offerStructFields(struct);
+          this.offerStructScope(struct, "union");
+        }
+      }
+    }
+    probe.offer(TO_STRING_MEMBER, "method");
+    return probe.result(position);
+  }
+
+  private offerStructFields(struct: Semantic.StructDatatypeDef) {
+    const probe = this.completionProbe;
+    assert(probe !== null);
+    for (const memberId of struct.members) {
+      const member = this.sr.symbolNodes.get(memberId);
+      assert(member.variant === Semantic.ENode.VariableSymbol);
+      probe.offer(member.name, "field", () =>
+        member.type ? Semantic.serializeTypeUse(this.sr, member.type) : null
+      );
+    }
+  }
+
+  /**
+   * A struct's methods and nested types, as resolveMemberAccessInStruct
+   * takes them: instance methods on a value, static methods and nested
+   * types on the type, fields and instance methods across a union.
+   */
+  private offerStructScope(
+    struct: Semantic.StructDatatypeDef,
+    access: "value" | "type" | "union"
+  ) {
+    const probe = this.completionProbe;
+    assert(probe !== null);
+    if (struct.originalCollectedDefinition === (-1 as Collect.TypeDefId)) {
+      return;
+    }
+    const collected = this.sr.cc.typeDefNodes.get(
+      struct.originalCollectedDefinition
+    );
+    assert(collected.variant === Collect.ENode.StructTypeDef);
+    const scope = this.sr.cc.scopeNodes.get(collected.lexicalScope);
+    assert(scope.variant === Collect.ENode.StructLexicalScope);
+    for (const symbolId of scope.symbols) {
+      const symbol = this.sr.cc.symbolNodes.get(symbolId);
+      if (symbol.variant === Collect.ENode.FunctionOverloadGroupSymbol) {
+        const wantStatic = access === "type";
+        const fits = [...symbol.overloads].some((overloadId) => {
+          const overload = this.sr.cc.symbolNodes.get(overloadId);
+          assert(overload.variant === Collect.ENode.FunctionSymbol);
+          return overload.staticMethod === wantStatic;
+        });
+        if (fits) {
+          probe.offer(symbol.name, "method");
+        }
+      } else if (
+        symbol.variant === Collect.ENode.TypeDefSymbol &&
+        access === "type"
+      ) {
+        this.offerCollectedSymbol(symbol, "type");
+      }
+    }
+  }
+
+  /** The `array` namespace's functions, as calls on an array value. */
+  private offerArrayExtensions(
+    accepts: (name: string, extensionId: Collect.SymbolId) => boolean
+  ) {
+    const probe = this.completionProbe;
+    assert(probe !== null);
+    const arrayNs = Semantic.tryFindBuiltinSymbolByName(this.sr, "array", null);
+    if (arrayNs === null) {
+      return;
+    }
+    const symbol = this.sr.cc.symbolNodes.get(arrayNs);
+    if (symbol.variant !== Collect.ENode.TypeDefSymbol) {
+      return;
+    }
+    const ns = this.sr.cc.typeDefNodes.get(symbol.typeDef);
+    if (ns.variant !== Collect.ENode.NamespaceTypeDef) {
+      return;
+    }
+    const instance = this.sr.cc.nsSharedInstances.get(ns.sharedInstance);
+    assert(instance.variant === Collect.ENode.NamespaceSharedInstance);
+    for (const scopeId of instance.namespaceScopes) {
+      const scope = this.sr.cc.scopeNodes.get(scopeId);
+      assert(scope.variant === Collect.ENode.NamespaceScope);
+      for (const memberId of scope.symbols) {
+        const member = this.sr.cc.symbolNodes.get(memberId);
+        if (
+          member.variant !== Collect.ENode.FunctionOverloadGroupSymbol ||
+          ARRAY_BUILTIN_METHODS.has(member.name) ||
+          probe.full
+        ) {
+          continue;
+        }
+        // tryResolveArrayExtensionCall goes by name, as here.
+        const extensionId = Semantic.tryFindBuiltinSymbolByName(
+          this.sr,
+          `array.${member.name}`,
+          null
+        );
+        if (extensionId !== null && accepts(member.name, extensionId)) {
+          probe.offer(member.name, "method");
+        }
+      }
+    }
+  }
+
+  /**
+   * What a type value `T.` has: the member table's entries for its kind of
+   * type, the reflection calls, and what the type itself declares (static
+   * methods and nested types, enum values, union tags, namespace members).
+   */
+  private offerTypeValueMembers(
+    typeUseId: Semantic.TypeUseId,
+    position: CompletionPosition
+  ) {
+    const probe = this.completionProbe;
+    assert(probe !== null);
+    const def = this.typeDefOf(typeUseId);
+    if (def.variant === Semantic.ENode.DeepDatatype) {
+      this.offerTypeValueMembers(def.clonedType, position);
+      return;
+    }
+    if (def.variant === Semantic.ENode.NamespaceDatatype) {
+      this.offerNamespaceMembers(def, position);
+      return;
+    }
+    if (def.variant === Semantic.ENode.StructDatatype) {
+      this.offerStructScope(def, "type");
+    }
+    if (position === "type") {
+      return;
+    }
+    if (def.variant === Semantic.ENode.EnumDatatype) {
+      for (const value of def.values) {
+        probe.offer(value.name, "enumMember", () => def.name);
+      }
+    }
+    if (def.variant === Semantic.ENode.TaggedUnionDatatype) {
+      for (const member of def.members) {
+        probe.offer(member.tag, "enumMember");
+      }
+    }
+    for (const [name, entries] of this.typeValueMemberTable()) {
+      if (entries.some((entry) => (entry.listedOn ?? entry.appliesTo)(def))) {
+        probe.offer(name, "constant");
+      }
+    }
+    for (const name of TYPE_REFLECTION_CALLS) {
+      probe.offer(name, "method");
+    }
+  }
+
+  /** A namespace's members, as resolveMemberAccess finds them by name. */
+  private offerNamespaceMembers(
+    namespace: Semantic.NamespaceDatatypeDef,
+    position: CompletionPosition
+  ) {
+    const probe = this.completionProbe;
+    assert(probe !== null);
+    const collected = this.sr.cc.typeDefNodes.get(namespace.collectedNamespace);
+    assert(collected.variant === Collect.ENode.NamespaceTypeDef);
+    const instance = this.sr.cc.nsSharedInstances.get(collected.sharedInstance);
+    assert(instance.variant === Collect.ENode.NamespaceSharedInstance);
+    for (const scopeId of instance.namespaceScopes) {
+      const scope = this.sr.cc.scopeNodes.get(scopeId);
+      assert(scope.variant === Collect.ENode.NamespaceScope);
+      for (const symbolId of scope.symbols) {
+        this.offerCollectedSymbol(this.sr.cc.symbolNodes.get(symbolId), position);
+      }
+    }
+    if (position === "type") {
+      return;
+    }
+    // Unscoped enum values, after everything declared under its own name.
+    for (const scopeId of instance.namespaceScopes) {
+      const scope = this.sr.cc.scopeNodes.get(scopeId);
+      assert(scope.variant === Collect.ENode.NamespaceScope);
+      for (const symbolId of scope.symbols) {
+        const symbol = this.sr.cc.symbolNodes.get(symbolId);
+        if (symbol.variant !== Collect.ENode.TypeDefSymbol) {
+          continue;
+        }
+        const typedef = this.sr.cc.typeDefNodes.get(symbol.typeDef);
+        if (typedef.variant !== Collect.ENode.EnumTypeDef || !typedef.unscoped) {
+          continue;
+        }
+        const enumDef = this.sr.typeDefNodes.get(
+          this.elaborateEnum(symbol.typeDef)
+        );
+        assert(enumDef.variant === Semantic.ENode.EnumDatatype);
+        for (const value of enumDef.values) {
+          probe.offer(value.name, "enumMember", () => enumDef.name);
+        }
+      }
+    }
+  }
+
+  /**
+   * A union receiver narrowed by the constraints in force, as symbolValue
+   * narrows a name: so that e.g. `props.ref.id` works when `props.ref is not
+   * null` was checked in an enclosing &&. Anything else comes back as is.
+   */
+  narrowUnionReceiver(
+    exprId: Semantic.ExprId,
+    sourceloc: SourceLoc
+  ): [Semantic.Expression, Semantic.ExprId] {
+    let expr = this.sr.exprNodes.get(exprId);
+    const preNarrowTypeDef = this.sr.typeDefNodes.get(
+      this.sr.typeUseNodes.get(this.sr.e.resolveAlias(expr.type)).type
+    );
+    if (
+      preNarrowTypeDef.variant === Semantic.ENode.UntaggedUnionDatatype ||
+      preNarrowTypeDef.variant === Semantic.ENode.TaggedUnionDatatype
+    ) {
+      const members =
+        preNarrowTypeDef.variant === Semantic.ENode.UntaggedUnionDatatype
+          ? preNarrowTypeDef.members.map((m) => this.sr.e.resolveAlias(m))
+          : preNarrowTypeDef.members.map((m) =>
+              this.sr.e.resolveAlias(m.type)
+            );
+      const narrowing = Conversion.typeNarrowing(this.sr);
+      narrowing.addVariants(members);
+      narrowing.constrainFromConstraints(
+        this.currentContext.constraints,
+        exprId
+      );
+      const singleTag = Conversion.narrowedSingleTag(
+        members,
+        narrowing.possibleVariants
+      );
+      if (singleTag !== null) {
+        const tag = members.findIndex(
+          (m) => m === [...narrowing.possibleVariants][0]
+        );
+        assert(tag !== -1);
+        exprId = this.sr.b.addExpr(this.sr, {
+          variant: Semantic.ENode.UnionToValueCastExpr,
+          instanceIds: [],
+          expr: exprId,
+          tag: tag,
+          isTemporary: false,
+          canBeUnwrappedForLHS: true,
+          sourceloc: sourceloc,
+          type: [...narrowing.possibleVariants][0],
+          flow: expr.flow,
+          writes: expr.writes,
+        })[1];
+        expr = this.sr.exprNodes.get(exprId);
+      } else if (
+        Conversion.narrowsToSubset(members, narrowing.possibleVariants)
+      ) {
+        const newUnion = this.sr.b.untaggedUnionTypeUse(
+          [...narrowing.possibleVariants],
+          sourceloc
+        );
+        exprId = this.sr.b.addExpr(this.sr, {
+          variant: Semantic.ENode.UnionToUnionCastExpr,
+          instanceIds: [],
+          expr: exprId,
+          castComesFromNarrowingAndMayBeUnwrapped: true,
+          isTemporary: false,
+          sourceloc: sourceloc,
+          type: newUnion,
+          flow: expr.flow,
+          writes: expr.writes,
+        })[1];
+        expr = this.sr.exprNodes.get(exprId);
+      }
+    }
+    return [expr, exprId];
+  }
+
   resolveMemberAccess(
     exprId: Semantic.ExprId,
     name: string,
@@ -13733,6 +15358,9 @@ export class SemanticElaborator {
     // Inference.directCallee). Only a method accessed across a union cares.
     isDirectCallee = false
   ): [Semantic.Expression, Semantic.ExprId] {
+    if (this.isCompletionPlaceholder(name)) {
+      throw this.completeMembers(exprId, "expression");
+    }
     let expr: Semantic.Expression;
     [expr, exprId] = this.normalizeTypeDefValueExpr(exprId, sourceloc);
 
@@ -13777,269 +15405,35 @@ export class SemanticElaborator {
       );
       const resolvedTypeDef = this.sr.typeDefNodes.get(resolvedTypeUse.type);
 
-      if (name === "prettyName") {
-        return this.sr.b.literal(
-          Semantic.serializeTypeUse(this.sr, expr.type),
-          sourceloc
-        );
-      }
-      if (name === "mangledName") {
-        const name = Semantic.mangleTypeUse(this.sr, expr.type);
-        return this.sr.b.literal(
-          name.wasMangled ? "_H" + name.name : name.name,
-          sourceloc
-        );
-      }
-      if (name === "fingerprint") {
-        const fingerprint = computeTypeUseFingerprint(this.sr, expr.type);
-        return this.sr.b.literalValue(
-          {
-            type: EPrimitive.int,
-            unit: null,
-            value: fingerprintToHazeInt(fingerprint),
-          },
-          sourceloc
-        );
-      }
-      if (name === "category") {
-        const typeCategoryEnumTypeId =
-          this.ensureMetaTypeCategoryEnumType(sourceloc);
-        return this.sr.b.literalValue(
-          {
-            type: "enum",
-            enumType: typeCategoryEnumTypeId,
-            valueName: this.getDatatypeCategoryName(resolvedTypeDef),
-          },
-          sourceloc
-        );
-      }
-      if (name === "baseType") {
-        // For literal types, unwrap to their value type first
-        let innerTypeDefId = resolvedTypeUse.type;
-        if (resolvedTypeDef.variant === Semantic.ENode.LiteralDatatype) {
-          const innerTypeUse = this.sr.typeUseNodes.get(
-            this.sr.e.resolveAlias(resolvedTypeDef.type)
-          );
-          innerTypeDefId = innerTypeUse.type;
-        }
-        const innerTypeDef = this.sr.typeDefNodes.get(innerTypeDefId);
-        const defaultMutability =
-          innerTypeDef.variant === Semantic.ENode.PrimitiveDatatype
-            ? EDatatypeMutability.Const
-            : EDatatypeMutability.Default;
-        // Strip all modifiers: default mutability, no inline
-        const baseTypeUseId = makeTypeUse(
-          this.sr,
-          innerTypeDefId,
-          defaultMutability,
-          EStorageClass.Value,
-          sourceloc
-        )[1];
-        return this.sr.b.datatypeUseAsValue(baseTypeUseId, sourceloc);
-      }
-      if (name === "isConst") {
-        return this.sr.b.literal(
-          resolvedTypeUse.mutability === EDatatypeMutability.Const,
-          sourceloc
-        );
-      }
-      if (name === "isMut") {
-        return this.sr.b.literal(
-          resolvedTypeUse.mutability === EDatatypeMutability.Mut,
-          sourceloc
-        );
-      }
-      if (name === "isRef") {
-        return this.sr.b.literal(
-          resolvedTypeUse.storage === EStorageClass.Ref,
-          sourceloc
-        );
-      }
-      if (name === "isStackref") {
-        return this.sr.b.literal(
-          resolvedTypeUse.storage === EStorageClass.Stackref,
-          sourceloc
-        );
-      }
-      if (name === "isValue") {
-        return this.sr.b.literal(
-          resolvedTypeUse.storage === EStorageClass.Value,
-          sourceloc
-        );
-      }
-      // An opaque struct keeps its inside to itself: generic code (the
-      // serializers) asks before walking it (S0-19).
-      if (name === "isOpaque") {
-        return this.sr.b.literal(
-          this.structOrDeepClone(resolvedTypeDef)?.opaque === true,
-          sourceloc
-        );
-      }
-      // The crossing rule as a query (docs/async-decisions.md S5-1, S5-3,
-      // C278): generic code that hands values to another thread asks first.
-      if (name === "crossesThreads") {
-        return this.sr.b.literal(
-          Crossing.crosses(this.sr, expr.type),
-          sourceloc
-        );
-      }
-      if (name === "isAtomic") {
-        return this.sr.b.literal(this.isAtomicType(expr.type), sourceloc);
-      }
-      // No stack reference anywhere in it: what an escaping closure, and so a
-      // task, may hold (C264).
-      if (name === "capturableByTask") {
-        return this.sr.b.literal(
-          Crossing.capturableByTask(this.sr, expr.type),
-          sourceloc
-        );
-      }
-      if (name === "withoutConst") {
-        const newMutability =
-          resolvedTypeUse.mutability === EDatatypeMutability.Const
-            ? EDatatypeMutability.Default
-            : resolvedTypeUse.mutability;
-        const newTypeUseId = makeTypeUse(
-          this.sr,
-          resolvedTypeUse.type,
-          newMutability,
-          resolvedTypeUse.storage,
-          sourceloc
-        )[1];
-        return this.sr.b.datatypeUseAsValue(newTypeUseId, sourceloc);
-      }
-      if (name === "withoutMut") {
-        const newMutability =
-          resolvedTypeUse.mutability === EDatatypeMutability.Mut
-            ? EDatatypeMutability.Default
-            : resolvedTypeUse.mutability;
-        const newTypeUseId = makeTypeUse(
-          this.sr,
-          resolvedTypeUse.type,
-          newMutability,
-          resolvedTypeUse.storage,
-          sourceloc
-        )[1];
-        return this.sr.b.datatypeUseAsValue(newTypeUseId, sourceloc);
-      }
-      if (name === "valueType") {
-        // The value form of a struct type, through any alias/modifier chain
-        // (`type Bar = mut ref Foo; Bar.valueType == Foo`). Only exists on
-        // struct types. Note this bypasses a `ref struct`'s always-ref default
-        // deliberately: it is the one sanctioned way to name such a value
-        // (compiler-internal uses like building a Deep<T> in place).
-        if (resolvedTypeDef.variant !== Semantic.ENode.StructDatatype) {
-          throw new CompilerError(
-            `'.valueType' only exists on struct types, but '${Semantic.serializeTypeUse(this.sr, expr.type)}' is not a struct`,
+      // Members every type value has under a concrete name (the member
+      // table); a name the table has for other kinds of types falls through
+      // to the members the type itself declares, below.
+      for (const member of this.typeValueMemberTable().get(name) ?? []) {
+        if (member.appliesTo(resolvedTypeDef)) {
+          return member.resolve({
+            expr,
+            resolvedTypeUse,
+            resolvedTypeDef,
+            generics,
             sourceloc,
-            HazeErrorCode.ValueTypeOnNonStruct
-          );
+          });
         }
-        const newTypeUseId = this.sr.b.addTypeInstance<Semantic.TypeUse>(
-          this.sr,
-          {
-            type: resolvedTypeUse.type,
-            mutability: EDatatypeMutability.Default,
-            storage: EStorageClass.Value,
-            sourceloc: sourceloc,
-          }
-        )[1];
-        return this.sr.b.datatypeUseAsValue(newTypeUseId, sourceloc);
       }
-      if (name === "isNoDiscard") {
-        const isNoDiscard =
-          resolvedTypeDef.variant === Semantic.ENode.TaggedUnionDatatype
-            ? resolvedTypeDef.nodiscard
-            : false;
-        return this.sr.b.literal(isNoDiscard, sourceloc);
-      }
-      if (name === "withoutNoDiscard") {
-        if (
-          resolvedTypeDef.variant === Semantic.ENode.TaggedUnionDatatype &&
-          resolvedTypeDef.nodiscard
-        ) {
-          // Get or create the same tagged union without the nodiscard flag
-          const nonNodiscardTypeUseId = this.sr.b.taggedUnionTypeUse(
-            resolvedTypeDef.members,
-            false,
-            sourceloc
-          );
-          const nonNodiscardTypeDefId = this.sr.typeUseNodes.get(
-            nonNodiscardTypeUseId
-          ).type;
-          const newTypeUseId = makeTypeUse(
-            this.sr,
-            nonNodiscardTypeDefId,
-            resolvedTypeUse.mutability,
-            resolvedTypeUse.storage,
-            sourceloc
-          )[1];
-          return this.sr.b.datatypeUseAsValue(newTypeUseId, sourceloc);
-        }
-        // Not nodiscard — return the resolved type unchanged
-        return this.sr.b.datatypeUseAsValue(
-          this.sr.e.resolveAlias(expr.type),
-          sourceloc
-        );
-      }
-
-      if (
-        name === "elementType" &&
-        (resolvedTypeDef.variant === Semantic.ENode.DynamicArrayDatatype ||
-          resolvedTypeDef.variant === Semantic.ENode.FixedArrayDatatype)
-      ) {
-        return this.sr.b.datatypeUseAsValue(
-          resolvedTypeDef.datatype,
-          sourceloc
-        );
-      }
-
-      if (
-        name === "length" &&
-        resolvedTypeDef.variant === Semantic.ENode.FixedArrayDatatype
-      ) {
-        return this.sr.b.literalValue(
-          {
-            type: EPrimitive.int,
-            unit: null,
-            value: resolvedTypeDef.length,
-          },
+      if (resolvedTypeDef.variant === Semantic.ENode.TupleDatatype) {
+        return this.tupleTypeMember(
+          resolvedTypeDef,
+          expr.type,
+          name,
           sourceloc
         );
       }
 
       if (resolvedTypeDef.variant === Semantic.ENode.ParameterPackDatatype) {
-        if (name === "length") {
-          if (resolvedTypeDef.parameters === null) {
-            throw new CompilerError(
-              "Parameter Pack is not substituted yet and does not have enough context to know its length",
-              sourceloc,
-              HazeErrorCode.ParameterPackNotSubstitutedYetAndDoesNot
-            );
-          }
-          return this.sr.b.literalValue(
-            {
-              type: EPrimitive.int,
-              unit: null,
-              value: BigInt(resolvedTypeDef.parameters.length),
-            },
-            sourceloc
-          );
-        }
         throw new CompilerError(
           `Parameter Pack does not have a member named '${name}'`,
           sourceloc,
           HazeErrorCode.ParameterPackDoesNotHaveMemberNamed
         );
-      }
-
-      if (resolvedTypeDef.variant === Semantic.ENode.LiteralDatatype) {
-        if (name === "literalValue") {
-          return this.sr.b.literalValue(
-            resolvedTypeDef.literalValue,
-            sourceloc
-          );
-        }
       }
 
       if (resolvedTypeDef.variant === Semantic.ENode.DeepDatatype) {
@@ -14056,54 +15450,6 @@ export class SemanticElaborator {
       }
 
       if (resolvedTypeDef.variant === Semantic.ENode.StructDatatype) {
-        if (name === "fields") {
-          // We need this to be able to iterate over rx.Deep<> values at compile time
-          // if (resolvedTypeDef.reactiveClone) {
-          //   throw new CompilerError(
-          //     `Datatype ${Semantic.serializeTypeUse(this.sr, expr.type)} does not support '.fields' reflection`,
-          //     sourceloc
-          //   );
-          // }
-
-          const metaFieldType = this.ensureMetaFieldStructType(sourceloc);
-          const reflectedFields: Semantic.ExprId[] = [];
-
-          for (const memberId of resolvedTypeDef.members) {
-            const member = this.sr.symbolNodes.get(memberId);
-            assert(member.variant === Semantic.ENode.VariableSymbol);
-
-            const fieldNameExprId = this.sr.b.literal(
-              member.name,
-              sourceloc
-            )[1];
-            const fieldExprId = this.sr.b.structLiteral(
-              metaFieldType,
-              [{ name: "name", value: fieldNameExprId }],
-              this.inFunction,
-              null,
-              sourceloc
-            )[1];
-            reflectedFields.push(fieldExprId);
-          }
-
-          const reflectedType = makeStackArrayDatatypeAvailable(
-            this.sr,
-            metaFieldType,
-            BigInt(reflectedFields.length),
-            EDatatypeMutability.Const,
-            EStorageClass.Value,
-            sourceloc
-          );
-
-          return this.sr.b.arrayLiteral(
-            reflectedType,
-            reflectedFields,
-            this.inFunction,
-            null,
-            sourceloc
-          );
-        }
-
         const result = this.resolveMemberAccessInStruct(
           exprId,
           name,
@@ -14142,85 +15488,12 @@ export class SemanticElaborator {
         );
       }
 
-      if (resolvedTypeDef.variant === Semantic.ENode.PrimitiveDatatype) {
-        const result = this.elaboratePrimitiveDatatypeMemberAccess(
-          resolvedTypeUse.type,
-          name,
-          sourceloc
-        );
-        if (result) {
-          return result;
-        }
-      }
-
-      if (
-        resolvedTypeDef.variant === Semantic.ENode.UntaggedUnionDatatype &&
-        name === "variants"
-      ) {
-        const memberExprs = resolvedTypeDef.members.map(
-          (typeUseId) => this.sr.b.datatypeUseAsValue(typeUseId, sourceloc)[1]
-        );
-        const elemType = this.ensureMetaTypeValueType(sourceloc);
-        const arrayType = makeStackArrayDatatypeAvailable(
-          this.sr,
-          elemType,
-          BigInt(memberExprs.length),
-          EDatatypeMutability.Const,
-          EStorageClass.Value,
-          sourceloc
-        );
-        return this.sr.b.arrayLiteral(
-          arrayType,
-          memberExprs,
-          this.inFunction,
-          null,
-          sourceloc
-        );
-      }
-
       if (resolvedTypeDef.variant === Semantic.ENode.TaggedUnionDatatype) {
         if (generics.length !== 0) {
           throw new CompilerError(
             `Unions cannot take generic arguments`,
             sourceloc,
             HazeErrorCode.UnionsCannotTakeGenericArguments
-          );
-        }
-
-        if (name === "variants") {
-          const metaTaggedMemberType =
-            this.ensureMetaTaggedMemberStructType(sourceloc);
-          const memberExprs = resolvedTypeDef.members.map((member) => {
-            const tagExprId = this.sr.b.literal(member.tag, sourceloc)[1];
-            const typeExprId = this.sr.b.datatypeUseAsValue(
-              member.type,
-              sourceloc
-            )[1];
-            return this.sr.b.structLiteral(
-              metaTaggedMemberType,
-              [
-                { name: "tag", value: tagExprId },
-                { name: "type", value: typeExprId },
-              ],
-              this.inFunction,
-              null,
-              sourceloc
-            )[1];
-          });
-          const arrayType = makeStackArrayDatatypeAvailable(
-            this.sr,
-            metaTaggedMemberType,
-            BigInt(memberExprs.length),
-            EDatatypeMutability.Const,
-            EStorageClass.Value,
-            sourceloc
-          );
-          return this.sr.b.arrayLiteral(
-            arrayType,
-            memberExprs,
-            this.inFunction,
-            null,
-            sourceloc
           );
         }
 
@@ -14451,73 +15724,8 @@ export class SemanticElaborator {
     exprId = this.unwrapReactiveOrComputedIfPossible(exprId);
     expr = this.sr.exprNodes.get(exprId);
 
-    // Apply constraint-based narrowing for union types after reactive unwrap.
-    // This mirrors the narrowing done in symbolValue so that e.g. `props.ref.id`
-    // works correctly when `props.ref is not null` was checked in an enclosing &&.
-    {
-      const preNarrowTypeDef = this.sr.typeDefNodes.get(
-        this.sr.typeUseNodes.get(this.sr.e.resolveAlias(expr.type)).type
-      );
-      if (
-        preNarrowTypeDef.variant === Semantic.ENode.UntaggedUnionDatatype ||
-        preNarrowTypeDef.variant === Semantic.ENode.TaggedUnionDatatype
-      ) {
-        const members =
-          preNarrowTypeDef.variant === Semantic.ENode.UntaggedUnionDatatype
-            ? preNarrowTypeDef.members.map((m) => this.sr.e.resolveAlias(m))
-            : preNarrowTypeDef.members.map((m) =>
-                this.sr.e.resolveAlias(m.type)
-              );
-        const narrowing = Conversion.typeNarrowing(this.sr);
-        narrowing.addVariants(members);
-        narrowing.constrainFromConstraints(
-          this.currentContext.constraints,
-          exprId
-        );
-        const singleTag = Conversion.narrowedSingleTag(
-          members,
-          narrowing.possibleVariants
-        );
-        if (singleTag !== null) {
-          const tag = members.findIndex(
-            (m) => m === [...narrowing.possibleVariants][0]
-          );
-          assert(tag !== -1);
-          exprId = this.sr.b.addExpr(this.sr, {
-            variant: Semantic.ENode.UnionToValueCastExpr,
-            instanceIds: [],
-            expr: exprId,
-            tag: tag,
-            isTemporary: false,
-            canBeUnwrappedForLHS: true,
-            sourceloc: sourceloc,
-            type: [...narrowing.possibleVariants][0],
-            flow: expr.flow,
-            writes: expr.writes,
-          })[1];
-          expr = this.sr.exprNodes.get(exprId);
-        } else if (
-          Conversion.narrowsToSubset(members, narrowing.possibleVariants)
-        ) {
-          const newUnion = this.sr.b.untaggedUnionTypeUse(
-            [...narrowing.possibleVariants],
-            sourceloc
-          );
-          exprId = this.sr.b.addExpr(this.sr, {
-            variant: Semantic.ENode.UnionToUnionCastExpr,
-            instanceIds: [],
-            expr: exprId,
-            castComesFromNarrowingAndMayBeUnwrapped: true,
-            isTemporary: false,
-            sourceloc: sourceloc,
-            type: newUnion,
-            flow: expr.flow,
-            writes: expr.writes,
-          })[1];
-          expr = this.sr.exprNodes.get(exprId);
-        }
-      }
-    }
+    // Constraint-based narrowing for union types after reactive unwrap.
+    [expr, exprId] = this.narrowUnionReceiver(exprId, sourceloc);
 
     const exprTypeUse = this.sr.typeUseNodes.get(expr.type);
     const resolvedExprTypeUse = this.sr.typeUseNodes.get(
@@ -14525,7 +15733,7 @@ export class SemanticElaborator {
     );
     const exprType = this.sr.typeDefNodes.get(resolvedExprTypeUse.type);
 
-    if (name === "toString") {
+    if (name === TO_STRING_MEMBER) {
       return this.generateToStringMethod(exprId, sourceloc);
     }
 
@@ -14578,7 +15786,7 @@ export class SemanticElaborator {
       exprType.variant === Semantic.ENode.PrimitiveDatatype &&
       exprType.primitive === EPrimitive.str
     ) {
-      if (name === "length") {
+      if (name === LENGTH_MEMBER) {
         return this.sr.b.memberAccessRaw(
           exprId,
           "length",
@@ -14597,7 +15805,10 @@ export class SemanticElaborator {
           type: Semantic.TypeUseId;
         }[],
         returnType: Semantic.TypeUseId,
-        trailingCArgs: string[] = []
+        trailingCArgs: string[] = [],
+        // Haze source of the method body; by default it returns
+        // cFunction(this, parameters..., trailingCArgs...).
+        body?: string
       ) => {
         let [func, funcId] = [null, null] as [
           Semantic.FunctionSymbol | null,
@@ -14639,7 +15850,9 @@ export class SemanticElaborator {
             ...parameters.map((p) => p.name),
             ...trailingCArgs,
           ].join(", ");
-          const code = `__c__("return ${cFunction}(this${argList.length > 0 ? ", " + argList : ""});");`;
+          const code =
+            body ??
+            `__c__("return ${cFunction}(this${argList.length > 0 ? ", " + argList : ""});");`;
 
           [func, funcId] = this.sr.b.syntheticFunctionFromCode({
             functionTypeId: functionType,
@@ -14672,126 +15885,16 @@ export class SemanticElaborator {
         );
       };
 
-      if (name === "slice") {
+      const strMethod = this.strMethodTable().get(name);
+      if (strMethod !== undefined) {
+        const spec = strMethod(name, sourceloc);
         return provideBuiltinMethod(
-          "__hz_string_slice_",
-          "HZSTD_STRING_SLICE",
-          [
-            {
-              name: "start",
-              type: this.sr.b.optionalIntType(),
-            },
-            {
-              name: "end",
-              optional: true,
-              type: this.sr.b.optionalIntType(),
-            },
-          ],
-          this.sr.b.strType()
-        );
-      }
-      if (name === "startsWith") {
-        return provideBuiltinMethod(
-          "__hz_string_starts_with_",
-          "HZSTD_STRING_STARTS_WITH",
-          [
-            {
-              name: "search",
-              type: this.sr.b.strType(),
-            },
-            {
-              name: "position",
-              optional: true,
-              type: this.sr.b.optionalIntType(),
-            },
-          ],
-          this.sr.b.boolType()
-        );
-      }
-      if (name === "endsWith") {
-        return provideBuiltinMethod(
-          "__hz_string_ends_with_",
-          "HZSTD_STRING_ENDS_WITH",
-          [
-            {
-              name: "search",
-              type: this.sr.b.strType(),
-            },
-            {
-              name: "endPosition",
-              optional: true,
-              type: this.sr.b.optionalIntType(),
-            },
-          ],
-          this.sr.b.boolType()
-        );
-      }
-      if (name === "contains") {
-        return provideBuiltinMethod(
-          "__hz_string_contains_",
-          "HZSTD_STRING_CONTAINS",
-          [
-            {
-              name: "search",
-              type: this.sr.b.strType(),
-            },
-            {
-              name: "startIndex",
-              optional: true,
-              type: this.sr.b.intType(),
-            },
-          ],
-          this.sr.b.boolType()
-        );
-      }
-      if (name === "split") {
-        return provideBuiltinMethod(
-          "__hz_string_split_",
-          "HZSTD_STRING_SPLIT",
-          [
-            {
-              name: "separator",
-              type: this.sr.b.strType(),
-            },
-            {
-              name: "limit",
-              optional: true,
-              type: this.sr.b.optionalIntType(),
-            },
-          ],
-          makeDynamicArrayDatatypeAvailable(
-            this.sr,
-            this.sr.b.strType(),
-            EDatatypeMutability.Mut,
-            EStorageClass.Value,
-            sourceloc,
-            false
-          ),
-          ["hzstd_make_heap_allocator()"]
-        );
-      }
-      if (name === "trim") {
-        return provideBuiltinMethod(
-          "__hz_string_trim_",
-          "HZSTD_STRING_TRIM",
-          [],
-          this.sr.b.strType()
-        );
-      }
-      if (name === "trimStart") {
-        return provideBuiltinMethod(
-          "__hz_string_trim_start_",
-          "HZSTD_STRING_TRIM_START",
-          [],
-          this.sr.b.strType()
-        );
-      }
-      if (name === "trimEnd") {
-        return provideBuiltinMethod(
-          "__hz_string_trim_end_",
-          "HZSTD_STRING_TRIM_END",
-          [],
-          this.sr.b.strType()
+          spec.lowLevelFuncName,
+          spec.cFunction,
+          spec.parameters,
+          spec.returnType,
+          spec.trailingCArgs,
+          spec.body
         );
       }
 
@@ -14825,519 +15928,531 @@ export class SemanticElaborator {
         HazeErrorCode.DatatypeDoesNotHaveMemberNamed2
       );
     } else if (exprType.variant === Semantic.ENode.DynamicArrayDatatype) {
-      for (const fieldId of exprType.syntheticFields) {
-        const field = this.sr.symbolNodes.get(fieldId);
-        if (
-          field.variant === Semantic.ENode.VariableSymbol &&
-          field.name === "length" &&
-          name === "length"
-        ) {
-          return this.sr.b.memberAccessRaw(
+      const dynamicArrayMembers: Record<
+        DynamicArrayMember,
+        () => [Semantic.Expression, Semantic.ExprId] | null
+      > = {
+        length: () => {
+          for (const fieldId of exprType.syntheticFields) {
+            const field = this.sr.symbolNodes.get(fieldId);
+            if (
+              field.variant === Semantic.ENode.VariableSymbol &&
+              field.name === "length" &&
+              name === "length"
+            ) {
+              return this.sr.b.memberAccessRaw(
+                exprId,
+                "length",
+                this.sr.b.intType(),
+                true,
+                sourceloc
+              );
+            }
+          }
+          return null;
+        },
+        push: () => {
+            const funcname = `__hz_dynamic_array_push_${
+              Semantic.mangleTypeUse(this.sr, exprType.datatype).name
+            }`;
+
+            let [func, funcId] = [null, null] as [
+              Semantic.FunctionSymbol | null,
+              Semantic.SymbolId | null,
+            ];
+            if (this.sr.syntheticFunctions.has(funcname)) {
+              funcId = this.sr.syntheticFunctions.get(funcname)!;
+              assert(funcId);
+              const sym = this.sr.symbolNodes.get(funcId);
+              assert(sym.variant === Semantic.ENode.FunctionSymbol);
+              func = sym;
+            } else {
+              const functionType = makeRawFunctionDatatypeAvailable(this.sr, {
+                parameters: [
+                  {
+                    optional: false,
+                    type: exprType.datatype,
+                  },
+                ],
+                returnType: this.sr.b.voidType(),
+                requires: {
+                  final: true,
+                  pure: false,
+                  noreturn: false,
+                  noreturnIf: null,
+                },
+                sourceloc: sourceloc,
+                vararg: false,
+              });
+
+              const name = Semantic.mangleTypeUse(this.sr, exprType.datatype);
+              const code = `__c__("HZSTD_ARRAY_PUSH(this, ${
+                name.wasMangled ? "_H" + name.name : name.name
+              }, element);");`;
+
+              [func, funcId] = this.sr.b.syntheticFunctionFromCode({
+                functionTypeId: functionType,
+                parameterNames: ["element"],
+                funcname: funcname,
+                bodySourceCode: code,
+                currentScope: this.currentContext.currentScope,
+                sourceloc: sourceloc,
+                envType: {
+                  type: "method",
+                  thisExprType: makeTypeUse(
+                    this.sr,
+                    exprTypeUse.type,
+                    EDatatypeMutability.Mut,
+                    EStorageClass.Ref,
+                    sourceloc
+                  )[1],
+                },
+              });
+              this.sr.syntheticFunctions.set(funcname, funcId);
+            }
+
+            assert(func && funcId);
+
+            return this.sr.b.callableExpr(
+              funcId,
+              {
+                type: "method",
+                thisExprType: makeTypeUse(
+                  this.sr,
+                  exprTypeUse.type,
+                  EDatatypeMutability.Mut,
+                  EStorageClass.Ref,
+                  sourceloc
+                )[1],
+              },
+              {
+                type: "method",
+                thisExpr: exprId,
+              },
+              sourceloc
+            );
+        },
+        reserve: () => {
+            const funcname = `__hz_dynamic_array_reserve_${
+              Semantic.mangleTypeUse(this.sr, exprType.datatype).name
+            }`;
+
+            let [func, funcId] = [null, null] as [
+              Semantic.FunctionSymbol | null,
+              Semantic.SymbolId | null,
+            ];
+            if (this.sr.syntheticFunctions.has(funcname)) {
+              funcId = this.sr.syntheticFunctions.get(funcname)!;
+              assert(funcId);
+              const sym = this.sr.symbolNodes.get(funcId);
+              assert(sym.variant === Semantic.ENode.FunctionSymbol);
+              func = sym;
+            } else {
+              const functionType = makeRawFunctionDatatypeAvailable(this.sr, {
+                parameters: [
+                  {
+                    optional: false,
+                    type: this.sr.b.intType(),
+                  },
+                ],
+                returnType: this.sr.b.voidType(),
+                requires: {
+                  final: true,
+                  pure: false,
+                  noreturn: false,
+                  noreturnIf: null,
+                },
+                sourceloc: sourceloc,
+                vararg: false,
+              });
+
+              const code = `__c__("hzstd_dynamic_array_reserve(this, capacity);");`;
+
+              [func, funcId] = this.sr.b.syntheticFunctionFromCode({
+                functionTypeId: functionType,
+                parameterNames: ["capacity"],
+                funcname: funcname,
+                bodySourceCode: code,
+                currentScope: this.currentContext.currentScope,
+                sourceloc: sourceloc,
+                envType: {
+                  type: "method",
+                  thisExprType: makeTypeUse(
+                    this.sr,
+                    exprTypeUse.type,
+                    EDatatypeMutability.Mut,
+                    EStorageClass.Ref,
+                    sourceloc
+                  )[1],
+                },
+              });
+              this.sr.syntheticFunctions.set(funcname, funcId);
+            }
+
+            assert(func && funcId);
+
+            return this.sr.b.callableExpr(
+              funcId,
+              {
+                type: "method",
+                thisExprType: makeTypeUse(
+                  this.sr,
+                  exprTypeUse.type,
+                  EDatatypeMutability.Mut,
+                  EStorageClass.Ref,
+                  sourceloc
+                )[1],
+              },
+              {
+                type: "method",
+                thisExpr: exprId,
+              },
+              sourceloc
+            );
+        },
+          // array.insert(index, element) -- shift right, O(n) memmove.
+          // The counterpart to push() for the middle of the array; without it
+          // callers have to rebuild the whole array to add one element, which
+          // turns every line insertion in a text buffer into an O(document)
+          // copy.
+        insert: () => {
+            const funcname = `__hz_dynamic_array_insert_${
+              Semantic.mangleTypeUse(this.sr, exprType.datatype).name
+            }`;
+
+            let [func, funcId] = [null, null] as [
+              Semantic.FunctionSymbol | null,
+              Semantic.SymbolId | null,
+            ];
+            if (this.sr.syntheticFunctions.has(funcname)) {
+              funcId = this.sr.syntheticFunctions.get(funcname)!;
+              assert(funcId);
+              const sym = this.sr.symbolNodes.get(funcId);
+              assert(sym.variant === Semantic.ENode.FunctionSymbol);
+              func = sym;
+            } else {
+              const functionType = makeRawFunctionDatatypeAvailable(this.sr, {
+                parameters: [
+                  {
+                    optional: false,
+                    type: this.sr.b.intType(),
+                  },
+                  {
+                    optional: false,
+                    type: exprType.datatype,
+                  },
+                ],
+                returnType: this.sr.b.voidType(),
+                requires: {
+                  final: true,
+                  pure: false,
+                  noreturn: false,
+                  noreturnIf: null,
+                },
+                sourceloc: sourceloc,
+                vararg: false,
+              });
+
+              const name = Semantic.mangleTypeUse(this.sr, exprType.datatype);
+              const code = `__c__("HZSTD_ARRAY_INSERT(this, ${
+                name.wasMangled ? "_H" + name.name : name.name
+              }, index, element);");`;
+
+              [func, funcId] = this.sr.b.syntheticFunctionFromCode({
+                functionTypeId: functionType,
+                parameterNames: ["index", "element"],
+                funcname: funcname,
+                bodySourceCode: code,
+                currentScope: this.currentContext.currentScope,
+                sourceloc: sourceloc,
+                envType: {
+                  type: "method",
+                  thisExprType: makeTypeUse(
+                    this.sr,
+                    exprTypeUse.type,
+                    EDatatypeMutability.Mut,
+                    EStorageClass.Ref,
+                    sourceloc
+                  )[1],
+                },
+              });
+              this.sr.syntheticFunctions.set(funcname, funcId);
+            }
+
+            assert(func && funcId);
+
+            return this.sr.b.callableExpr(
+              funcId,
+              {
+                type: "method",
+                thisExprType: makeTypeUse(
+                  this.sr,
+                  exprTypeUse.type,
+                  EDatatypeMutability.Mut,
+                  EStorageClass.Ref,
+                  sourceloc
+                )[1],
+              },
+              {
+                type: "method",
+                thisExpr: exprId,
+              },
+              sourceloc
+            );
+        },
+          // array.remove(index) -- shift left, returns the removed element.
+        remove: () => {
+            const funcname = `__hz_dynamic_array_remove_${
+              Semantic.mangleTypeUse(this.sr, exprType.datatype).name
+            }`;
+
+            let [func, funcId] = [null, null] as [
+              Semantic.FunctionSymbol | null,
+              Semantic.SymbolId | null,
+            ];
+            if (this.sr.syntheticFunctions.has(funcname)) {
+              funcId = this.sr.syntheticFunctions.get(funcname)!;
+              assert(funcId);
+              const sym = this.sr.symbolNodes.get(funcId);
+              assert(sym.variant === Semantic.ENode.FunctionSymbol);
+              func = sym;
+            } else {
+              const functionType = makeRawFunctionDatatypeAvailable(this.sr, {
+                parameters: [
+                  {
+                    optional: false,
+                    type: this.sr.b.intType(),
+                  },
+                ],
+                returnType: exprType.datatype,
+                requires: {
+                  final: true,
+                  pure: false,
+                  noreturn: false,
+                  noreturnIf: null,
+                },
+                sourceloc: sourceloc,
+                vararg: false,
+              });
+
+              const name = Semantic.mangleTypeUse(this.sr, exprType.datatype);
+              const code = `__c__("return HZSTD_ARRAY_REMOVE(this, ${
+                name.wasMangled ? "_H" + name.name : name.name
+              }, index);");`;
+
+              [func, funcId] = this.sr.b.syntheticFunctionFromCode({
+                functionTypeId: functionType,
+                parameterNames: ["index"],
+                funcname: funcname,
+                bodySourceCode: code,
+                currentScope: this.currentContext.currentScope,
+                sourceloc: sourceloc,
+                envType: {
+                  type: "method",
+                  thisExprType: makeTypeUse(
+                    this.sr,
+                    exprTypeUse.type,
+                    EDatatypeMutability.Mut,
+                    EStorageClass.Ref,
+                    sourceloc
+                  )[1],
+                },
+              });
+              this.sr.syntheticFunctions.set(funcname, funcId);
+            }
+
+            assert(func && funcId);
+
+            return this.sr.b.callableExpr(
+              funcId,
+              {
+                type: "method",
+                thisExprType: makeTypeUse(
+                  this.sr,
+                  exprTypeUse.type,
+                  EDatatypeMutability.Mut,
+                  EStorageClass.Ref,
+                  sourceloc
+                )[1],
+              },
+              {
+                type: "method",
+                thisExpr: exprId,
+              },
+              sourceloc
+            );
+        },
+        pop: () => {
+            const funcname = `__hz_dynamic_array_pop_${
+              Semantic.mangleTypeUse(this.sr, exprType.datatype).name
+            }`;
+
+            let [func, funcId] = [null, null] as [
+              Semantic.FunctionSymbol | null,
+              Semantic.SymbolId | null,
+            ];
+            if (this.sr.syntheticFunctions.has(funcname)) {
+              funcId = this.sr.syntheticFunctions.get(funcname)!;
+              assert(funcId);
+              const sym = this.sr.symbolNodes.get(funcId);
+              assert(sym.variant === Semantic.ENode.FunctionSymbol);
+              func = sym;
+            } else {
+              const functionType = makeRawFunctionDatatypeAvailable(this.sr, {
+                parameters: [],
+                returnType: exprType.datatype,
+                requires: {
+                  final: true,
+                  pure: false,
+                  noreturn: false,
+                  noreturnIf: null,
+                },
+                sourceloc: sourceloc,
+                vararg: false,
+              });
+
+              const name = Semantic.mangleTypeUse(this.sr, exprType.datatype);
+              const code = `__c__("return HZSTD_ARRAY_POP(this, ${
+                name.wasMangled ? "_H" + name.name : name.name
+              });");`;
+
+              [func, funcId] = this.sr.b.syntheticFunctionFromCode({
+                functionTypeId: functionType,
+                parameterNames: [],
+                funcname: funcname,
+                bodySourceCode: code,
+                currentScope: this.currentContext.currentScope,
+                sourceloc: sourceloc,
+                envType: {
+                  type: "method",
+                  thisExprType: makeTypeUse(
+                    this.sr,
+                    exprTypeUse.type,
+                    EDatatypeMutability.Mut,
+                    EStorageClass.Ref,
+                    sourceloc
+                  )[1],
+                },
+              });
+              this.sr.syntheticFunctions.set(funcname, funcId);
+            }
+
+            assert(func && funcId);
+
+            return this.sr.b.callableExpr(
+              funcId,
+              {
+                type: "method",
+                thisExprType: makeTypeUse(
+                  this.sr,
+                  exprTypeUse.type,
+                  EDatatypeMutability.Mut,
+                  EStorageClass.Ref,
+                  sourceloc
+                )[1],
+              },
+              {
+                type: "method",
+                thisExpr: exprId,
+              },
+              sourceloc
+            );
+        },
+        clear: () => {
+            const funcname = `__hz_dynamic_array_clear_${
+              Semantic.mangleTypeUse(this.sr, exprType.datatype).name
+            }`;
+
+            let [func, funcId] = [null, null] as [
+              Semantic.FunctionSymbol | null,
+              Semantic.SymbolId | null,
+            ];
+            if (this.sr.syntheticFunctions.has(funcname)) {
+              funcId = this.sr.syntheticFunctions.get(funcname)!;
+              assert(funcId);
+              const sym = this.sr.symbolNodes.get(funcId);
+              assert(sym.variant === Semantic.ENode.FunctionSymbol);
+              func = sym;
+            } else {
+              const functionType = makeRawFunctionDatatypeAvailable(this.sr, {
+                parameters: [],
+                returnType: this.sr.b.voidType(),
+                requires: {
+                  final: true,
+                  pure: false,
+                  noreturn: false,
+                  noreturnIf: null,
+                },
+                sourceloc: sourceloc,
+                vararg: false,
+              });
+
+              const code = `__c__("hzstd_dynamic_array_clear(this);");`;
+
+              [func, funcId] = this.sr.b.syntheticFunctionFromCode({
+                functionTypeId: functionType,
+                parameterNames: [],
+                funcname: funcname,
+                bodySourceCode: code,
+                currentScope: this.currentContext.currentScope,
+                sourceloc: sourceloc,
+                envType: {
+                  type: "method",
+                  thisExprType: makeTypeUse(
+                    this.sr,
+                    exprTypeUse.type,
+                    EDatatypeMutability.Mut,
+                    EStorageClass.Ref,
+                    sourceloc
+                  )[1],
+                },
+              });
+              this.sr.syntheticFunctions.set(funcname, funcId);
+            }
+
+            assert(func && funcId);
+
+            return this.sr.b.callableExpr(
+              funcId,
+              {
+                type: "method",
+                thisExprType: makeTypeUse(
+                  this.sr,
+                  exprTypeUse.type,
+                  EDatatypeMutability.Mut,
+                  EStorageClass.Ref,
+                  sourceloc
+                )[1],
+              },
+              {
+                type: "method",
+                thisExpr: exprId,
+              },
+              sourceloc
+            );
+        },
+      };
+      // Everything but `length`, which reads like a field on every array.
+      if (name !== "length") {
+        // The mutators change the array's data, which only a `mut` reference
+        // can (C601, C602, C596).
+        if (DYNAMIC_ARRAY_MUTATORS.has(name)) {
+          this.assertMutableReference(expr.type, sourceloc);
+        }
+        if (exprType.atomic) {
+          return this.resolveMemberAccessOnAtomicArray(
             exprId,
-            "length",
-            this.sr.b.intType(),
-            true,
+            exprType,
+            name,
             sourceloc
           );
         }
       }
-
-      // The mutators change the array's data, which only a `mut` reference
-      // can (C601, C602, C596).
-      if (DYNAMIC_ARRAY_MUTATORS.has(name)) {
-        this.assertMutableReference(expr.type, sourceloc);
-      }
-
-      if (exprType.atomic) {
-        return this.resolveMemberAccessOnAtomicArray(
-          exprId,
-          exprType,
-          name,
-          sourceloc
-        );
-      }
-
-      if (name === "push") {
-        const funcname = `__hz_dynamic_array_push_${
-          Semantic.mangleTypeUse(this.sr, exprType.datatype).name
-        }`;
-
-        let [func, funcId] = [null, null] as [
-          Semantic.FunctionSymbol | null,
-          Semantic.SymbolId | null,
-        ];
-        if (this.sr.syntheticFunctions.has(funcname)) {
-          funcId = this.sr.syntheticFunctions.get(funcname)!;
-          assert(funcId);
-          const sym = this.sr.symbolNodes.get(funcId);
-          assert(sym.variant === Semantic.ENode.FunctionSymbol);
-          func = sym;
-        } else {
-          const functionType = makeRawFunctionDatatypeAvailable(this.sr, {
-            parameters: [
-              {
-                optional: false,
-                type: exprType.datatype,
-              },
-            ],
-            returnType: this.sr.b.voidType(),
-            requires: {
-              final: true,
-              pure: false,
-              noreturn: false,
-              noreturnIf: null,
-            },
-            sourceloc: sourceloc,
-            vararg: false,
-          });
-
-          const name = Semantic.mangleTypeUse(this.sr, exprType.datatype);
-          const code = `__c__("HZSTD_ARRAY_PUSH(this, ${
-            name.wasMangled ? "_H" + name.name : name.name
-          }, element);");`;
-
-          [func, funcId] = this.sr.b.syntheticFunctionFromCode({
-            functionTypeId: functionType,
-            parameterNames: ["element"],
-            funcname: funcname,
-            bodySourceCode: code,
-            currentScope: this.currentContext.currentScope,
-            sourceloc: sourceloc,
-            envType: {
-              type: "method",
-              thisExprType: makeTypeUse(
-                this.sr,
-                exprTypeUse.type,
-                EDatatypeMutability.Mut,
-                EStorageClass.Ref,
-                sourceloc
-              )[1],
-            },
-          });
-          this.sr.syntheticFunctions.set(funcname, funcId);
-        }
-
-        assert(func && funcId);
-
-        return this.sr.b.callableExpr(
-          funcId,
-          {
-            type: "method",
-            thisExprType: makeTypeUse(
-              this.sr,
-              exprTypeUse.type,
-              EDatatypeMutability.Mut,
-              EStorageClass.Ref,
-              sourceloc
-            )[1],
-          },
-          {
-            type: "method",
-            thisExpr: exprId,
-          },
-          sourceloc
-        );
-      }
-      if (name === "reserve") {
-        const funcname = `__hz_dynamic_array_reserve_${
-          Semantic.mangleTypeUse(this.sr, exprType.datatype).name
-        }`;
-
-        let [func, funcId] = [null, null] as [
-          Semantic.FunctionSymbol | null,
-          Semantic.SymbolId | null,
-        ];
-        if (this.sr.syntheticFunctions.has(funcname)) {
-          funcId = this.sr.syntheticFunctions.get(funcname)!;
-          assert(funcId);
-          const sym = this.sr.symbolNodes.get(funcId);
-          assert(sym.variant === Semantic.ENode.FunctionSymbol);
-          func = sym;
-        } else {
-          const functionType = makeRawFunctionDatatypeAvailable(this.sr, {
-            parameters: [
-              {
-                optional: false,
-                type: this.sr.b.intType(),
-              },
-            ],
-            returnType: this.sr.b.voidType(),
-            requires: {
-              final: true,
-              pure: false,
-              noreturn: false,
-              noreturnIf: null,
-            },
-            sourceloc: sourceloc,
-            vararg: false,
-          });
-
-          const code = `__c__("hzstd_dynamic_array_reserve(this, capacity);");`;
-
-          [func, funcId] = this.sr.b.syntheticFunctionFromCode({
-            functionTypeId: functionType,
-            parameterNames: ["capacity"],
-            funcname: funcname,
-            bodySourceCode: code,
-            currentScope: this.currentContext.currentScope,
-            sourceloc: sourceloc,
-            envType: {
-              type: "method",
-              thisExprType: makeTypeUse(
-                this.sr,
-                exprTypeUse.type,
-                EDatatypeMutability.Mut,
-                EStorageClass.Ref,
-                sourceloc
-              )[1],
-            },
-          });
-          this.sr.syntheticFunctions.set(funcname, funcId);
-        }
-
-        assert(func && funcId);
-
-        return this.sr.b.callableExpr(
-          funcId,
-          {
-            type: "method",
-            thisExprType: makeTypeUse(
-              this.sr,
-              exprTypeUse.type,
-              EDatatypeMutability.Mut,
-              EStorageClass.Ref,
-              sourceloc
-            )[1],
-          },
-          {
-            type: "method",
-            thisExpr: exprId,
-          },
-          sourceloc
-        );
-      }
-      // array.insert(index, element) -- shift right, O(n) memmove.
-      // The counterpart to push() for the middle of the array; without it
-      // callers have to rebuild the whole array to add one element, which
-      // turns every line insertion in a text buffer into an O(document)
-      // copy.
-      if (name === "insert") {
-        const funcname = `__hz_dynamic_array_insert_${
-          Semantic.mangleTypeUse(this.sr, exprType.datatype).name
-        }`;
-
-        let [func, funcId] = [null, null] as [
-          Semantic.FunctionSymbol | null,
-          Semantic.SymbolId | null,
-        ];
-        if (this.sr.syntheticFunctions.has(funcname)) {
-          funcId = this.sr.syntheticFunctions.get(funcname)!;
-          assert(funcId);
-          const sym = this.sr.symbolNodes.get(funcId);
-          assert(sym.variant === Semantic.ENode.FunctionSymbol);
-          func = sym;
-        } else {
-          const functionType = makeRawFunctionDatatypeAvailable(this.sr, {
-            parameters: [
-              {
-                optional: false,
-                type: this.sr.b.intType(),
-              },
-              {
-                optional: false,
-                type: exprType.datatype,
-              },
-            ],
-            returnType: this.sr.b.voidType(),
-            requires: {
-              final: true,
-              pure: false,
-              noreturn: false,
-              noreturnIf: null,
-            },
-            sourceloc: sourceloc,
-            vararg: false,
-          });
-
-          const name = Semantic.mangleTypeUse(this.sr, exprType.datatype);
-          const code = `__c__("HZSTD_ARRAY_INSERT(this, ${
-            name.wasMangled ? "_H" + name.name : name.name
-          }, index, element);");`;
-
-          [func, funcId] = this.sr.b.syntheticFunctionFromCode({
-            functionTypeId: functionType,
-            parameterNames: ["index", "element"],
-            funcname: funcname,
-            bodySourceCode: code,
-            currentScope: this.currentContext.currentScope,
-            sourceloc: sourceloc,
-            envType: {
-              type: "method",
-              thisExprType: makeTypeUse(
-                this.sr,
-                exprTypeUse.type,
-                EDatatypeMutability.Mut,
-                EStorageClass.Ref,
-                sourceloc
-              )[1],
-            },
-          });
-          this.sr.syntheticFunctions.set(funcname, funcId);
-        }
-
-        assert(func && funcId);
-
-        return this.sr.b.callableExpr(
-          funcId,
-          {
-            type: "method",
-            thisExprType: makeTypeUse(
-              this.sr,
-              exprTypeUse.type,
-              EDatatypeMutability.Mut,
-              EStorageClass.Ref,
-              sourceloc
-            )[1],
-          },
-          {
-            type: "method",
-            thisExpr: exprId,
-          },
-          sourceloc
-        );
-      }
-
-      // array.remove(index) -- shift left, returns the removed element.
-      if (name === "remove") {
-        const funcname = `__hz_dynamic_array_remove_${
-          Semantic.mangleTypeUse(this.sr, exprType.datatype).name
-        }`;
-
-        let [func, funcId] = [null, null] as [
-          Semantic.FunctionSymbol | null,
-          Semantic.SymbolId | null,
-        ];
-        if (this.sr.syntheticFunctions.has(funcname)) {
-          funcId = this.sr.syntheticFunctions.get(funcname)!;
-          assert(funcId);
-          const sym = this.sr.symbolNodes.get(funcId);
-          assert(sym.variant === Semantic.ENode.FunctionSymbol);
-          func = sym;
-        } else {
-          const functionType = makeRawFunctionDatatypeAvailable(this.sr, {
-            parameters: [
-              {
-                optional: false,
-                type: this.sr.b.intType(),
-              },
-            ],
-            returnType: exprType.datatype,
-            requires: {
-              final: true,
-              pure: false,
-              noreturn: false,
-              noreturnIf: null,
-            },
-            sourceloc: sourceloc,
-            vararg: false,
-          });
-
-          const name = Semantic.mangleTypeUse(this.sr, exprType.datatype);
-          const code = `__c__("return HZSTD_ARRAY_REMOVE(this, ${
-            name.wasMangled ? "_H" + name.name : name.name
-          }, index);");`;
-
-          [func, funcId] = this.sr.b.syntheticFunctionFromCode({
-            functionTypeId: functionType,
-            parameterNames: ["index"],
-            funcname: funcname,
-            bodySourceCode: code,
-            currentScope: this.currentContext.currentScope,
-            sourceloc: sourceloc,
-            envType: {
-              type: "method",
-              thisExprType: makeTypeUse(
-                this.sr,
-                exprTypeUse.type,
-                EDatatypeMutability.Mut,
-                EStorageClass.Ref,
-                sourceloc
-              )[1],
-            },
-          });
-          this.sr.syntheticFunctions.set(funcname, funcId);
-        }
-
-        assert(func && funcId);
-
-        return this.sr.b.callableExpr(
-          funcId,
-          {
-            type: "method",
-            thisExprType: makeTypeUse(
-              this.sr,
-              exprTypeUse.type,
-              EDatatypeMutability.Mut,
-              EStorageClass.Ref,
-              sourceloc
-            )[1],
-          },
-          {
-            type: "method",
-            thisExpr: exprId,
-          },
-          sourceloc
-        );
-      }
-
-      if (name === "pop") {
-        const funcname = `__hz_dynamic_array_pop_${
-          Semantic.mangleTypeUse(this.sr, exprType.datatype).name
-        }`;
-
-        let [func, funcId] = [null, null] as [
-          Semantic.FunctionSymbol | null,
-          Semantic.SymbolId | null,
-        ];
-        if (this.sr.syntheticFunctions.has(funcname)) {
-          funcId = this.sr.syntheticFunctions.get(funcname)!;
-          assert(funcId);
-          const sym = this.sr.symbolNodes.get(funcId);
-          assert(sym.variant === Semantic.ENode.FunctionSymbol);
-          func = sym;
-        } else {
-          const functionType = makeRawFunctionDatatypeAvailable(this.sr, {
-            parameters: [],
-            returnType: exprType.datatype,
-            requires: {
-              final: true,
-              pure: false,
-              noreturn: false,
-              noreturnIf: null,
-            },
-            sourceloc: sourceloc,
-            vararg: false,
-          });
-
-          const name = Semantic.mangleTypeUse(this.sr, exprType.datatype);
-          const code = `__c__("return HZSTD_ARRAY_POP(this, ${
-            name.wasMangled ? "_H" + name.name : name.name
-          });");`;
-
-          [func, funcId] = this.sr.b.syntheticFunctionFromCode({
-            functionTypeId: functionType,
-            parameterNames: [],
-            funcname: funcname,
-            bodySourceCode: code,
-            currentScope: this.currentContext.currentScope,
-            sourceloc: sourceloc,
-            envType: {
-              type: "method",
-              thisExprType: makeTypeUse(
-                this.sr,
-                exprTypeUse.type,
-                EDatatypeMutability.Mut,
-                EStorageClass.Ref,
-                sourceloc
-              )[1],
-            },
-          });
-          this.sr.syntheticFunctions.set(funcname, funcId);
-        }
-
-        assert(func && funcId);
-
-        return this.sr.b.callableExpr(
-          funcId,
-          {
-            type: "method",
-            thisExprType: makeTypeUse(
-              this.sr,
-              exprTypeUse.type,
-              EDatatypeMutability.Mut,
-              EStorageClass.Ref,
-              sourceloc
-            )[1],
-          },
-          {
-            type: "method",
-            thisExpr: exprId,
-          },
-          sourceloc
-        );
-      }
-      if (name === "clear") {
-        const funcname = `__hz_dynamic_array_clear_${
-          Semantic.mangleTypeUse(this.sr, exprType.datatype).name
-        }`;
-
-        let [func, funcId] = [null, null] as [
-          Semantic.FunctionSymbol | null,
-          Semantic.SymbolId | null,
-        ];
-        if (this.sr.syntheticFunctions.has(funcname)) {
-          funcId = this.sr.syntheticFunctions.get(funcname)!;
-          assert(funcId);
-          const sym = this.sr.symbolNodes.get(funcId);
-          assert(sym.variant === Semantic.ENode.FunctionSymbol);
-          func = sym;
-        } else {
-          const functionType = makeRawFunctionDatatypeAvailable(this.sr, {
-            parameters: [],
-            returnType: this.sr.b.voidType(),
-            requires: {
-              final: true,
-              pure: false,
-              noreturn: false,
-              noreturnIf: null,
-            },
-            sourceloc: sourceloc,
-            vararg: false,
-          });
-
-          const code = `__c__("hzstd_dynamic_array_clear(this);");`;
-
-          [func, funcId] = this.sr.b.syntheticFunctionFromCode({
-            functionTypeId: functionType,
-            parameterNames: [],
-            funcname: funcname,
-            bodySourceCode: code,
-            currentScope: this.currentContext.currentScope,
-            sourceloc: sourceloc,
-            envType: {
-              type: "method",
-              thisExprType: makeTypeUse(
-                this.sr,
-                exprTypeUse.type,
-                EDatatypeMutability.Mut,
-                EStorageClass.Ref,
-                sourceloc
-              )[1],
-            },
-          });
-          this.sr.syntheticFunctions.set(funcname, funcId);
-        }
-
-        assert(func && funcId);
-
-        return this.sr.b.callableExpr(
-          funcId,
-          {
-            type: "method",
-            thisExprType: makeTypeUse(
-              this.sr,
-              exprTypeUse.type,
-              EDatatypeMutability.Mut,
-              EStorageClass.Ref,
-              sourceloc
-            )[1],
-          },
-          {
-            type: "method",
-            thisExpr: exprId,
-          },
-          sourceloc
-        );
+      const dynamicArrayMember = isDynamicArrayMember(name)
+        ? dynamicArrayMembers[name]()
+        : null;
+      if (dynamicArrayMember !== null) {
+        return dynamicArrayMember;
       }
       throw new CompilerError(
         `Datatype '${Semantic.serializeTypeUse(
@@ -15347,8 +16462,24 @@ export class SemanticElaborator {
         sourceloc,
         HazeErrorCode.DatatypeDoesNotHaveMemberNamed3
       );
+    } else if (exprType.variant === Semantic.ENode.TupleDatatype) {
+      if (name === LENGTH_MEMBER) {
+        return this.sr.b.literalValue(
+          {
+            type: EPrimitive.int,
+            unit: null,
+            value: BigInt(exprType.elements.length),
+          },
+          sourceloc
+        );
+      }
+      throw new CompilerError(
+        `A tuple has no member named '${name}': '${Semantic.serializeTypeUse(this.sr, expr.type)}' reaches its elements by index, as in 't[0]'`,
+        sourceloc,
+        HazeErrorCode.TupleHasNoMember
+      );
     } else if (exprType.variant === Semantic.ENode.FixedArrayDatatype) {
-      if (name === "length") {
+      if (name === LENGTH_MEMBER) {
         return this.sr.b.literalValue(
           {
             type: EPrimitive.int,
@@ -15454,6 +16585,9 @@ export class SemanticElaborator {
   // be selected as one lvalue. The key is the combined value; a later member
   // access, write or `?.` on it is fused into the variants.
   unionMethodCallDispatches = new Map<Semantic.ExprId, UnionDispatch>();
+  // Values a tuple yielded for an index known only at run time: copies,
+  // which a write must not target (rejectTupleDynamicWrite).
+  tupleDynamicElements = new Set<Semantic.ExprId>();
   unionFieldDispatches = new Map<Semantic.ExprId, UnionDispatch>();
 
   resolveUnionMemberAccess(
@@ -16176,6 +17310,18 @@ export class SemanticElaborator {
     variants: UnionDispatchVariant[],
     sourceloc: SourceLoc
   ): UnionDispatchReceiver {
+    return {
+      ...this.bindDispatchReceiver(unionId, sourceloc),
+      variants: variants,
+    };
+  }
+
+  // Bind a value a dispatch reads in every branch: a union accessed across,
+  // a tuple indexed at run time. As for bindUnionDispatchReceiver.
+  private bindDispatchReceiver(
+    unionId: Semantic.ExprId,
+    sourceloc: SourceLoc
+  ): DispatchReceiver {
     const source = this.sr.exprNodes.get(unionId);
     if (this.isStableLvaluePath(unionId)) {
       return {
@@ -16184,10 +17330,26 @@ export class SemanticElaborator {
         isTemporary: source.isTemporary,
         source: source,
         sourceId: unionId,
-        variants: variants,
       };
     }
 
+    const temporary = this.bindTemporary(unionId, sourceloc);
+    return {
+      prelude: [temporary.statement],
+      ref: () => this.sr.b.symbolValue(temporary.symbol, sourceloc)[1],
+      isTemporary: true,
+      source: source,
+      sourceId: unionId,
+    };
+  }
+
+  // A hidden local holding a value evaluated once, and the statement that
+  // binds it; the caller places that statement before every read.
+  private bindTemporary(
+    valueId: Semantic.ExprId,
+    sourceloc: SourceLoc
+  ): BoundTemporary {
+    const value = this.sr.exprNodes.get(valueId);
     const [tempVariable, tempVariableId] = this.sr.b.addSymbol(this.sr, {
       variant: Semantic.ENode.VariableSymbol,
       comptime: false,
@@ -16201,28 +17363,26 @@ export class SemanticElaborator {
       name: makeTempName(),
       sourceloc: sourceloc,
       parentSymbolId: null,
-      // Resolved so that the tag checks see the union itself, not an alias.
-      type: this.resolveAlias(source.type),
+      // Resolved so that the tag checks see a union itself, not an alias.
+      type: this.resolveAlias(value.type),
       consumed: false,
       variableContext: EVariableContext.FunctionLocal,
     });
-    const binding = this.sr.b.addStatement(this.sr, {
+    const statement = this.sr.b.addStatement(this.sr, {
       variant: Semantic.ENode.VariableStatement,
       name: tempVariable.name,
       comptime: false,
       sourceloc: sourceloc,
-      value: unionId,
+      value: valueId,
       intrinsicTakeAddrOfValue: false,
       stackrefInit: null,
       variableSymbol: tempVariableId,
     })[1];
     return {
-      prelude: [binding],
-      ref: () => this.sr.b.symbolValue(tempVariableId, sourceloc)[1],
-      isTemporary: true,
-      source: source,
-      sourceId: unionId,
-      variants: variants,
+      name: tempVariable.name,
+      symbol: tempVariableId,
+      statement: statement,
+      value: valueId,
     };
   }
 
@@ -16359,8 +17519,42 @@ export class SemanticElaborator {
   ): [Semantic.Expression, Semantic.ExprId] {
     const variants = receiver.variants;
     assert(values.length === variants.length && values.length >= 2);
+    const last = variants.length - 1;
+    // The last variant needs no test: it is the only one left.
+    return this.buildDispatch(
+      receiver.prelude,
+      [receiver.source],
+      variants.slice(0, last).map((v, i) => ({
+        condition: this.unionDispatchCondition(receiver, v),
+        value: values[i],
+      })),
+      { kind: "value", value: values[last] },
+      resultType,
+      sourceloc
+    );
+  }
 
-    const statements = [...receiver.prelude];
+  // One value per branch, chosen by the first condition that holds:
+  //
+  //   { <prelude>; let r: T;
+  //     if (c0) { r = v0; } else if ... else { <otherwise> }
+  //     r }
+  //
+  // `otherwise` is either one more value (a union's last variant) or
+  // statements that never fall through (a tuple index out of range panics,
+  // tupleDispatch). `sources` are the expressions the prelude evaluates once.
+  private buildDispatch(
+    prelude: Semantic.StatementId[],
+    sources: Semantic.Expression[],
+    branches: { condition: Semantic.ExprId; value: Semantic.ExprId | null }[],
+    otherwise:
+      | { kind: "value"; value: Semantic.ExprId | null }
+      | { kind: "statements"; statements: Semantic.StatementId[] },
+    resultType: Semantic.TypeUseId,
+    sourceloc: SourceLoc
+  ): [Semantic.Expression, Semantic.ExprId] {
+    assert(branches.length >= 1);
+    const statements = [...prelude];
     let resultVariableId: Semantic.SymbolId | null = null;
     if (!Conversion.isVoidById(this.sr, resultType)) {
       const [resultVariable, id] = this.sr.b.addSymbol(this.sr, {
@@ -16427,25 +17621,39 @@ export class SemanticElaborator {
       )[1];
     };
 
-    const last = variants.length - 1;
+    const otherwiseBlock =
+      otherwise.kind === "value"
+        ? branch(otherwise.value)
+        : this.sr.b.blockScope(
+            otherwise.statements,
+            this.sr.b.noneExpr()[1],
+            sourceloc
+          )[1];
     statements.push(
       this.sr.b.addStatement(this.sr, {
         variant: Semantic.ENode.IfStatement,
         isLetBinding: false,
-        condition: this.unionDispatchCondition(receiver, variants[0]),
-        thenBlock: branch(values[0]),
-        elseIfs: variants.slice(1, last).map((v, i) => ({
-          condition: this.unionDispatchCondition(receiver, v),
-          thenBlock: branch(values[i + 1]),
+        condition: branches[0].condition,
+        thenBlock: branch(branches[0].value),
+        elseIfs: branches.slice(1).map((b) => ({
+          condition: b.condition,
+          thenBlock: branch(b.value),
         })),
-        else: branch(values[last]),
+        else: otherwiseBlock,
         sourceloc: sourceloc,
       })[1]
     );
 
     const flow = Semantic.FlowResult.empty();
-    flow.addExitFlows(receiver.source.flow);
-    let writes = receiver.source.writes;
+    let writes = Semantic.WriteResult.empty();
+    for (const source of sources) {
+      flow.addExitFlows(source.flow);
+      writes = writes.withAll(source.writes);
+    }
+    const values = branches.map((b) => b.value);
+    if (otherwise.kind === "value") {
+      values.push(otherwise.value);
+    }
     for (const valueId of values) {
       if (valueId === null) {
         flow.add(Semantic.FlowType.Fallthrough);
@@ -16652,58 +17860,64 @@ export class SemanticElaborator {
         sourceloc
       );
 
-    if (name === "length") {
-      return this.sr.b.memberAccessRaw(
-        exprId,
-        "length",
-        this.sr.b.intType(),
-        true,
-        sourceloc
-      );
+    const members: Record<
+      ReactiveArrayMember,
+      () => [Semantic.Expression, Semantic.ExprId]
+    > = {
+      length: () => {
+        return this.sr.b.memberAccessRaw(
+          exprId,
+          "length",
+          this.sr.b.intType(),
+          true,
+          sourceloc
+        );
+      },
+      push: () => {
+        const suffix = Semantic.mangleTypeUse(this.sr, userElemTypeId).name;
+        const funcname = `__hz_reactive_array_push_${suffix}`;
+        // A notifying mutation runs the effects it triggers under the
+        // method's own context (hzstd_reactive_array.h).
+        const body = `__c__("HZSTD_REACTIVE_ARRAY_PUSH(__hz_ctx, this, ${promotedElemCName}, HZSTD_REACTIVE_CELL_CREATE(${promotedElemCName}, ${userElemCName}, element));");`;
+        return makeCallable(
+          ensureSyntheticMethod(
+            funcname,
+            [{ name: "element", type: userElemTypeId }],
+            this.sr.b.voidType(),
+            body
+          )
+        );
+      },
+      pop: () => {
+        const funcname = `__hz_reactive_array_pop_${
+          Semantic.mangleTypeUse(this.sr, promotedElemTypeId).name
+        }`;
+        const body = `__c__("return HZSTD_REACTIVE_ARRAY_POP(__hz_ctx, this, ${promotedElemCName});");`;
+        return makeCallable(
+          ensureSyntheticMethod(funcname, [], promotedElemTypeId, body)
+        );
+      },
+      reserve: () => {
+        const funcname = `__hz_reactive_array_reserve_${
+          Semantic.mangleTypeUse(this.sr, promotedElemTypeId).name
+        }`;
+        const body = `__c__("hzstd_dynamic_array_reserve(this->data, (size_t)capacity);");`;
+        return makeCallable(
+          ensureSyntheticMethod(
+            funcname,
+            [{ name: "capacity", type: this.sr.b.intType() }],
+            this.sr.b.voidType(),
+            body
+          )
+        );
+      },
+    };
+    if (name !== "length") {
+      // push, pop and reserve change the array the cell holds.
+      this.assertCellWritable(exprId, sourceloc);
     }
-
-    // push, pop and reserve change the array the cell holds.
-    this.assertCellWritable(exprId, sourceloc);
-
-    if (name === "push") {
-      const suffix = Semantic.mangleTypeUse(this.sr, userElemTypeId).name;
-      const funcname = `__hz_reactive_array_push_${suffix}`;
-      // A notifying mutation runs the effects it triggers under the
-      // method's own context (hzstd_reactive_array.h).
-      const body = `__c__("HZSTD_REACTIVE_ARRAY_PUSH(__hz_ctx, this, ${promotedElemCName}, HZSTD_REACTIVE_CELL_CREATE(${promotedElemCName}, ${userElemCName}, element));");`;
-      return makeCallable(
-        ensureSyntheticMethod(
-          funcname,
-          [{ name: "element", type: userElemTypeId }],
-          this.sr.b.voidType(),
-          body
-        )
-      );
-    }
-
-    if (name === "pop") {
-      const funcname = `__hz_reactive_array_pop_${
-        Semantic.mangleTypeUse(this.sr, promotedElemTypeId).name
-      }`;
-      const body = `__c__("return HZSTD_REACTIVE_ARRAY_POP(__hz_ctx, this, ${promotedElemCName});");`;
-      return makeCallable(
-        ensureSyntheticMethod(funcname, [], promotedElemTypeId, body)
-      );
-    }
-
-    if (name === "reserve") {
-      const funcname = `__hz_reactive_array_reserve_${
-        Semantic.mangleTypeUse(this.sr, promotedElemTypeId).name
-      }`;
-      const body = `__c__("hzstd_dynamic_array_reserve(this->data, (size_t)capacity);");`;
-      return makeCallable(
-        ensureSyntheticMethod(
-          funcname,
-          [{ name: "capacity", type: this.sr.b.intType() }],
-          this.sr.b.voidType(),
-          body
-        )
-      );
+    if (isReactiveArrayMember(name)) {
+      return members[name]();
     }
 
     throw new CompilerError(
@@ -16814,24 +18028,63 @@ export class SemanticElaborator {
       return null;
     }
 
-    const [object] = this.expr(collectedExpr.expr, undefined);
+    const [object, objectId] = this.expr(collectedExpr.expr, undefined);
     const objectTypeDef = this.sr.typeDefNodes.get(
       this.sr.typeUseNodes.get(this.resolveAlias(object.type)).type
     );
-    if (objectTypeDef.variant !== Semantic.ENode.DynamicArrayDatatype) {
+    const receiverGeneric = this.arrayMethodReceiverGenericIndex(extensionId);
+    if (objectTypeDef.variant === Semantic.ENode.FixedArrayDatatype) {
+      const inPlace = this.tryResolveFixedArrayInPlaceCall(
+        collectedExpr,
+        callExpr,
+        objectId,
+        inference
+      );
+      // A method that takes the array type generically (`sum<A>(items: A)`)
+      // or has a fixed-array form (`findIndex<T, N>(items: [N]T, ...)`)
+      // takes a fixed array too, by value like any argument: it only reads.
+      if (
+        inPlace !== null ||
+        (receiverGeneric === null &&
+          !this.arrayMethodHasFixedArrayForm(extensionId))
+      ) {
+        return inPlace;
+      }
+    } else if (objectTypeDef.variant !== Semantic.ENode.DynamicArrayDatatype) {
       return null;
     }
     // An atomic array's own operations are the compiler's
     // (resolveMemberAccessOnAtomicArray); of the functions in `array`, only
     // those taking an atomic array apply, `lock` among them.
-    if (objectTypeDef.atomic && ATOMIC_ARRAY_BUILTIN_METHODS.has(name)) {
+    if (
+      objectTypeDef.variant === Semantic.ENode.DynamicArrayDatatype &&
+      objectTypeDef.atomic &&
+      ATOMIC_ARRAY_BUILTIN_METHODS.has(name)
+    ) {
       return null;
+    }
+
+    // The receiver's type is never written at the call: `x.sumAs<u64>()`
+    // gives S, and A, the generic the receiver is typed by, is typeof(x).
+    // Without written arguments deduction finds the same A by itself.
+    let genericArgs = collectedExpr.genericArgs;
+    if (receiverGeneric !== null && genericArgs.length > 0) {
+      const receiverType = Collect.makeExpr(this.sr.cc, {
+        variant: Collect.ENode.TypeOfExpr,
+        expr: collectedExpr.expr,
+        sourceloc: collectedExpr.sourceloc,
+      })[1];
+      genericArgs = [
+        ...genericArgs.slice(0, receiverGeneric),
+        receiverType,
+        ...genericArgs.slice(receiverGeneric),
+      ];
     }
 
     const calleeId = Collect.makeExpr(this.sr.cc, {
       variant: Collect.ENode.ExplicitSymbolValueExpr,
       symbol: extensionId,
-      genericArgs: collectedExpr.genericArgs,
+      genericArgs: genericArgs,
       sourceloc: collectedExpr.sourceloc,
     })[1];
     const [rewritten] = Collect.makeExpr(this.sr.cc, {
@@ -16843,24 +18096,170 @@ export class SemanticElaborator {
     return this.callExpr(rewritten, inference);
   }
 
+  /**
+   * Whether an array method, or one of its overloads, takes a fixed array
+   * as its receiver (`fn findIndex<T, N>(items: [N]T, ...)`): overload
+   * resolution then picks that form for a fixed array.
+   */
+  private arrayMethodHasFixedArrayForm(extensionId: Collect.SymbolId): boolean {
+    const symbol = this.sr.cc.symbolNodes.get(extensionId);
+    const functions =
+      symbol.variant === Collect.ENode.FunctionOverloadGroupSymbol
+        ? [...symbol.overloads].map((id) => this.sr.cc.symbolNodes.get(id))
+        : [symbol];
+    return functions.some((fn) => {
+      if (fn.variant !== Collect.ENode.FunctionSymbol) {
+        return false;
+      }
+      const receiver = fn.parameters[0];
+      return (
+        receiver !== undefined &&
+        receiver.kind === "normal" &&
+        receiver.type !== null &&
+        this.sr.cc.exprNodes.get(receiver.type).variant ===
+          Collect.ENode.StackArrayTypeDefinitionExpr
+      );
+    });
+  }
+
+  /**
+   * The index of the generic parameter an array method's first parameter,
+   * the receiver, is typed by (`A` in `fn sumAs<S, A>(items: A)`), or null
+   * when the receiver has a concrete shape such as `[]T`, or the name is an
+   * overload set.
+   */
+  private arrayMethodReceiverGenericIndex(
+    extensionId: Collect.SymbolId
+  ): number | null {
+    let symbol = this.sr.cc.symbolNodes.get(extensionId);
+    if (
+      symbol.variant === Collect.ENode.FunctionOverloadGroupSymbol &&
+      symbol.overloads.size === 1
+    ) {
+      symbol = this.sr.cc.symbolNodes.get([...symbol.overloads][0]);
+    }
+    if (symbol.variant !== Collect.ENode.FunctionSymbol) {
+      return null;
+    }
+    const receiver = symbol.parameters[0];
+    if (!receiver || receiver.kind !== "normal" || receiver.type === null) {
+      return null;
+    }
+    const typeExpr = this.sr.cc.exprNodes.get(receiver.type);
+    if (
+      typeExpr.variant !== Collect.ENode.SymbolValueExpr ||
+      typeExpr.genericArgs.length > 0
+    ) {
+      return null;
+    }
+    const index = symbol.generics.findIndex((g) => {
+      const generic = this.sr.cc.symbolNodes.get(g);
+      return (
+        generic.variant === Collect.ENode.GenericTypeParameterSymbol &&
+        generic.name === typeExpr.name
+      );
+    });
+    return index === -1 ? null : index;
+  }
+
+  /**
+   * `a.sort(f)` where `a` is a fixed array.
+   *
+   * A fixed array is a value, so a standard library function only ever gets
+   * a copy of it. A method that changes the array in place has a fixed-array
+   * form instead, `array.fixedArray<Name>` (stdlib/core/src/array.hz), that
+   * takes the array type and its element type explicitly and returns the
+   * changed copy. The call becomes
+   *
+   *   a = array.fixedArraySort<typeof(a), typeof(a).elementType>(a, f)
+   *
+   * (`typeof` only reads the type; nothing is evaluated for it). `a` is read
+   * and written once each, so it must name the same storage both times
+   * without side effects: a stable lvalue path (variables, fields, elements
+   * at a variable or constant index). The value of the call is the
+   * assignment's, the sorted array, where the dynamic-array form gives void.
+   *
+   * Returns null when the method has no fixed-array form; the caller then
+   * passes the array by value to a method typed by the array type itself
+   * (`sum<A>(items: A)`), and leaves anything else to ordinary member
+   * resolution.
+   */
+  private tryResolveFixedArrayInPlaceCall(
+    collectedExpr: Collect.MemberAccessExpr,
+    callExpr: Collect.ExprCallExpr,
+    objectId: Semantic.ExprId,
+    inference: Semantic.Inference
+  ): [Semantic.Expression, Semantic.ExprId] | null {
+    const name = collectedExpr.memberName;
+    const fixedName = `fixedArray${name.charAt(0).toUpperCase()}${name.slice(1)}`;
+    const fixedId = Semantic.tryFindBuiltinSymbolByName(
+      this.sr,
+      `array.${fixedName}`,
+      collectedExpr.sourceloc
+    );
+    if (fixedId === null) {
+      return null;
+    }
+    if (collectedExpr.genericArgs.length > 0) {
+      throw new CompilerError(
+        `'${name}' on a fixed array takes no generic arguments`,
+        collectedExpr.sourceloc,
+        HazeErrorCode.FixedArrayInPlaceMethodGenericArguments
+      );
+    }
+    if (!this.isStableLvaluePath(objectId)) {
+      throw new CompilerError(
+        `'${name}' changes a fixed array in place, so it needs the array's own storage: a variable, a field, or an element at a variable or constant index. Bind anything else to a variable first.`,
+        collectedExpr.sourceloc,
+        HazeErrorCode.FixedArrayInPlaceMethodNeedsLvalue
+      );
+    }
+
+    const loc = collectedExpr.sourceloc;
+    const arrayType = Collect.makeExpr(this.sr.cc, {
+      variant: Collect.ENode.TypeOfExpr,
+      expr: collectedExpr.expr,
+      sourceloc: loc,
+    })[1];
+    const elementType = Collect.makeExpr(this.sr.cc, {
+      variant: Collect.ENode.MemberAccessExpr,
+      expr: Collect.makeExpr(this.sr.cc, {
+        variant: Collect.ENode.TypeOfExpr,
+        expr: collectedExpr.expr,
+        sourceloc: loc,
+      })[1],
+      memberName: "elementType",
+      genericArgs: [],
+      sourceloc: loc,
+    })[1];
+    const calleeId = Collect.makeExpr(this.sr.cc, {
+      variant: Collect.ENode.ExplicitSymbolValueExpr,
+      symbol: fixedId,
+      genericArgs: [arrayType, elementType],
+      sourceloc: loc,
+    })[1];
+    const callId = Collect.makeExpr(this.sr.cc, {
+      variant: Collect.ENode.ExprCallExpr,
+      calledExpr: calleeId,
+      arguments: [collectedExpr.expr, ...callExpr.arguments],
+      sourceloc: callExpr.sourceloc,
+    })[1];
+    const assignmentId = Collect.makeExpr(this.sr.cc, {
+      variant: Collect.ENode.ExprAssignmentExpr,
+      expr: collectedExpr.expr,
+      value: callId,
+      operation: EAssignmentOperation.Rebind,
+      sourceloc: callExpr.sourceloc,
+    })[1];
+    return this.expr(assignmentId, inference);
+  }
+
   tryResolveTypeReflectionCall(
     collectedExpr: Collect.MemberAccessExpr,
     callExpr: Collect.ExprCallExpr
   ): [Semantic.Expression, Semantic.ExprId] | null {
     const memberName = collectedExpr.memberName;
-    if (
-      memberName !== "hasAttribute" &&
-      memberName !== "isAttributeOfType" &&
-      memberName !== "getAttribute" &&
-      memberName !== "hasField" &&
-      memberName !== "hasFieldDefault" &&
-      memberName !== "fieldDefault" &&
-      memberName !== "isFieldPrivate" &&
-      memberName !== "hasFieldAttribute" &&
-      memberName !== "isFieldAttributeOfType" &&
-      memberName !== "getFieldAttribute" &&
-      memberName !== "hasVariant"
-    ) {
+    if (!TYPE_REFLECTION_CALLS.has(memberName)) {
       return null;
     }
 
@@ -17756,6 +19155,9 @@ export class SemanticElaborator {
       case Semantic.ENode.FixedArrayDatatype:
         return "Array";
 
+      case Semantic.ENode.TupleDatatype:
+        return "Tuple";
+
       case Semantic.ENode.DynamicArrayDatatype:
         return "DynamicArray";
 
@@ -17796,103 +19198,955 @@ export class SemanticElaborator {
     }
   }
 
-  elaboratePrimitiveDatatypeMemberAccess(
-    typeDefId: Semantic.TypeDefId,
-    name: string,
-    sourceloc: SourceLoc
-  ) {
-    const datatypeValue = this.sr.typeDefNodes.get(typeDefId);
-    assert(datatypeValue.variant === Semantic.ENode.PrimitiveDatatype);
-    if (
-      (datatypeValue.primitive === EPrimitive.u8 ||
-        datatypeValue.primitive === EPrimitive.u16 ||
-        datatypeValue.primitive === EPrimitive.u32 ||
-        datatypeValue.primitive === EPrimitive.u64 ||
-        datatypeValue.primitive === EPrimitive.usize ||
-        datatypeValue.primitive === EPrimitive.i8 ||
-        datatypeValue.primitive === EPrimitive.i16 ||
-        datatypeValue.primitive === EPrimitive.i32 ||
-        datatypeValue.primitive === EPrimitive.i64 ||
-        datatypeValue.primitive === EPrimitive.int) &&
-      (name === "max" || name === "min")
-    ) {
-      return this.sr.b.literalValue(
-        {
-          type: datatypeValue.primitive,
-          unit: null,
-          value: Conversion.getIntegerMinMax(datatypeValue.primitive)[
-            name === "min" ? 0 : 1
-          ],
-        },
-        sourceloc
-      );
+  /**
+   * The compile-time members of a type value (`T.prettyName`, `T.fields`),
+   * by name: the member table both member access (resolveMemberAccess) and
+   * completion read. A name can have one entry per kind of type it exists on
+   * (`length`: fixed arrays, parameter packs); dispatch takes the first
+   * entry that applies, and a type a name does not apply to looks the name
+   * up in its own members instead.
+   */
+  typeValueMemberTable(): ReadonlyMap<string, readonly TypeValueMember[]> {
+    if (this.typeValueMembers !== null) {
+      return this.typeValueMembers;
     }
-
-    if (datatypeValue.primitive === EPrimitive.str && name === "fromByte") {
-      const funcname = "__hz_str_from_byte";
-
-      let [func, funcId] = [null, null] as [
-        Semantic.FunctionSymbol | null,
-        Semantic.SymbolId | null,
-      ];
-      if (this.sr.syntheticFunctions.has(funcname)) {
-        funcId = this.sr.syntheticFunctions.get(funcname)!;
-        assert(funcId);
-        const sym = this.sr.symbolNodes.get(funcId);
-        assert(sym.variant === Semantic.ENode.FunctionSymbol);
-        func = sym;
-      } else {
-        const functionType = makeRawFunctionDatatypeAvailable(this.sr, {
-          parameters: [
-            {
-              optional: false,
-              type: this.sr.b.u8Type(),
-            },
-          ],
-          returnType: this.sr.b.strType(),
-          requires: {
-            final: true,
-            pure: false,
-            noreturn: false,
-            noreturnIf: null,
+    const entries: TypeValueMember[] = [
+      {
+        name: "prettyName",
+        appliesTo: () => true,
+        resolve: (c) => {
+          const { expr, resolvedTypeUse, resolvedTypeDef, sourceloc } = c;
+        return this.sr.b.literal(
+          Semantic.serializeTypeUse(this.sr, expr.type),
+          sourceloc
+        );
+        },
+      },
+      {
+        name: "mangledName",
+        appliesTo: () => true,
+        resolve: (c) => {
+          const { expr, resolvedTypeUse, resolvedTypeDef, sourceloc } = c;
+        const name = Semantic.mangleTypeUse(this.sr, expr.type);
+        return this.sr.b.literal(
+          name.wasMangled ? "_H" + name.name : name.name,
+          sourceloc
+        );
+        },
+      },
+      {
+        name: "fingerprint",
+        appliesTo: () => true,
+        resolve: (c) => {
+          const { expr, resolvedTypeUse, resolvedTypeDef, sourceloc } = c;
+        const fingerprint = computeTypeUseFingerprint(this.sr, expr.type);
+        return this.sr.b.literalValue(
+          {
+            type: EPrimitive.int,
+            unit: null,
+            value: fingerprintToHazeInt(fingerprint),
           },
-          sourceloc: sourceloc,
-          vararg: false,
-        });
-
-        const code = `__c__("return HZSTD_STRING_FROM_BYTE(hzstd_make_heap_allocator(), value);");`;
-
-        [func, funcId] = this.sr.b.syntheticFunctionFromCode({
-          functionTypeId: functionType,
-          parameterNames: ["value"],
-          funcname: funcname,
-          bodySourceCode: code,
-          currentScope: this.currentContext.currentScope,
-          sourceloc: sourceloc,
-          envType: null,
-        });
-        this.sr.syntheticFunctions.set(funcname, funcId);
-      }
-
-      assert(func && funcId);
-
-      return this.sr.b.addExpr(this.sr, {
-        variant: Semantic.ENode.SymbolValueExpr,
-        instanceIds: [],
-        symbol: funcId,
-        isTemporary: true,
-        sourceloc: sourceloc,
-        type: makeTypeUse(
+          sourceloc
+        );
+        },
+      },
+      {
+        name: "category",
+        appliesTo: () => true,
+        resolve: (c) => {
+          const { expr, resolvedTypeUse, resolvedTypeDef, sourceloc } = c;
+        const typeCategoryEnumTypeId =
+          this.ensureMetaTypeCategoryEnumType(sourceloc);
+        return this.sr.b.literalValue(
+          {
+            type: "enum",
+            enumType: typeCategoryEnumTypeId,
+            valueName: this.getDatatypeCategoryName(resolvedTypeDef),
+          },
+          sourceloc
+        );
+        },
+      },
+      {
+        name: "baseType",
+        appliesTo: () => true,
+        resolve: (c) => {
+          const { expr, resolvedTypeUse, resolvedTypeDef, sourceloc } = c;
+        // For literal types, unwrap to their value type first
+        let innerTypeDefId = resolvedTypeUse.type;
+        if (resolvedTypeDef.variant === Semantic.ENode.LiteralDatatype) {
+          const innerTypeUse = this.sr.typeUseNodes.get(
+            this.sr.e.resolveAlias(resolvedTypeDef.type)
+          );
+          innerTypeDefId = innerTypeUse.type;
+        }
+        const innerTypeDef = this.sr.typeDefNodes.get(innerTypeDefId);
+        const defaultMutability =
+          innerTypeDef.variant === Semantic.ENode.PrimitiveDatatype
+            ? EDatatypeMutability.Const
+            : EDatatypeMutability.Default;
+        // Strip all modifiers: default mutability, no inline
+        const baseTypeUseId = makeTypeUse(
           this.sr,
-          func.type,
-          EDatatypeMutability.Const,
+          innerTypeDefId,
+          defaultMutability,
           EStorageClass.Value,
           sourceloc
-        )[1],
-        flow: Semantic.FlowResult.fallthrough(),
-        writes: Semantic.WriteResult.empty(),
-      });
+        )[1];
+        return this.sr.b.datatypeUseAsValue(baseTypeUseId, sourceloc);
+        },
+      },
+      {
+        name: "isConst",
+        appliesTo: () => true,
+        resolve: (c) => {
+          const { expr, resolvedTypeUse, resolvedTypeDef, sourceloc } = c;
+        return this.sr.b.literal(
+          resolvedTypeUse.mutability === EDatatypeMutability.Const,
+          sourceloc
+        );
+        },
+      },
+      {
+        name: "isMut",
+        appliesTo: () => true,
+        resolve: (c) => {
+          const { expr, resolvedTypeUse, resolvedTypeDef, sourceloc } = c;
+        return this.sr.b.literal(
+          resolvedTypeUse.mutability === EDatatypeMutability.Mut,
+          sourceloc
+        );
+        },
+      },
+      {
+        name: "isRef",
+        appliesTo: () => true,
+        resolve: (c) => {
+          const { expr, resolvedTypeUse, resolvedTypeDef, sourceloc } = c;
+        return this.sr.b.literal(
+          resolvedTypeUse.storage === EStorageClass.Ref,
+          sourceloc
+        );
+        },
+      },
+      {
+        name: "isStackref",
+        appliesTo: () => true,
+        resolve: (c) => {
+          const { expr, resolvedTypeUse, resolvedTypeDef, sourceloc } = c;
+        return this.sr.b.literal(
+          resolvedTypeUse.storage === EStorageClass.Stackref,
+          sourceloc
+        );
+        },
+      },
+      {
+        name: "isValue",
+        appliesTo: () => true,
+        resolve: (c) => {
+          const { expr, resolvedTypeUse, resolvedTypeDef, sourceloc } = c;
+        return this.sr.b.literal(
+          resolvedTypeUse.storage === EStorageClass.Value,
+          sourceloc
+        );
+        },
+      },
+      // An opaque struct keeps its inside to itself: generic code (the
+      // serializers) asks before walking it (S0-19).
+      {
+        name: "isOpaque",
+        appliesTo: () => true,
+        resolve: (c) =>
+          this.sr.b.literal(
+            this.structOrDeepClone(c.resolvedTypeDef)?.opaque === true,
+            c.sourceloc
+          ),
+      },
+      // The crossing rule as a query (docs/async-decisions.md S5-1, S5-3,
+      // C278): generic code that hands values to another thread asks first.
+      {
+        name: "crossesThreads",
+        appliesTo: () => true,
+        resolve: (c) =>
+          this.sr.b.literal(Crossing.crosses(this.sr, c.expr.type), c.sourceloc),
+      },
+      {
+        name: "isAtomic",
+        appliesTo: () => true,
+        resolve: (c) =>
+          this.sr.b.literal(this.isAtomicType(c.expr.type), c.sourceloc),
+      },
+      // No stack reference anywhere in it: what an escaping closure, and so a
+      // task, may hold (C264).
+      {
+        name: "capturableByTask",
+        appliesTo: () => true,
+        resolve: (c) =>
+          this.sr.b.literal(
+            Crossing.capturableByTask(this.sr, c.expr.type),
+            c.sourceloc
+          ),
+      },
+      {
+        name: "withoutConst",
+        appliesTo: () => true,
+        resolve: (c) => {
+          const { expr, resolvedTypeUse, resolvedTypeDef, sourceloc } = c;
+        const newMutability =
+          resolvedTypeUse.mutability === EDatatypeMutability.Const
+            ? EDatatypeMutability.Default
+            : resolvedTypeUse.mutability;
+        const newTypeUseId = makeTypeUse(
+          this.sr,
+          resolvedTypeUse.type,
+          newMutability,
+          resolvedTypeUse.storage,
+          sourceloc
+        )[1];
+        return this.sr.b.datatypeUseAsValue(newTypeUseId, sourceloc);
+        },
+      },
+      {
+        name: "withoutMut",
+        appliesTo: () => true,
+        resolve: (c) => {
+          const { expr, resolvedTypeUse, resolvedTypeDef, sourceloc } = c;
+        const newMutability =
+          resolvedTypeUse.mutability === EDatatypeMutability.Mut
+            ? EDatatypeMutability.Default
+            : resolvedTypeUse.mutability;
+        const newTypeUseId = makeTypeUse(
+          this.sr,
+          resolvedTypeUse.type,
+          newMutability,
+          resolvedTypeUse.storage,
+          sourceloc
+        )[1];
+        return this.sr.b.datatypeUseAsValue(newTypeUseId, sourceloc);
+        },
+      },
+      {
+        name: "valueType",
+        appliesTo: () => true,
+        listedOn: (def) => def.variant === Semantic.ENode.StructDatatype,
+        resolve: (c) => {
+          const { expr, resolvedTypeUse, resolvedTypeDef, sourceloc } = c;
+        // The value form of a struct type, through any alias/modifier chain
+        // (`type Bar = mut ref Foo; Bar.valueType == Foo`). Only exists on
+        // struct types. Note this bypasses a `ref struct`'s always-ref default
+        // deliberately: it is the one sanctioned way to name such a value
+        // (compiler-internal uses like building a Deep<T> in place).
+        if (resolvedTypeDef.variant !== Semantic.ENode.StructDatatype) {
+          throw new CompilerError(
+            `'.valueType' only exists on struct types, but '${Semantic.serializeTypeUse(this.sr, expr.type)}' is not a struct`,
+            sourceloc,
+            HazeErrorCode.ValueTypeOnNonStruct
+          );
+        }
+        const newTypeUseId = this.sr.b.addTypeInstance<Semantic.TypeUse>(
+          this.sr,
+          {
+            type: resolvedTypeUse.type,
+            mutability: EDatatypeMutability.Default,
+            storage: EStorageClass.Value,
+            sourceloc: sourceloc,
+          }
+        )[1];
+        return this.sr.b.datatypeUseAsValue(newTypeUseId, sourceloc);
+        },
+      },
+      {
+        name: "isNoDiscard",
+        appliesTo: () => true,
+        resolve: (c) => {
+          const { expr, resolvedTypeUse, resolvedTypeDef, sourceloc } = c;
+        const isNoDiscard =
+          resolvedTypeDef.variant === Semantic.ENode.TaggedUnionDatatype
+            ? resolvedTypeDef.nodiscard
+            : false;
+        return this.sr.b.literal(isNoDiscard, sourceloc);
+        },
+      },
+      {
+        name: "withoutNoDiscard",
+        appliesTo: () => true,
+        resolve: (c) => {
+          const { expr, resolvedTypeUse, resolvedTypeDef, sourceloc } = c;
+        if (
+          resolvedTypeDef.variant === Semantic.ENode.TaggedUnionDatatype &&
+          resolvedTypeDef.nodiscard
+        ) {
+          // Get or create the same tagged union without the nodiscard flag
+          const nonNodiscardTypeUseId = this.sr.b.taggedUnionTypeUse(
+            resolvedTypeDef.members,
+            false,
+            sourceloc
+          );
+          const nonNodiscardTypeDefId = this.sr.typeUseNodes.get(
+            nonNodiscardTypeUseId
+          ).type;
+          const newTypeUseId = makeTypeUse(
+            this.sr,
+            nonNodiscardTypeDefId,
+            resolvedTypeUse.mutability,
+            resolvedTypeUse.storage,
+            sourceloc
+          )[1];
+          return this.sr.b.datatypeUseAsValue(newTypeUseId, sourceloc);
+        }
+        // Not nodiscard: return the resolved type unchanged
+        return this.sr.b.datatypeUseAsValue(
+          this.sr.e.resolveAlias(expr.type),
+          sourceloc
+        );
+        },
+      },
+      {
+        name: "elementType",
+        appliesTo: (def) =>
+          (def.variant === Semantic.ENode.DynamicArrayDatatype || def.variant === Semantic.ENode.FixedArrayDatatype),
+        resolve: (c) => {
+          const { expr, resolvedTypeUse, resolvedTypeDef, sourceloc } = c;
+          assert(
+            resolvedTypeDef.variant === Semantic.ENode.DynamicArrayDatatype ||
+              resolvedTypeDef.variant === Semantic.ENode.FixedArrayDatatype
+          );
+        return this.sr.b.datatypeUseAsValue(
+          resolvedTypeDef.datatype,
+          sourceloc
+        );
+        },
+      },
+      {
+        name: "length",
+        appliesTo: (def) =>
+          def.variant === Semantic.ENode.FixedArrayDatatype,
+        resolve: (c) => {
+          const { expr, resolvedTypeUse, resolvedTypeDef, sourceloc } = c;
+          assert(resolvedTypeDef.variant === Semantic.ENode.FixedArrayDatatype);
+        return this.sr.b.literalValue(
+          {
+            type: EPrimitive.int,
+            unit: null,
+            value: resolvedTypeDef.length,
+          },
+          sourceloc
+        );
+        },
+      },
+      {
+        name: "length",
+        appliesTo: (def) => def.variant === Semantic.ENode.ParameterPackDatatype,
+        resolve: (c) => {
+          const { resolvedTypeDef, sourceloc } = c;
+          assert(resolvedTypeDef.variant === Semantic.ENode.ParameterPackDatatype);
+          if (resolvedTypeDef.parameters === null) {
+            throw new CompilerError(
+              "Parameter Pack is not substituted yet and does not have enough context to know its length",
+              sourceloc,
+              HazeErrorCode.ParameterPackNotSubstitutedYetAndDoesNot
+            );
+          }
+          return this.sr.b.literalValue(
+            {
+              type: EPrimitive.int,
+              unit: null,
+              value: BigInt(resolvedTypeDef.parameters.length),
+            },
+            sourceloc
+          );
+        },
+      },
+      {
+        name: "literalValue",
+        appliesTo: (def) => def.variant === Semantic.ENode.LiteralDatatype,
+        resolve: (c) => {
+          const { resolvedTypeDef, sourceloc } = c;
+          assert(resolvedTypeDef.variant === Semantic.ENode.LiteralDatatype);
+          return this.sr.b.literalValue(resolvedTypeDef.literalValue, sourceloc);
+        },
+      },
+      {
+        name: "fields",
+        appliesTo: (def) => def.variant === Semantic.ENode.StructDatatype,
+        resolve: (c) => {
+          const { resolvedTypeDef, sourceloc } = c;
+          assert(resolvedTypeDef.variant === Semantic.ENode.StructDatatype);
+          // We need this to be able to iterate over rx.Deep<> values at compile time
+          // if (resolvedTypeDef.reactiveClone) {
+          //   throw new CompilerError(
+          //     `Datatype ${Semantic.serializeTypeUse(this.sr, expr.type)} does not support '.fields' reflection`,
+          //     sourceloc
+          //   );
+          // }
+
+          const metaFieldType = this.ensureMetaFieldStructType(sourceloc);
+          const reflectedFields: Semantic.ExprId[] = [];
+
+          for (const memberId of resolvedTypeDef.members) {
+            const member = this.sr.symbolNodes.get(memberId);
+            assert(member.variant === Semantic.ENode.VariableSymbol);
+
+            const fieldNameExprId = this.sr.b.literal(
+              member.name,
+              sourceloc
+            )[1];
+            const fieldExprId = this.sr.b.structLiteral(
+              metaFieldType,
+              [{ name: "name", value: fieldNameExprId }],
+              this.inFunction,
+              null,
+              sourceloc
+            )[1];
+            reflectedFields.push(fieldExprId);
+          }
+
+          const reflectedType = makeStackArrayDatatypeAvailable(
+            this.sr,
+            metaFieldType,
+            BigInt(reflectedFields.length),
+            EDatatypeMutability.Const,
+            EStorageClass.Value,
+            sourceloc
+          );
+
+          return this.sr.b.arrayLiteral(
+            reflectedType,
+            reflectedFields,
+            this.inFunction,
+            null,
+            sourceloc
+          );
+        },
+      },
+      {
+        name: "variants",
+        appliesTo: (def) =>
+          def.variant === Semantic.ENode.UntaggedUnionDatatype ||
+          def.variant === Semantic.ENode.TaggedUnionDatatype,
+        resolve: (c) => {
+          const { resolvedTypeDef, generics, sourceloc } = c;
+          if (resolvedTypeDef.variant === Semantic.ENode.UntaggedUnionDatatype) {
+          const memberExprs = resolvedTypeDef.members.map(
+            (typeUseId) => this.sr.b.datatypeUseAsValue(typeUseId, sourceloc)[1]
+          );
+          const elemType = this.ensureMetaTypeValueType(sourceloc);
+          const arrayType = makeStackArrayDatatypeAvailable(
+            this.sr,
+            elemType,
+            BigInt(memberExprs.length),
+            EDatatypeMutability.Const,
+            EStorageClass.Value,
+            sourceloc
+          );
+          return this.sr.b.arrayLiteral(
+            arrayType,
+            memberExprs,
+            this.inFunction,
+            null,
+            sourceloc
+          );
+          }
+          assert(resolvedTypeDef.variant === Semantic.ENode.TaggedUnionDatatype);
+          if (generics.length !== 0) {
+            throw new CompilerError(
+              `Unions cannot take generic arguments`,
+              sourceloc,
+              HazeErrorCode.UnionsCannotTakeGenericArguments
+            );
+          }
+          const metaTaggedMemberType =
+            this.ensureMetaTaggedMemberStructType(sourceloc);
+          const memberExprs = resolvedTypeDef.members.map((member) => {
+            const tagExprId = this.sr.b.literal(member.tag, sourceloc)[1];
+            const typeExprId = this.sr.b.datatypeUseAsValue(
+              member.type,
+              sourceloc
+            )[1];
+            return this.sr.b.structLiteral(
+              metaTaggedMemberType,
+              [
+                { name: "tag", value: tagExprId },
+                { name: "type", value: typeExprId },
+              ],
+              this.inFunction,
+              null,
+              sourceloc
+            )[1];
+          });
+          const arrayType = makeStackArrayDatatypeAvailable(
+            this.sr,
+            metaTaggedMemberType,
+            BigInt(memberExprs.length),
+            EDatatypeMutability.Const,
+            EStorageClass.Value,
+            sourceloc
+          );
+          return this.sr.b.arrayLiteral(
+            arrayType,
+            memberExprs,
+            this.inFunction,
+            null,
+            sourceloc
+          );
+        },
+      },
+      ...(["length", "elements"] as const).map(
+        (name): TypeValueMember => ({
+          name,
+          appliesTo: (def) => def.variant === Semantic.ENode.TupleDatatype,
+          resolve: (c) => {
+            assert(c.resolvedTypeDef.variant === Semantic.ENode.TupleDatatype);
+            return this.tupleTypeMember(
+              c.resolvedTypeDef,
+              c.expr.type,
+              name,
+              c.sourceloc
+            );
+          },
+        })
+      ),
+      ...(["min", "max"] as const).map(
+        (name): TypeValueMember => ({
+          name,
+          appliesTo: (def) =>
+            def.variant === Semantic.ENode.PrimitiveDatatype &&
+            hasIntegerLimits(def),
+          resolve: (c) =>
+            this.integerLimitMember(
+              c.resolvedTypeUse.type,
+              name,
+              c.sourceloc
+            ),
+        })
+      ),
+      ...(["fromByte", "fromCodePoint", "isScalarValue"] as const).map(
+        (name): TypeValueMember => ({
+          name,
+          appliesTo: (def) =>
+            def.variant === Semantic.ENode.PrimitiveDatatype &&
+            def.primitive === EPrimitive.str,
+          resolve: (c) => this.strTypeFunctionMember(name, c.sourceloc),
+        })
+      ),
+    ];
+    const table = new Map<string, TypeValueMember[]>();
+    for (const entry of entries) {
+      const list = table.get(entry.name);
+      if (list === undefined) {
+        table.set(entry.name, [entry]);
+      } else {
+        list.push(entry);
+      }
     }
+    this.typeValueMembers = table;
+    return table;
+  }
+
+  /**
+   * The str methods by name: the member table both member access and
+   * completion read. Each entry gives what provideBuiltinMethod builds the
+   * method from; the types are made when the entry is asked for.
+   */
+  strMethodTable(): ReadonlyMap<string, StrMethodBuilder> {
+    if (this.strMethods !== null) {
+      return this.strMethods;
+    }
+    // The str methods. Their C side is hzstd_text.h, where the rules are:
+    // byte offsets, a negative position wraps once and then lies on a
+    // band, searches only match whole characters, cutting inside a code
+    // point panics (between the code points of one character is allowed),
+    // and walks are the count* methods.
+    const b = this.sr.b;
+    const optionalInt = (paramName: string) => ({
+      name: paramName,
+      optional: true,
+      type: b.optionalIntType(),
+    });
+    // A union `int | none` argument as the (value, has) pair C takes.
+    const cOptionalInt = (paramName: string) =>
+      `${paramName}.tag == 0 ? ${paramName}.as_tag_0 : 0, ${paramName}.tag == 0`;
+    const searchParam = () => ({ name: "search", type: b.strType() });
+    // `int | none` result: C returns -1 for none.
+    const optionalIntBody = (call: string) =>
+      `let found: int = 0; __c__("found = ${call};"); if found < 0 { return none; } return found;`;
+    // The operation a panic message names, as a trailing C argument.
+    const operationName = (method: string) => [`\\"str.${method}\\"`];
+    const strMethod = (
+      lowLevelFuncName: string,
+      cFunction: string,
+      parameters: StrMethodSpec["parameters"],
+      returnType: Semantic.TypeUseId,
+      trailingCArgs: string[] = [],
+      body?: string
+    ): StrMethodSpec => ({
+      lowLevelFuncName,
+      cFunction,
+      parameters,
+      returnType,
+      trailingCArgs,
+      body,
+    });
+    const table = new Map<string, StrMethodBuilder>();
+    const add = (names: string[], build: StrMethodBuilder) => {
+      for (const n of names) {
+        table.set(n, build);
+      }
+    };
+    add(["at"], (name, sourceloc) => {
+      return strMethod(
+        "__hz_str_at_",
+        "hzstd_text_at",
+        [{ name: "index", type: b.intType() }],
+        b.u8Type(),
+        operationName("at")
+      );
+    });
+    add(["findIndex", "findLastIndex"], (name, sourceloc) => {
+      const cFunction =
+        name === "findIndex"
+          ? "hzstd_text_find_index"
+          : "hzstd_text_find_last_index";
+      return strMethod(
+        name === "findIndex"
+          ? "__hz_str_find_index_"
+          : "__hz_str_find_last_index_",
+        cFunction,
+        [searchParam(), optionalInt("position")],
+        b.optionalIntType(),
+        [],
+        optionalIntBody(
+          `${cFunction}(this, search, ${cOptionalInt("position")})`
+        )
+      );
+    });
+    add(["contains", "startsWith"], (name, sourceloc) => {
+      const cFunction =
+        name === "contains"
+          ? "hzstd_text_contains"
+          : "hzstd_text_starts_with";
+      return strMethod(
+        name === "contains"
+          ? "__hz_str_contains_"
+          : "__hz_str_starts_with_",
+        cFunction,
+        [searchParam(), optionalInt("position")],
+        b.boolType(),
+        [],
+        `__c__("return ${cFunction}(this, search, ${cOptionalInt("position")});");`
+      );
+    });
+    add(["endsWith"], (name, sourceloc) => {
+      return strMethod(
+        "__hz_str_ends_with_",
+        "hzstd_text_ends_with",
+        [searchParam(), optionalInt("endPosition")],
+        b.boolType(),
+        [],
+        `__c__("return hzstd_text_ends_with(this, search, ${cOptionalInt("endPosition")});");`
+      );
+    });
+    add(["slice"], (name, sourceloc) => {
+      return strMethod(
+        "__hz_str_slice_",
+        "hzstd_text_slice",
+        [optionalInt("start"), optionalInt("end")],
+        b.strType(),
+        [],
+        `__c__("return hzstd_text_slice(this, ${cOptionalInt("start")}, ${cOptionalInt("end")}, \\"str.slice\\");");`
+      );
+    });
+    add(["split"], (name, sourceloc) => {
+      return strMethod(
+        "__hz_str_split_",
+        "hzstd_text_split",
+        [{ name: "separator", type: b.strType() }, optionalInt("limit")],
+        makeDynamicArrayDatatypeAvailable(
+          this.sr,
+          b.strType(),
+          EDatatypeMutability.Mut,
+          EStorageClass.Value,
+          sourceloc,
+          false
+        ),
+        [],
+        `__c__("return hzstd_text_split(hzstd_make_heap_allocator(), this, separator, ${cOptionalInt("limit")});");`
+      );
+    });
+    add(["replace", "replaceFirst", "replaceLast"], (name, sourceloc) => {
+      const modes: Record<string, string> = {
+        replace: "hzstd_text_replace_all",
+        replaceFirst: "hzstd_text_replace_first",
+        replaceLast: "hzstd_text_replace_last",
+      };
+      const mode = modes[name];
+      return strMethod(
+        `__hz_str_${name}_`,
+        "hzstd_text_replace",
+        [searchParam(), { name: "replacement", type: b.strType() }],
+        b.strType(),
+        [],
+        `__c__("return hzstd_text_replace(hzstd_make_heap_allocator(), this, search, replacement, ${mode});");`
+      );
+    });
+    add(["repeat"], (name, sourceloc) => {
+      return strMethod(
+        "__hz_str_repeat_",
+        "hzstd_text_repeat",
+        [{ name: "count", type: b.intType() }],
+        b.strType(),
+        [],
+        `__c__("return hzstd_text_repeat(hzstd_make_heap_allocator(), this, count);");`
+      );
+    });
+    add(["padStart", "padEnd"], (name, sourceloc) => {
+      return strMethod(
+        name === "padStart" ? "__hz_str_pad_start_" : "__hz_str_pad_end_",
+        "hzstd_text_pad",
+        [
+          { name: "length", type: b.intType() },
+          {
+            name: "pad",
+            optional: true,
+            type: b.untaggedUnionTypeUse([b.strType(), b.noneType()], null),
+          },
+        ],
+        b.strType(),
+        [],
+        `__c__("return hzstd_text_pad(hzstd_make_heap_allocator(), this, length, pad.tag == 0 ? pad.as_tag_0 : HZSTD_STRING(\\" \\", 1), ${name === "padStart"});");`
+      );
+    });
+    add(["trim", "trimStart", "trimEnd"], (name, sourceloc) => {
+      return strMethod(
+        `__hz_str_${name}_`,
+        "hzstd_text_trim",
+        [],
+        b.strType(),
+        [],
+        `__c__("return hzstd_text_trim(this, ${name !== "trimEnd"}, ${name !== "trimStart"});");`
+      );
+    });
+    add(["characterAt"], (name, sourceloc) => {
+      return strMethod(
+        "__hz_str_character_at_",
+        "hzstd_text_character_at",
+        [{ name: "offset", type: b.intType() }],
+        b.strType(),
+        operationName("characterAt")
+      );
+    });
+    add(["nextCharacterOffset"], (name, sourceloc) => {
+      return strMethod(
+        "__hz_str_next_character_offset_",
+        "hzstd_text_next_character_offset",
+        [{ name: "offset", type: b.intType() }],
+        b.intType(),
+        operationName("nextCharacterOffset")
+      );
+    });
+    add(["previousCharacterOffset"], (name, sourceloc) => {
+      return strMethod(
+        "__hz_str_previous_character_offset_",
+        "hzstd_text_previous_character_offset",
+        [{ name: "offset", type: b.intType() }],
+        b.intType(),
+        operationName("previousCharacterOffset")
+      );
+    });
+    add(["isCharacterBoundary"], (name, sourceloc) => {
+      return strMethod(
+        "__hz_str_is_character_boundary_",
+        "hzstd_text_is_boundary",
+        [{ name: "offset", type: b.intType() }],
+        b.boolType()
+      );
+    });
+    add(["countCharacters"], (name, sourceloc) => {
+      return strMethod(
+        "__hz_str_count_characters_",
+        "hzstd_text_count_characters",
+        [],
+        b.intType()
+      );
+    });
+    add(["countCharacterOffset"], (name, sourceloc) => {
+      return strMethod(
+        "__hz_str_count_character_offset_",
+        "hzstd_text_count_character_offset",
+        [{ name: "count", type: b.intType() }],
+        b.intType()
+      );
+    });
+    add(["countColumns"], (name, sourceloc) => {
+      return strMethod(
+        "__hz_str_count_columns_",
+        "hzstd_text_count_columns",
+        [],
+        b.intType()
+      );
+    });
+    // Code points: the level below characters, for code that really
+    // works on them (a decoder, a protocol that counts them, a stream's
+    // pieces, which are cut between code points). Text as the user sees
+    // it is characters: use the character methods above unless you know
+    // you need code points. Same rules as the character methods: the
+    // offset methods panic out of range and inside a code point,
+    // isCodePointBoundary never panics, countCodePoints walks.
+    add(["codePointAt"], (name, sourceloc) => {
+      return strMethod(
+        "__hz_str_code_point_at_",
+        "hzstd_text_code_point_at",
+        [{ name: "offset", type: b.intType() }],
+        b.intType(),
+        operationName("codePointAt")
+      );
+    });
+    add(["nextCodePointOffset"], (name, sourceloc) => {
+      return strMethod(
+        "__hz_str_next_code_point_offset_",
+        "hzstd_text_next_code_point_offset",
+        [{ name: "offset", type: b.intType() }],
+        b.intType(),
+        operationName("nextCodePointOffset")
+      );
+    });
+    add(["previousCodePointOffset"], (name, sourceloc) => {
+      return strMethod(
+        "__hz_str_previous_code_point_offset_",
+        "hzstd_text_previous_code_point_offset",
+        [{ name: "offset", type: b.intType() }],
+        b.intType(),
+        operationName("previousCodePointOffset")
+      );
+    });
+    add(["isCodePointBoundary"], (name, sourceloc) => {
+      return strMethod(
+        "__hz_str_is_code_point_boundary_",
+        "hzstd_text_is_code_point_boundary",
+        [{ name: "offset", type: b.intType() }],
+        b.boolType()
+      );
+    });
+    add(["countCodePoints"], (name, sourceloc) => {
+      return strMethod(
+        "__hz_str_count_code_points_",
+        "hzstd_text_count_code_points",
+        [],
+        b.intType()
+      );
+    });
+    this.strMethods = table;
+    return table;
+  }
+
+  /** `int.max`, `u8.min`: an integer type's limits. */
+  integerLimitMember(
+    typeDefId: Semantic.TypeDefId,
+    name: "min" | "max",
+    sourceloc: SourceLoc
+  ): [Semantic.Expression, Semantic.ExprId] {
+    const datatypeValue = this.sr.typeDefNodes.get(typeDefId);
+    assert(
+      datatypeValue.variant === Semantic.ENode.PrimitiveDatatype &&
+        hasIntegerLimits(datatypeValue)
+    );
+    return this.sr.b.literalValue(
+      {
+        type: datatypeValue.primitive,
+        unit: null,
+        value: Conversion.getIntegerMinMax(datatypeValue.primitive)[
+          name === "min" ? 0 : 1
+        ],
+      },
+      sourceloc
+    );
+  }
+
+  /**
+   * str.fromByte(u8) (ASCII only), str.fromCodePoint(int) (a code point,
+   * the level below characters: see the str code point methods) and
+   * str.isScalarValue(int) (whether fromCodePoint takes the value).
+   */
+  strTypeFunctionMember(
+    name: "fromByte" | "fromCodePoint" | "isScalarValue",
+    sourceloc: SourceLoc
+  ): [Semantic.Expression, Semantic.ExprId] {
+    const fromByte = name === "fromByte";
+    const isScalarValue = name === "isScalarValue";
+    const funcname = {
+      fromByte: "__hz_str_from_byte",
+      fromCodePoint: "__hz_str_from_code_point",
+      isScalarValue: "__hz_str_is_scalar_value",
+    }[name];
+
+    let [func, funcId] = [null, null] as [
+      Semantic.FunctionSymbol | null,
+      Semantic.SymbolId | null,
+    ];
+    if (this.sr.syntheticFunctions.has(funcname)) {
+      funcId = this.sr.syntheticFunctions.get(funcname)!;
+      assert(funcId);
+      const sym = this.sr.symbolNodes.get(funcId);
+      assert(sym.variant === Semantic.ENode.FunctionSymbol);
+      func = sym;
+    } else {
+      const functionType = makeRawFunctionDatatypeAvailable(this.sr, {
+        parameters: [
+          {
+            optional: false,
+            type: fromByte ? this.sr.b.u8Type() : this.sr.b.intType(),
+          },
+        ],
+        returnType: isScalarValue
+          ? this.sr.b.boolType()
+          : this.sr.b.strType(),
+        requires: {
+          final: true,
+          pure: false,
+          noreturn: false,
+          noreturnIf: null,
+        },
+        sourceloc: sourceloc,
+        vararg: false,
+      });
+
+      const cFunction = fromByte
+        ? "hzstd_text_from_byte"
+        : "hzstd_text_from_code_point";
+      const code = isScalarValue
+        ? `__c__("return hzstd_text_is_scalar_value(value);");`
+        : `__c__("return ${cFunction}(hzstd_make_heap_allocator(), value);");`;
+
+      [func, funcId] = this.sr.b.syntheticFunctionFromCode({
+        functionTypeId: functionType,
+        parameterNames: ["value"],
+        funcname: funcname,
+        bodySourceCode: code,
+        currentScope: this.currentContext.currentScope,
+        sourceloc: sourceloc,
+        envType: null,
+      });
+      this.sr.syntheticFunctions.set(funcname, funcId);
+    }
+
+    assert(func && funcId);
+
+    return this.sr.b.addExpr(this.sr, {
+      variant: Semantic.ENode.SymbolValueExpr,
+      instanceIds: [],
+      symbol: funcId,
+      isTemporary: true,
+      sourceloc: sourceloc,
+      type: makeTypeUse(
+        this.sr,
+        func.type,
+        EDatatypeMutability.Const,
+        EStorageClass.Value,
+        sourceloc
+      )[1],
+      flow: Semantic.FlowResult.fallthrough(),
+      writes: Semantic.WriteResult.empty(),
+    });
   }
 
   elaborateStatement(
@@ -17975,9 +20229,9 @@ export class SemanticElaborator {
                 unsafe: inference?.unsafe,
               }
             );
-            const resultFlow = Semantic.FlowResult.empty();
-            resultFlow.addAll(conditionExpr.flow);
-            resultFlow.addAll(flow);
+            // The condition runs, then the block: in sequence, so a block that
+            // always returns does not fall through.
+            const resultFlow = this.sequenceControlFlow(conditionExpr.flow, flow);
             const resultWrites = Semantic.WriteResult.empty();
             resultWrites.addAll(conditionExpr.writes);
             resultWrites.addAll(writes);
@@ -18011,10 +20265,10 @@ export class SemanticElaborator {
                   unsafe: inference?.unsafe,
                 }
               );
-              const resultFlow = Semantic.FlowResult.empty();
-              resultFlow.addAll(conditionExpr.flow);
-              resultFlow.addAll(elifConditionExpr.flow);
-              resultFlow.addAll(flow);
+              const resultFlow = this.sequenceControlFlow(
+                this.sequenceControlFlow(conditionExpr.flow, elifConditionExpr.flow),
+                flow
+              );
               const resultWrites = Semantic.WriteResult.empty();
               resultWrites.addAll(conditionExpr.writes);
               resultWrites.addAll(elifConditionExpr.writes);
@@ -18038,14 +20292,13 @@ export class SemanticElaborator {
                 unsafe: inference?.unsafe,
               }
             );
-            const resultFlow = Semantic.FlowResult.empty();
-            resultFlow.addAll(conditionExpr.flow);
-            // Add flows from all elseif conditions that were checked but not taken
+            let resultFlow = conditionExpr.flow;
+            // Every elseif condition was checked but not taken, then the block ran
             for (const elif of s.elseif) {
               const [elifConditionExpr] = this.expr(elif.condition!, undefined);
-              resultFlow.addAll(elifConditionExpr.flow);
+              resultFlow = this.sequenceControlFlow(resultFlow, elifConditionExpr.flow);
             }
-            resultFlow.addAll(flow);
+            resultFlow = this.sequenceControlFlow(resultFlow, flow);
             const resultWrites = Semantic.WriteResult.empty();
             resultWrites.addAll(conditionExpr.writes);
             // Add writes from all elseif conditions that were checked but not taken
@@ -19240,6 +21493,43 @@ export class SemanticElaborator {
       // =================================================================================================================
       // =================================================================================================================
 
+      // See Collect.TupleDestructuringStatement: the hidden variable is bound
+      // already, the names follow; this only checks that they fit.
+      case Collect.ENode.TupleDestructuringStatement: {
+        const [, tupleId] = this.expr(s.tuple, undefined);
+        // The tuple as written: without the hidden binding's `const`.
+        const tupleTypeText = Semantic.serializeTypeDef(
+          this.sr,
+          this.sr.typeUseNodes.get(
+            this.resolveAlias(this.sr.exprNodes.get(tupleId).type)
+          ).type
+        );
+        const tuple = this.tupleTypeOf(tupleId);
+        if (!tuple) {
+          throw new CompilerError(
+            `Only a tuple can be destructured, not '${tupleTypeText}'`,
+            s.sourceloc,
+            HazeErrorCode.TupleDestructuringNotATuple
+          );
+        }
+        if (tuple.elements.length !== s.nameCount) {
+          throw new CompilerError(
+            `Destructuring binds ${s.nameCount} ${s.nameCount === 1 ? "name" : "names"}, but '${tupleTypeText}' has ${tuple.elements.length} ${tuple.elements.length === 1 ? "element" : "elements"}`,
+            s.sourceloc,
+            HazeErrorCode.TupleDestructuringCountMismatch
+          );
+        }
+        return {
+          statementId: this.sr.b.addStatement(this.sr, {
+            variant: Semantic.ENode.ExprStatement,
+            expr: this.sr.b.noneExpr()[1],
+            sourceloc: s.sourceloc,
+          })[1],
+          flow: Semantic.FlowResult.fallthrough(),
+          writes: Semantic.WriteResult.empty(),
+        };
+      }
+
       case Collect.ENode.ForEachStatement: {
         if (s.comptime) {
           const valueId = this.expr(s.value, undefined)[1];
@@ -19425,6 +21715,16 @@ export class SemanticElaborator {
             };
           }
 
+          const comptimeTuple = this.tupleTypeOf(valueId);
+          if (comptimeTuple) {
+            return this.comptimeForEachOverTuple(
+              s,
+              valueId,
+              comptimeTuple,
+              inference
+            );
+          }
+
           const r = EvalCTFE(this.sr, valueId);
           if (!r.ok) {
             throw new CompilerError(
@@ -19589,6 +21889,11 @@ export class SemanticElaborator {
         );
         const arrayType = this.sr.typeDefNodes.get(arrayTypeUse.type);
 
+        const loopTuple = this.tupleTypeOf(arrayExprId);
+        if (loopTuple) {
+          return this.forEachOverTuple(s, arrayExprId, loopTuple, inference);
+        }
+
         // Step 2: Validate it's an array and extract element type
         if (
           arrayType.variant !== Semantic.ENode.FixedArrayDatatype &&
@@ -19637,8 +21942,11 @@ export class SemanticElaborator {
 
         // The loop variable is a copy of each element. For nocopy elements
         // that is a second binding (§9.2); they are used in place through
-        // `arr[i]` instead (§8).
-        if (Conversion.isNocopyUse(this.sr, elementTypeUse)) {
+        // `arr[i]` instead (§8). A `_` loop variable binds nothing.
+        if (
+          !s.loopVariableIsPlaceholder &&
+          Conversion.isNocopyUse(this.sr, elementTypeUse)
+        ) {
           throw new CompilerError(
             `'for ${s.loopVariable} in ...' would copy every element, and '${Semantic.serializeTypeUse(this.sr, elementTypeUse)}' is 'nocopy'. Iterate by index and use the elements in place: 'for (let i = 0; i < arr.length; i++) { arr[i]... }'.`,
             s.sourceloc,
@@ -21238,7 +23546,7 @@ export class SemanticElaborator {
     } else if (symbol.variant === Collect.ENode.FunctionSymbol) {
       return this.elaborateFunctionSymbolDirectly(
         symbolId,
-        generics,
+        generics.map((g) => this.expressionAsGenericArg(g)),
         inference,
         sourceloc
       );
@@ -21286,6 +23594,9 @@ export class SemanticElaborator {
     symbolValue: Collect.SymbolValueExpr,
     inference: Semantic.Inference
   ): [Semantic.Expression, Semantic.ExprId] {
+    if (this.isCompletionPlaceholder(symbolValue.name)) {
+      throw this.completeScope("expression");
+    }
     if (symbolValue.name === "null") {
       return this.sr.b.literalValue(
         {
@@ -21696,23 +24007,7 @@ export class SemanticElaborator {
       }
 
       this.withContext(
-        {
-          context: Semantic.mergeSubstitutionContext(
-            elaboratedStructCache.substitutionContext,
-            this.currentContext,
-            {
-              currentScope: this.currentContext.currentScope,
-              genericsScope: this.currentContext.currentScope,
-              instanceDeps: {
-                instanceDependsOn: new Map(),
-                structMembersDependOn: new Map(),
-                symbolDependsOn: new Map(),
-              },
-            }
-          ),
-          inAttemptExpr: null,
-          inFunction: null,
-        },
+        this.structMemberContext(elaboratedStructCache),
         () => {
           const functionSignatureId =
             this.elaborateFunctionSignature(overloadId);
@@ -21739,6 +24034,778 @@ export class SemanticElaborator {
       );
     }
   }
+
+  // ── Tuples (docs/tuples.md) ────────────────────────────────────────────
+
+  // The compile-time-only type of a type value (hzstd_meta_type_t).
+  private isMetaTypeValueType(typeUseId: Semantic.TypeUseId): boolean {
+    const def = this.sr.typeDefNodes.get(
+      this.sr.typeUseNodes.get(this.resolveAlias(typeUseId)).type
+    );
+    return (
+      def.variant === Semantic.ENode.StructDatatype &&
+      def.originalCollectedDefinition === (-1 as Collect.TypeDefId) &&
+      def.name === "hzstd_meta_type_t"
+    );
+  }
+
+  // The tuple type of an elaborated value, aliases resolved, or null.
+  private tupleTypeOf(exprId: Semantic.ExprId): Semantic.TupleDatatypeDef | null {
+    const def = this.sr.typeDefNodes.get(
+      this.sr.typeUseNodes.get(
+        this.resolveAlias(this.sr.exprNodes.get(exprId).type)
+      ).type
+    );
+    return def.variant === Semantic.ENode.TupleDatatype ? def : null;
+  }
+
+  private rejectVoidTupleElement(
+    typeUseId: Semantic.TypeUseId,
+    sourceloc: SourceLoc
+  ) {
+    if (Conversion.isVoidById(this.sr, typeUseId)) {
+      throw new CompilerError(
+        "'void' has no value and cannot be a tuple element",
+        sourceloc,
+        HazeErrorCode.TupleElementIsVoid
+      );
+    }
+  }
+
+  // The index's value when it is known at compile time, which is exactly what
+  // CTFE evaluates: literals, comptime variables, generic value parameters,
+  // `for comptime` indices and arithmetic on those. null: known only at run
+  // time.
+  private compileTimeTupleIndex(indexId: Semantic.ExprId): bigint | null {
+    const ct = evalCT(this.sr, indexId);
+    if (ct === null) {
+      return null;
+    }
+    if (ct.kind === "int") {
+      return ct.value;
+    }
+    if (ct.kind === "type") {
+      const def = this.sr.typeDefNodes.get(
+        this.sr.typeUseNodes.get(ct.typeUseId).type
+      );
+      if (def.variant === Semantic.ENode.LiteralDatatype) {
+        const value = getLiteralIntegerValue(def.literalValue);
+        if (value) {
+          return value[0];
+        }
+      }
+    }
+    throw new CompilerError(
+      "A tuple index must be an integer",
+      this.sr.exprNodes.get(indexId).sourceloc,
+      HazeErrorCode.TupleIndexNotInteger
+    );
+  }
+
+  // `t[i]` with `i` known at compile time: element i, with its own type.
+  private tupleElement(
+    tupleId: Semantic.ExprId,
+    tuple: Semantic.TupleDatatypeDef,
+    index: bigint,
+    sourceloc: SourceLoc
+  ): [Semantic.Expression, Semantic.ExprId] {
+    if (index < 0n || index >= BigInt(tuple.elements.length)) {
+      throw new CompilerError(
+        `Index ${index} is out of range for the tuple '${Semantic.serializeTypeUse(this.sr, this.sr.exprNodes.get(tupleId).type)}' of length ${tuple.elements.length}`,
+        sourceloc,
+        HazeErrorCode.TupleIndexOutOfRange
+      );
+    }
+    const i = Number(index);
+    return this.sr.b.memberAccessRaw(
+      tupleId,
+      Semantic.tupleElementName(i),
+      tuple.elements[i],
+      this.sr.exprNodes.get(tupleId).isTemporary,
+      sourceloc
+    );
+  }
+
+  // The union of a tuple's element types: what a run-time index yields.
+  private tupleElementUnion(
+    tupleId: Semantic.ExprId,
+    tuple: Semantic.TupleDatatypeDef,
+    what: string,
+    sourceloc: SourceLoc
+  ): Semantic.TypeUseId {
+    if (tuple.elements.length === 0) {
+      throw new CompilerError(
+        `${what} the empty tuple '()': it has no element, so there is no element type`,
+        sourceloc,
+        HazeErrorCode.TupleEmptyHasNoElement
+      );
+    }
+    if (!this.inFunction) {
+      throw new CompilerError(
+        `${what} a tuple is only possible inside a function body`,
+        sourceloc,
+        HazeErrorCode.TupleDynamicAccessOutsideFunction
+      );
+    }
+    void tupleId;
+    return this.sr.b.untaggedUnionTypeUse(tuple.elements, sourceloc);
+  }
+
+  // `t[i]` with `i` known only at run time: the element as the union of all
+  // element types, chosen by comparing the index, and a panic when it is out
+  // of range.
+  private tupleDynamicElement(
+    tupleId: Semantic.ExprId,
+    tuple: Semantic.TupleDatatypeDef,
+    indexId: Semantic.ExprId,
+    sourceloc: SourceLoc
+  ): [Semantic.Expression, Semantic.ExprId] {
+    const resultType = this.tupleElementUnion(
+      tupleId,
+      tuple,
+      "Indexing at run time",
+      sourceloc
+    );
+    const indexDef = this.sr.typeDefNodes.get(
+      this.sr.typeUseNodes.get(
+        this.resolveAlias(this.sr.exprNodes.get(indexId).type)
+      ).type
+    );
+    if (
+      indexDef.variant !== Semantic.ENode.PrimitiveDatatype ||
+      !Conversion.isInteger(indexDef.primitive)
+    ) {
+      throw new CompilerError(
+        "A tuple index must be an integer",
+        sourceloc,
+        HazeErrorCode.TupleIndexNotInteger
+      );
+    }
+    // Evaluated once, into an `int` the out-of-range panic can print.
+    const intType = makePrimitiveAvailable(
+      this.sr,
+      EPrimitive.int,
+      EDatatypeMutability.Default,
+      sourceloc
+    );
+    const indexSymbolId = this.loopLocal(
+      makeTempName(),
+      intType,
+      EVariableMutability.Default,
+      sourceloc
+    );
+    const indexBinding = this.localDefinition(
+      indexSymbolId,
+      Conversion.MakeConversionOrThrow(
+        this.sr,
+        indexId,
+        intType,
+        this.currentContext.constraints,
+        sourceloc,
+        Conversion.Mode.Explicit,
+        false
+      ),
+      sourceloc
+    );
+    const element = this.tupleDispatch(
+      this.bindDispatchReceiver(tupleId, sourceloc),
+      [indexBinding],
+      [this.sr.exprNodes.get(indexId)],
+      indexSymbolId,
+      tuple,
+      resultType,
+      sourceloc
+    );
+    this.tupleDynamicElements.add(element[1]);
+    return element;
+  }
+
+  // The element an index known only at run time selects has no single type
+  // to write, so it is read-only (docs/tuples.md).
+  private rejectTupleDynamicWrite(
+    targetId: Semantic.ExprId,
+    sourceloc: SourceLoc
+  ) {
+    if (this.tupleDynamicElements.has(targetId)) {
+      throw new CompilerError(
+        "An element of a tuple can only be written through an index known at compile time",
+        sourceloc,
+        HazeErrorCode.TupleDynamicIndexWrite
+      );
+    }
+  }
+
+  // The element at the index held by the `int` local `indexSymbolId`.
+  private tupleDispatch(
+    tuple: DispatchReceiver,
+    indexPrelude: Semantic.StatementId[],
+    indexSources: Semantic.Expression[],
+    indexSymbolId: Semantic.SymbolId,
+    tupleDef: Semantic.TupleDatatypeDef,
+    resultType: Semantic.TypeUseId,
+    sourceloc: SourceLoc
+  ): [Semantic.Expression, Semantic.ExprId] {
+    const index = () => this.sr.b.symbolValue(indexSymbolId, sourceloc)[1];
+    const branches = tupleDef.elements.map((elementType, k) => ({
+      condition: this.compareElaboratedExprs(
+        index(),
+        this.sr.b.literal(BigInt(k), sourceloc)[1],
+        EBinaryOperation.Equal,
+        sourceloc
+      )[1],
+      value: Conversion.MakeConversionOrThrow(
+        this.sr,
+        this.sr.b.memberAccessRaw(
+          tuple.ref(),
+          Semantic.tupleElementName(k),
+          elementType,
+          true,
+          sourceloc
+        )[1],
+        resultType,
+        this.currentContext.constraints,
+        sourceloc,
+        Conversion.Mode.Implicit,
+        false
+      ),
+    }));
+    // The runtime's own panic, with an array's message (hzstd_array.h). A
+    // compiler-made fmt.format call here would instantiate it a second time
+    // under the same C name (see arraySubscript).
+    const indexSymbol = this.sr.symbolNodes.get(indexSymbolId);
+    assert(indexSymbol.variant === Semantic.ENode.VariableSymbol);
+    const panic = this.sr.b.addStatement(this.sr, {
+      variant: Semantic.ENode.InlineCStatement,
+      value: `hzstd_panic_fmt("tuple index out of range [%" PRId64 "] with length %" PRId64, (hzstd_int_t)${indexSymbol.name}, (hzstd_int_t)${tupleDef.elements.length});`,
+      sourceloc: sourceloc,
+    })[1];
+    return this.buildDispatch(
+      [...tuple.prelude, ...indexPrelude],
+      [tuple.source, ...indexSources],
+      branches,
+      { kind: "statements", statements: [panic] },
+      resultType,
+      sourceloc
+    );
+  }
+
+  // A member of a tuple TYPE: `T.length`, and `T.elements`, the element
+  // types as a compile-time array like a union's `T.variants`.
+  private tupleTypeMember(
+    tuple: Semantic.TupleDatatypeDef,
+    tupleType: Semantic.TypeUseId,
+    name: string,
+    sourceloc: SourceLoc
+  ): [Semantic.Expression, Semantic.ExprId] {
+    if (name === "length") {
+      return this.sr.b.literalValue(
+        {
+          type: EPrimitive.int,
+          unit: null,
+          value: BigInt(tuple.elements.length),
+        },
+        sourceloc
+      );
+    }
+    if (name === "elements") {
+      const elementExprs = tuple.elements.map(
+        (e) => this.sr.b.datatypeUseAsValue(e, sourceloc)[1]
+      );
+      const arrayType = makeStackArrayDatatypeAvailable(
+        this.sr,
+        this.ensureMetaTypeValueType(sourceloc),
+        BigInt(elementExprs.length),
+        EDatatypeMutability.Const,
+        EStorageClass.Value,
+        sourceloc
+      );
+      return this.sr.b.arrayLiteral(
+        arrayType,
+        elementExprs,
+        this.inFunction,
+        null,
+        sourceloc
+      );
+    }
+    throw new CompilerError(
+      `The tuple type '${Semantic.serializeTypeUse(this.sr, tupleType)}' has no member named '${name}'; it has 'length' and 'elements'`,
+      sourceloc,
+      HazeErrorCode.TupleHasNoMember
+    );
+  }
+
+  // The tuple type a literal of this many elements is expected to have: the
+  // context's type when it is such a tuple, or the one such tuple among the
+  // members of an expected union.
+  private expectedTupleType(
+    inference: Semantic.Inference,
+    elementCount: number
+  ): { use: Semantic.TypeUseId; def: Semantic.TupleDatatypeDef } | null {
+    const expected = inference?.gonnaInstantiateStructWithType;
+    if (expected === undefined) {
+      return null;
+    }
+    const resolvedUse = this.resolveAlias(expected);
+    const def = this.sr.typeDefNodes.get(
+      this.sr.typeUseNodes.get(resolvedUse).type
+    );
+    if (def.variant === Semantic.ENode.TupleDatatype) {
+      return def.elements.length === elementCount
+        ? { use: expected, def: def }
+        : null;
+    }
+    if (def.variant === Semantic.ENode.UntaggedUnionDatatype) {
+      const candidates = def.members.flatMap((m) => {
+        const memberDef = this.sr.typeDefNodes.get(
+          this.sr.typeUseNodes.get(this.resolveAlias(m)).type
+        );
+        return memberDef.variant === Semantic.ENode.TupleDatatype &&
+          memberDef.elements.length === elementCount
+          ? [{ use: m, def: memberDef }]
+          : [];
+      });
+      return candidates.length === 1 ? candidates[0] : null;
+    }
+    return null;
+  }
+
+  // `()`, `(a,)`, `(a, b)`: a value of the lowered struct. An element takes
+  // its type from the context's tuple type when there is one, and makes its
+  // own type otherwise, as an anonymous struct's member does.
+  tupleLiteral(
+    expr: Collect.TupleLiteralExpr,
+    inference: Semantic.Inference
+  ): [Semantic.Expression, Semantic.ExprId] {
+    const expected = this.expectedTupleType(inference, expr.elements.length);
+    const elementIds = expr.elements.map((e, i) => {
+      const expectedElement = expected?.def.elements[i];
+      const [element, elementId] = this.expr(e, {
+        gonnaInstantiateStructWithType: expectedElement,
+        unsafe: inference?.unsafe,
+      });
+      if (element.variant === Semantic.ENode.DatatypeAsValueExpr) {
+        throw new CompilerError(
+          `'${Semantic.serializeTypeUse(this.sr, element.type)}' is a type, not a value; a tuple type is written where a type is expected, or as 'type (A, B)'`,
+          element.sourceloc,
+          HazeErrorCode.TupleElementIsAType
+        );
+      }
+      this.rejectVoidTupleElement(element.type, element.sourceloc);
+      if (expectedElement === undefined) {
+        return elementId;
+      }
+      return Conversion.MakeConversionOrThrow(
+        this.sr,
+        elementId,
+        expectedElement,
+        this.currentContext.constraints,
+        element.sourceloc,
+        Conversion.Mode.Implicit,
+        inference?.unsafe ?? false
+      );
+    });
+
+    const tupleType = expected
+      ? expected.use
+      : makeTupleDatatypeAvailable(
+          this.sr,
+          elementIds.map((id) => this.sr.exprNodes.get(id).type),
+          EDatatypeMutability.Default,
+          expr.sourceloc
+        );
+
+    const flow = Semantic.FlowResult.fallthrough();
+    const writes = Semantic.WriteResult.empty();
+    const instanceIds = new Set<Semantic.InstanceId>();
+    for (const id of elementIds) {
+      const element = this.sr.exprNodes.get(id);
+      flow.addAll(element.flow);
+      writes.addAll(element.writes);
+      if ("instanceIds" in element) {
+        element.instanceIds.forEach((i) => instanceIds.add(i));
+      }
+    }
+    return this.sr.b.addExpr<Semantic.StructLiteralExpr>(this.sr, {
+      variant: Semantic.ENode.StructLiteralExpr,
+      instanceIds: [...instanceIds],
+      assign: elementIds.map((id, i) => ({
+        name: Semantic.tupleElementName(i),
+        value: id,
+      })),
+      type: tupleType,
+      inFunction: this.inFunction,
+      allocator: null,
+      sourceloc: expr.sourceloc,
+      isTemporary: true,
+      flow: flow,
+      writes: writes,
+    });
+  }
+
+  // The loop variable's definition goes in front of the body it serves.
+  private prependToBlockScope(
+    scopeId: Semantic.BlockScopeId,
+    statements: Semantic.StatementId[]
+  ) {
+    const scope = this.sr.blockScopeNodes.get(scopeId);
+    scope.statements.unshift(...statements);
+  }
+
+  // A loop variable is a copy of each element (as for an array).
+  private rejectNocopyTupleLoop(
+    s: Collect.ForEachStatement,
+    tuple: Semantic.TupleDatatypeDef
+  ) {
+    if (s.loopVariableIsPlaceholder) {
+      return;
+    }
+    for (const element of tuple.elements) {
+      if (Conversion.isNocopyUse(this.sr, element)) {
+        throw new CompilerError(
+          `'for ${s.loopVariable} in ...' would copy every element, and '${Semantic.serializeTypeUse(this.sr, element)}' is 'nocopy'. Use the elements in place: 't[0]...'.`,
+          s.sourceloc,
+          HazeErrorCode.NocopySecondBinding
+        );
+      }
+    }
+  }
+
+  private loopLocal(
+    name: string,
+    type: Semantic.TypeUseId,
+    mutability: EVariableMutability,
+    sourceloc: SourceLoc
+  ): Semantic.SymbolId {
+    return this.sr.b.addSymbol(this.sr, {
+      variant: Semantic.ENode.VariableSymbol,
+      comptime: false,
+      comptimeValue: null,
+      concrete: true,
+      export: false,
+      extern: EExternLanguage.None,
+      requiresHoisting: false,
+      memberOfStruct: null,
+      mutability: mutability,
+      name: name,
+      parentSymbolId: null,
+      sourceloc: sourceloc,
+      type: type,
+      variableContext: EVariableContext.FunctionLocal,
+    } satisfies Semantic.VariableSymbol)[1];
+  }
+
+  private localDefinition(
+    symbolId: Semantic.SymbolId,
+    value: Semantic.ExprId,
+    sourceloc: SourceLoc
+  ): Semantic.StatementId {
+    const symbol = this.sr.symbolNodes.get(symbolId);
+    assert(symbol.variant === Semantic.ENode.VariableSymbol);
+    return this.sr.b.addStatement(this.sr, {
+      variant: Semantic.ENode.VariableStatement,
+      name: symbol.name,
+      comptime: false,
+      sourceloc: sourceloc,
+      value: value,
+      intrinsicTakeAddrOfValue: false,
+      stackrefInit: null,
+      variableSymbol: symbolId,
+    })[1];
+  }
+
+  // `for x, i in t`: a plain counting loop over the elements, `x` being the
+  // element as a run-time index yields it (the union of the element types).
+  //
+  //   { <bind t>; for (let k = 0; k < n; k = k + 1) { const x = t[k];
+  //     const i = k; <body> } }
+  //
+  // `i` is a copy of the counter, so the body cannot move the loop.
+  private forEachOverTuple(
+    s: Collect.ForEachStatement,
+    tupleId: Semantic.ExprId,
+    tuple: Semantic.TupleDatatypeDef,
+    inference: Semantic.Inference
+  ): {
+    statementId: Semantic.StatementId;
+    flow: Semantic.FlowResult;
+    writes: Semantic.WriteResult;
+  } {
+    const sourceloc = s.sourceloc;
+    const elementType = this.tupleElementUnion(
+      tupleId,
+      tuple,
+      `'for ${s.loopVariable} in ...' over`,
+      sourceloc
+    );
+    this.rejectNocopyTupleLoop(s, tuple);
+    const intType = makePrimitiveAvailable(
+      this.sr,
+      EPrimitive.int,
+      EDatatypeMutability.Default,
+      sourceloc
+    );
+
+    const receiver = this.bindDispatchReceiver(tupleId, sourceloc);
+    const counterId = this.loopLocal(
+      makeTempName(),
+      intType,
+      EVariableMutability.Default,
+      sourceloc
+    );
+    const counter = () => this.sr.b.symbolValue(counterId, sourceloc)[1];
+
+    const loopVariableId = this.loopLocal(
+      s.loopVariable,
+      elementType,
+      EVariableMutability.Const,
+      sourceloc
+    );
+    // `const int`, as an array loop's index: the same type, so a generic
+    // function it is passed to is instantiated once.
+    const indexVariableId = s.indexVariable
+      ? this.loopLocal(
+          s.indexVariable,
+          makePrimitiveAvailable(
+            this.sr,
+            EPrimitive.int,
+            EDatatypeMutability.Const,
+            sourceloc
+          ),
+          EVariableMutability.Const,
+          sourceloc
+        )
+      : null;
+
+    if (!this.sr.syntheticScopeToVariableMap.has(s.body)) {
+      this.sr.syntheticScopeToVariableMap.set(s.body, new Map());
+    }
+    const syntheticMap = this.sr.syntheticScopeToVariableMap.get(s.body)!;
+    syntheticMap.set(s.loopVariable, loopVariableId);
+    if (s.indexVariable && indexVariableId) {
+      syntheticMap.set(s.indexVariable, indexVariableId);
+    }
+    const {
+      flow: bodyFlow,
+      writes,
+      scopeId,
+    } = this.withinLoopBody(() =>
+      this.makeAndElaborateBlockScope(s.body, {
+        lastExprIsEmit: false,
+        unsafe: inference?.unsafe,
+      })
+    );
+    syntheticMap.delete(s.loopVariable);
+    if (s.indexVariable) {
+      syntheticMap.delete(s.indexVariable);
+    }
+
+    const elementStatements = [
+      this.localDefinition(
+        loopVariableId,
+        this.tupleDispatch(
+          { ...receiver, prelude: [] },
+          [],
+          [],
+          counterId,
+          tuple,
+          elementType,
+          sourceloc
+        )[1],
+        sourceloc
+      ),
+    ];
+    if (indexVariableId) {
+      elementStatements.push(
+        this.localDefinition(indexVariableId, counter(), sourceloc)
+      );
+    }
+    this.prependToBlockScope(scopeId, elementStatements);
+
+    const forStatement = this.sr.b.addStatement(this.sr, {
+      variant: Semantic.ENode.ForStatement,
+      body: scopeId,
+      initStatement: this.localDefinition(
+        counterId,
+        this.sr.b.literal(0n, sourceloc)[1],
+        sourceloc
+      ),
+      loopCondition: this.compareElaboratedExprs(
+        counter(),
+        this.sr.b.literal(BigInt(tuple.elements.length), sourceloc)[1],
+        EBinaryOperation.LessThan,
+        sourceloc
+      )[1],
+      loopIncrement: this.sr.b.assignment(
+        counter(),
+        EAssignmentOperation.Rebind,
+        this.sr.b.binaryExpr(
+          counter(),
+          EBinaryOperation.Add,
+          this.sr.b.literal(1n, sourceloc)[1],
+          sourceloc
+        )[1],
+        this.currentContext.constraints,
+        sourceloc,
+        undefined
+      )[1],
+      sourceloc: sourceloc,
+    })[1];
+
+    const flow = Semantic.FlowResult.empty();
+    flow.addExitFlows(receiver.source.flow);
+    this.absorbLoopBodyFlow(flow, bodyFlow);
+    const loopWrites = writes.withAll(receiver.source.writes);
+    return {
+      statementId: this.sr.b.exprStatement(
+        this.sr.b.blockScopeExpr(
+          this.sr.b.blockScope(
+            [...receiver.prelude, forStatement],
+            this.sr.b.noneExpr()[1],
+            sourceloc
+          )[1],
+          flow,
+          loopWrites
+        )[1]
+      )[1],
+      flow: flow,
+      writes: loopWrites,
+    };
+  }
+
+  // `for comptime x, i in t`: unrolled, each `x` an element with its own
+  // type and `i` its compile-time index, as over a parameter pack.
+  private comptimeForEachOverTuple(
+    s: Collect.ForEachStatement,
+    tupleId: Semantic.ExprId,
+    tuple: Semantic.TupleDatatypeDef,
+    inference: Semantic.Inference
+  ): {
+    statementId: Semantic.StatementId;
+    flow: Semantic.FlowResult;
+    writes: Semantic.WriteResult;
+  } {
+    const sourceloc = s.sourceloc;
+    this.rejectNocopyTupleLoop(s, tuple);
+    const receiver = this.bindDispatchReceiver(tupleId, sourceloc);
+
+    if (!this.sr.syntheticScopeToVariableMap.has(s.body)) {
+      this.sr.syntheticScopeToVariableMap.set(s.body, new Map());
+    }
+    const syntheticMap = this.sr.syntheticScopeToVariableMap.get(s.body)!;
+    const outerLoopValue = syntheticMap.get(s.loopVariable);
+    const outerLoopIndex = s.indexVariable
+      ? syntheticMap.get(s.indexVariable)
+      : undefined;
+
+    let loopIndexId: Semantic.SymbolId | undefined;
+    if (s.indexVariable) {
+      loopIndexId = this.sr.b.addSymbol(this.sr, {
+        variant: Semantic.ENode.VariableSymbol,
+        comptime: true,
+        comptimeValue: null,
+        concrete: true,
+        export: false,
+        extern: EExternLanguage.None,
+        requiresHoisting: false,
+        memberOfStruct: null,
+        mutability: EVariableMutability.Const,
+        name: s.indexVariable,
+        parentSymbolId: null,
+        sourceloc: sourceloc,
+        type: makePrimitiveAvailable(
+          this.sr,
+          EPrimitive.int,
+          EDatatypeMutability.Const,
+          sourceloc
+        ),
+        variableContext: EVariableContext.FunctionLocal,
+      } satisfies Semantic.VariableSymbol)[1];
+    }
+
+    const resultWrites = receiver.source.writes.withAll(
+      Semantic.WriteResult.empty()
+    );
+    const resultFlow = Semantic.FlowResult.fallthrough();
+    resultFlow.addExitFlows(receiver.source.flow);
+    const allScopes: Semantic.StatementId[] = [...receiver.prelude];
+    for (let i = 0; i < tuple.elements.length; i++) {
+      // Each iteration is a distinct scope with distinct bindings (§1.6).
+      this.comptimeUnrollGeneration++;
+      const loopValueId = this.loopLocal(
+        s.loopVariable,
+        tuple.elements[i],
+        EVariableMutability.Const,
+        sourceloc
+      );
+      syntheticMap.set(s.loopVariable, loopValueId);
+      if (s.indexVariable) {
+        assert(loopIndexId);
+        const loopIndex = this.sr.symbolNodes.get(loopIndexId);
+        assert(loopIndex.variant === Semantic.ENode.VariableSymbol);
+        loopIndex.comptimeValue = this.sr.b.literalValue(
+          { type: EPrimitive.int, unit: null, value: BigInt(i) },
+          sourceloc
+        )[1];
+        syntheticMap.set(s.indexVariable, loopIndexId);
+      }
+
+      const { flow, writes, scopeId } = this.makeAndElaborateBlockScope(
+        s.body,
+        {
+          lastExprIsEmit: false,
+          unsafe: inference?.unsafe,
+        }
+      );
+      this.prependToBlockScope(scopeId, [
+        this.localDefinition(
+          loopValueId,
+          this.sr.b.memberAccessRaw(
+            receiver.ref(),
+            Semantic.tupleElementName(i),
+            tuple.elements[i],
+            true,
+            sourceloc
+          )[1],
+          sourceloc
+        ),
+      ]);
+      resultFlow.addAll(flow);
+      resultWrites.addAll(writes);
+
+      if (outerLoopValue === undefined) {
+        syntheticMap.delete(s.loopVariable);
+      } else {
+        syntheticMap.set(s.loopVariable, outerLoopValue);
+      }
+      if (s.indexVariable) {
+        if (outerLoopIndex === undefined) {
+          syntheticMap.delete(s.indexVariable);
+        } else {
+          syntheticMap.set(s.indexVariable, outerLoopIndex);
+        }
+      }
+
+      allScopes.push(
+        this.sr.b.exprStatement(
+          this.sr.b.blockScopeExpr(scopeId, flow, writes)[1]
+        )[1]
+      );
+    }
+    resultFlow.add(Semantic.FlowType.Fallthrough);
+
+    return {
+      statementId: this.sr.b.exprStatement(
+        this.sr.b.blockScopeExpr(
+          this.sr.b.blockScope(allScopes, this.sr.b.noneExpr()[1], sourceloc)[1],
+          resultFlow,
+          resultWrites
+        )[1]
+      )[1],
+      flow: resultFlow,
+      writes: resultWrites,
+    };
+  }
+
 
   arraySubscript(arraySubscript: Collect.ArraySubscriptExpr) {
     if (arraySubscript.indices.length > 1) {
@@ -21977,6 +25044,27 @@ export class SemanticElaborator {
         );
       }
 
+      // An array of types (`T.elements`, `T.variants`) exists only at
+      // compile time, so an index past its end can never run: it is an error
+      // here, not a panic.
+      if (
+        exprType.variant === Semantic.ENode.FixedArrayDatatype &&
+        this.isMetaTypeValueType(exprType.datatype)
+      ) {
+        const known = evalCT(this.sr, indexId);
+        if (
+          known !== null &&
+          known.kind === "int" &&
+          (known.value < 0n || known.value >= exprType.length)
+        ) {
+          throw new CompilerError(
+            `Index ${known.value} is out of range for the compile-time array of ${exprType.length} types`,
+            arraySubscript.sourceloc,
+            HazeErrorCode.TupleIndexOutOfRange
+          );
+        }
+      }
+
       if (
         valueType.variant !== Semantic.ENode.FixedArrayDatatype &&
         valueType.variant !== Semantic.ENode.DynamicArrayDatatype
@@ -22010,6 +25098,34 @@ export class SemanticElaborator {
         flow: value.flow,
         writes: value.writes,
       });
+    }
+
+    {
+      const tuple = this.tupleTypeOf(valueId);
+      if (tuple) {
+        if (arraySubscript.indices.length !== 1) {
+          throw new CompilerError(
+            "A tuple takes exactly one index",
+            arraySubscript.sourceloc,
+            HazeErrorCode.TupleIndexNotInteger
+          );
+        }
+        const known = this.compileTimeTupleIndex(indexId);
+        if (known !== null) {
+          return this.tupleElement(
+            valueId,
+            tuple,
+            known,
+            arraySubscript.sourceloc
+          );
+        }
+        return this.tupleDynamicElement(
+          valueId,
+          tuple,
+          indexId,
+          arraySubscript.sourceloc
+        );
+      }
     }
 
     if (valueType.variant === Semantic.ENode.ParameterPackDatatype) {
@@ -22494,7 +25610,10 @@ export class SemanticElaborator {
     // type, inject the missing types from the expected callable type so that
     // struct-literal inference and parameter-type inference work inside the body.
     // Explicit annotations are never overwritten -- we only ever assign into a
-    // parameter slot that is still null.
+    // parameter slot that is still null. Only a concrete type is injected:
+    // generic deduction elaborates a closure against a callee parameter type
+    // whose undeduced generics are still placeholders (its result type, as
+    // in `map`'s U), and such a return type comes from the body instead.
     if (
       inference?.gonnaInstantiateStructWithType &&
       (functionSignature.returnType === null || hasInferredParams)
@@ -22508,7 +25627,10 @@ export class SemanticElaborator {
           expectedTypeDef.functionType
         );
         if (funcTypeDef.variant === Semantic.ENode.FunctionDatatype) {
-          if (functionSignature.returnType === null) {
+          if (
+            functionSignature.returnType === null &&
+            this.isConcreteType(funcTypeDef.returnType)
+          ) {
             functionSignature.returnType = funcTypeDef.returnType;
           }
           functionSignature.parameters.forEach((p, i) => {
@@ -22516,7 +25638,7 @@ export class SemanticElaborator {
               return;
             }
             const expectedParam = funcTypeDef.parameters[i];
-            if (expectedParam) {
+            if (expectedParam && this.isConcreteType(expectedParam.type)) {
               p.type = expectedParam.type;
             }
           });
@@ -23920,7 +27042,7 @@ export function isTypeConcrete(sr: Semantic.Context, id: Semantic.TypeUseId) {
 export function IsExprDecisiveForOverloadResolution(
   sr: Semantic.Context,
   exprId: Collect.ExprId
-) {
+): boolean {
   const expr = sr.cc.exprNodes.get(exprId);
 
   switch (expr.variant) {
@@ -23930,6 +27052,14 @@ export function IsExprDecisiveForOverloadResolution(
 
     case Collect.ENode.ParenthesisExpr: {
       return IsExprDecisiveForOverloadResolution(sr, expr.expr);
+    }
+
+    // A tuple literal is made of call arguments, as it were: it can be
+    // elaborated on its own exactly when each element can (docs/tuples.md).
+    case Collect.ENode.TupleLiteralExpr: {
+      return expr.elements.every((e) =>
+        IsExprDecisiveForOverloadResolution(sr, e)
+      );
     }
 
     // A callable with no explicit return type annotation, or with any parameter
@@ -23967,6 +27097,32 @@ export function IsExprDecisiveForOverloadResolution(
 // generics it needs. E.g. `watch(() => n, (v, old) => ...)`: the getter is promoted,
 // T is deduced from it, and the callback is elaborated afterwards against the
 // substituted signature exactly like any other deferred closure.
+// The positions of a lambda literal's parameters written without a type;
+// empty for any other expression.
+function closureParametersLeftForInference(
+  sr: Semantic.Context,
+  exprId: Collect.ExprId
+): number[] {
+  const expr = sr.cc.exprNodes.get(exprId);
+  if (expr.variant === Collect.ENode.ParenthesisExpr) {
+    return closureParametersLeftForInference(sr, expr.expr);
+  }
+  if (expr.variant !== Collect.ENode.CallableExpr) {
+    return [];
+  }
+  const funcSym = sr.cc.symbolNodes.get(expr.functionSymbol);
+  if (funcSym.variant !== Collect.ENode.FunctionSymbol) {
+    return [];
+  }
+  const positions: number[] = [];
+  funcSym.parameters.forEach((p, i) => {
+    if (p.kind === "normal" && p.type === null) {
+      positions.push(i);
+    }
+  });
+  return positions;
+}
+
 function isDeferredClosureArgument(
   sr: Semantic.Context,
   exprId: Collect.ExprId

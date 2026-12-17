@@ -1,0 +1,149 @@
+// REGRESSION TEST -- array.sum() and array.sumAs<S>() (stdlib/core/src/array.hz)
+// on dynamic and fixed arrays, and the two compiler pieces they stand on:
+//
+//   * `if comptime` whose taken branch returns on every path no longer
+//     reports fallthrough, so an inferred return type gets no `| none`
+//     (it used to sequence the condition's flow by union, not in order);
+//   * an array method whose first parameter is typed by one of its own
+//     generics gets that generic from the receiver, so `x.sumAs<u64>()`
+//     needs no array type written, and fixed arrays without an in-place form
+//     reach such methods as a by-value argument (Elaborate.ts,
+//     tryResolveArrayExtensionCall).
+
+namespace cases_sum {
+
+    export fn register(s: mut testsuite.Suite) {
+
+        s.run(
+            "comptime if: a taken branch that always returns adds no none to the inferred return type",
+            """
+fn pick<A>(x: A) {
+    if comptime A is f64 {
+        return 1.5;
+    } else if comptime A is str {
+        return "s";
+    } else {
+        return 2;
+    }
+}
+
+fn onlyThen<A>(x: A) {
+    if comptime A is int {
+        return 7;
+    }
+    return 8;
+}
+
+fn fallsThrough<A>(x: A) {
+    if comptime A is int {
+        let y = 1;
+    } else {
+        return 3;
+    }
+}
+
+fn main(): int {
+    let d: f64 = 1.0;
+    let t: str = "a";
+    let i: int = 1;
+    let b: bool = true;
+    fmt.println(f"{typeof(pick(d)).prettyName} {typeof(pick(t)).prettyName} {typeof(pick(i)).prettyName}");
+    fmt.println(f"{typeof(onlyThen(i)).prettyName} {typeof(onlyThen(b)).prettyName}");
+    fmt.println(f"{typeof(fallsThrough(i)).prettyName} {typeof(fallsThrough(b)).prettyName}");
+    return 0;
+}
+""",
+            "real str int\nint int\nnone int\n"
+        );
+
+        s.run(
+            "sum: integers to int, floats to real, sumAs<S> in any number type, dynamic and fixed arrays",
+            """
+struct Holder {
+    values: [2]i16 = [-5, 7];
+}
+
+fn main(): int {
+    let bytes: []u8 = [200, 100];
+    let ints: []int = [1, -2, 30];
+    let wide: []i64 = [9000000000, 1];
+    let big: []u64 = [18000000000000000000, 1];
+    let doubles: []f64 = [1.5, 2.25];
+    let singles: []f32 = [0.5, 0.25];
+    let reals: []real = [0.5, 0.25];
+    let empty: []i16 = [];
+
+    let a = bytes.sum();
+    let r = doubles.sum();
+    let checkInt: int = a;
+    let checkReal: real = r;
+    fmt.println(f"{a} {typeof(a).prettyName} {r} {typeof(r).prettyName}");
+    fmt.println(f"{ints.sum()} {wide.sum()} {singles.sum()} {reals.sum()} {empty.sum()} {empty.sumAs<f64>()}");
+
+    let u = big.sumAs<u64>();
+    let narrow = bytes.sumAs<u16>();
+    let asDouble = singles.sumAs<f64>();
+    fmt.println(f"{u} {typeof(u).prettyName} {narrow} {typeof(narrow).prettyName} {asDouble} {typeof(asDouble).prettyName}");
+
+    let fixedBytes: [3]u8 = [250, 250, 250];
+    let fixedFloats: [2]f32 = [1.5, 1.0];
+    let h = Holder {};
+    let fs = fixedFloats.sum();
+    fmt.println(f"{fixedBytes.sum()} {fixedBytes.sumAs<u16>()} {fs} {typeof(fs).prettyName} {h.values.sum()} {fixedFloats.sumAs<f32>()}");
+    // A fixed array reaches sum() as a copy: the original is unchanged.
+    fmt.println(f"{fixedBytes[0]} {fixedBytes[2]}");
+    return 0;
+}
+""",
+            "300 int 3.75 real\n29 9000000001 0.75 0.75 0 0\n18000000000000000001 u64 300 u16 0.75 f64\n750 750 2.5 real 2 2.5\n250 250\n"
+        );
+
+        s.compileFails(
+            "sum: a non-number element type is a compile error",
+            """
+fn main(): int {
+    let names: []str = ["a", "b"];
+    names.sum();
+    return 0;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.StaticAssertFailedWithMessage)]
+        );
+
+        s.compileFails(
+            "sumAs: a non-number sum type is a compile error",
+            """
+fn main(): int {
+    let ints: []int = [1, 2];
+    ints.sumAs<str>();
+    return 0;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.StaticAssertFailedWithMessage)]
+        );
+
+        s.compileFails(
+            "sum: u64 does not fit an int, so sum() refuses it (sumAs<u64> is the way)",
+            """
+fn main(): int {
+    let big: []u64 = [1, 2];
+    big.sum();
+    return 0;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.NoSuitableConversionFound)]
+        );
+
+        s.compileFails(
+            "sumAs: floats never add into an integer silently",
+            """
+fn main(): int {
+    let doubles: []f64 = [1.5];
+    doubles.sumAs<int>();
+    return 0;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.NoSuitableConversionFound)]
+        );
+    }
+}

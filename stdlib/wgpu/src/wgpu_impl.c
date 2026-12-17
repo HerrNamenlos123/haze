@@ -20,6 +20,22 @@ WGPUInstance haze_wgpu_create_instance(uint32_t backends) {
   return wgpuCreateInstance(&descriptor);
 }
 
+/* wgpuAdapterRequestDevice with wgpu-native's device extras chained to
+   `descriptor` (whose own chain must be empty): the memory hints exist only
+   there. `memoryHints` is a WGPUMemoryHints value. The extras live on this
+   frame; wgpu-native reads them before the call returns. */
+WGPUFuture haze_wgpu_adapter_request_device(WGPUAdapter adapter, WGPUDeviceDescriptor *descriptor,
+                                           uint32_t memoryHints,
+                                           WGPURequestDeviceCallbackInfo callbackInfo) {
+  WGPUDeviceDescriptorExtras extras = {0};
+  extras.chain.sType = (WGPUSType)WGPUSType_DeviceDescriptorExtras;
+  extras.memoryHints = (WGPUMemoryHints)memoryHints;
+  descriptor->nextInChain = &extras.chain;
+  WGPUFuture future = wgpuAdapterRequestDevice(adapter, descriptor, callbackInfo);
+  descriptor->nextInChain = NULL;
+  return future;
+}
+
 /* Is this adapter a CPU rasterizer (lavapipe, WARP) rather than a GPU? */
 bool haze_wgpu_adapter_is_software(WGPUAdapter adapter) {
   WGPUAdapterInfo info = {0};

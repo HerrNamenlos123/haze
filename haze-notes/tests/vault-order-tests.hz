@@ -243,10 +243,10 @@ fn expectedOrder(): []str {
 // over from an earlier run would be listed with the fixture.
 fn fixtureDir(): str {
     let base = "/tmp";
-    if let tmp = env.get("TEMP") {
+    if let tmp = attempt { env.get("TEMP")?! } else { sys.panic("TEMP is not UTF-8 text") } {
         base = tmp;
     }
-    if let tmp = env.get("TMPDIR") {
+    if let tmp = attempt { env.get("TMPDIR")?! } else { sys.panic("TMPDIR is not UTF-8 text") } {
         base = tmp;
     }
     let stamp = time.now() * 1000000.0;

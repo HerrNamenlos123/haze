@@ -67,6 +67,12 @@ fn launchedInBackground(args: []str): bool {
 }
 
 fn main(): int {
+    let args = sys.args();
+    if !args {
+        fmt.println("quick-todo: the command line is not UTF-8 text");
+        return 1;
+    }
+    let commandLine: []str = args;
     attempt {
         let stackref activateRequested = Box<bool>(false);
         let si = single_instance.init<Activation>({ appId: "quick-todo" }, (activation) => {
@@ -75,7 +81,7 @@ fn main(): int {
         });
         if si.status == single_instance.Status.Error { return 1; }
         if si.status == single_instance.Status.Secondary {
-            return si.send({ args: sys.args() }).exitCode;
+            return si.send({ args: commandLine }).exitCode;
         }
 
         let a = app.App({
@@ -99,14 +105,14 @@ fn main(): int {
         // otherwise point it into a build folder. Not installed: no entry.
         let applyAutostart = (enabled: bool): none => {
             if enabled {
-                if let installed = app.installedExecutable("quick-todo") {
+                if let installed = attempt { app.installedExecutable("quick-todo")?! } else { sys.panic("The folder programs are installed in is not named in UTF-8 text") } {
                     autostart.enable("quick-todo", installed, "--background");
                     return;
                 }
             }
             autostart.disable("quick-todo");
         };
-        quick_todo_ui.openNotes(sdl.prefPath("haze", "quick-todo") + "notes.json", applyAutostart)?!;
+        quick_todo_ui.openNotes(sdl.prefPath("haze", "quick-todo")?! + "notes.json", applyAutostart)?!;
         // Starting writes nothing to the notes: only a change by the user does.
         applyAutostart(rx.get(quick_todo_ui.notes().autostart));
 
@@ -171,7 +177,7 @@ fn main(): int {
             a.show();
         };
 
-        if !launchedInBackground(sys.args()) {
+        if !launchedInBackground(commandLine) {
             show();
         }
 

@@ -4,7 +4,8 @@ Objective, verified facts about this repo for coding agents and developers: lang
 stdlib and framework behaviour, invariants, traps, recipes. One note per file, each stating when
 and against which commit it was verified; re-check a note against the code before relying on it.
 
-- [Args and UTF-8](feedback-args-global-utf8.md) - sys.args() []str UTF-8; main takes no args
+- [Args and UTF-8](feedback-args-global-utf8.md) - sys.args() is Result<[]str, TextError>; env.get likewise; main takes no args
+- [Text model traps](text-model-traps.md) - str is UTF-8 text, a character is a grapheme cluster (CRLF too), offsets panic only inside a code point: byte loops that slice panic; s[i], findIndex, ByteBuffer; code point functions for experts; regex works on code points; other encodings only through decodeText(encoding)/encodeText/guessTextEncoding
 - [Never freeze](feedback-never-freeze.md) - standing requirement: bounded per-frame work
 - [Compiler regression suite](feedback-tdd-loop-for-compiler-bugs.md) - testsuite/src/cases_*.hz via scripts/run-tests.sh
 - [Value vs shared state](feedback_value_vs_shared_state.md) - never mix value fields and handles in one copied struct
@@ -65,7 +66,7 @@ and against which commit it was verified; re-check a note against the code befor
 - [Eager struct method elaboration](order-dependent-struct-method-elaboration.md) - build can depend on readdir order and project name
 - [Elaboration order independence](elaboration-order-independence.md) - declarations never compile definitions: namespace identity vs contents, signatures in progress, deferred struct method passes; HAZE_DIRECTORY_ORDER and the order test; generated C bytes still order-dependent
 - [Building in extra worktrees](parallel-worktree-builds.md) - reflink the gitignored build inputs
-- [Parameter pack spread](parameter-pack-spread.md) - ...pack desugars to pack[i]; capture rule and gotchas
+- [Parameter pack spread](parameter-pack-spread.md) - ...pack (and ...tuple) desugars to x[i]; tuple temporaries; capture rule and gotchas
 - [Pen and touch pointer model](pen-touch-pointer-model.md) - sdl -> app -> ui_components edges, capture, barrel button
 - [Finding freezes in a GUI app](perf-measurement-technique.md) - isolated bench build, GC stats, profiler bursts
 - [quick-todo Linux findings](quick-todo-linux-state.md) - focus rule, --background, hotkey portal, install script
@@ -84,7 +85,7 @@ and against which commit it was verified; re-check a note against the code befor
 - [Vault tree order](vault-tree-order-tsk-rules.md) - folders, dates, numeric German collation, byte-order ties
 - [Wayland hide needs sync](wayland-hide-needs-sync.md) - SDL_HideWindow only queues; SyncWindow after
 - [Never present unmapped](wayland-never-present-unmapped.md) - framework rule; on Wayland show first
-- [wgpu vsync and locks](wgpu-vsync-blocking-and-threading.md) - acquire blocks; v27/v29 couple submits to it; v30: present blocks submits, poll(wait) and configure stall everything, surface-texture release locks the surface
+- [wgpu vsync and locks](wgpu-vsync-blocking-and-threading.md) - pin: wgpu-native PR #630 (8322fe1a) since 2026-12-16, what the move changed, one Rust toolchain for every Rust lib; acquire blocks; v27/v29 couple submits to it; v30: present blocks submits, poll(wait) and configure stall everything, surface-texture release locks the surface; measured 2026-12-17: configure aborts on a concurrent submit, callbacks fire inside submit, discard keeps the image, latency 1 = 2 on Mesa
 - [Remembered window state](window-state-remembering.md) - storage, placement rule, SDL patch, gaps
 - [Windows apps: console program, detached console](windows-gui-subsystem-no-console.md) - every [app] links console + detached manifest; why not /SUBSYSTEM:WINDOWS
 - [Windows command-line limit](windows-command-line-limit.md) - compile/link args go through a response file (cmd.exe caps 8191 chars); --rsp-quoting=windows
@@ -93,7 +94,9 @@ and against which commit it was verified; re-check a note against the code befor
 - [Build timing traps](build-timing-traps.md) - a src/ edit rebuilds every module; Parsing includes generator time
 - [Profiling and Node runs](profiling-and-node-runs.md) - profile/debug scripts; Node-hosted runs need Node 22+; Bun profiler drops big profiles
 - [Dev compiler paths](dev-compiler-paths.md) - run from the repo root (parser found via cwd); embed paths resolve against haze.toml's dir
-- [wgpu-native fatal errors](wgpu-native-fatal-errors.md) - which calls abort the app; NULL error callbacks; lost panic message; crash offset to function via relink map
+- [Language server](language-server.md) - haze lsp: worker thread, every module from source in memory, FrontendIO seam, index from Semantic, what is not indexed, the compiled-worker trap; completion requests, haze/status, VS Code controls and settings
+- [Completion in the elaborator](completion-in-the-elaborator.md) - placeholder name, hooks that throw CompletionResult, catch-alls must rethrow, member tables shared with member access, namespace identity vs members, inDeclarationScope
+- [wgpu-native fatal errors](wgpu-native-fatal-errors.md) - which calls abort the app; a NULL error callback panics on every validation error; lost panic message; crash offset to function via relink map
 - [.hznote format](hznote-format.md) - haze-notes' file format: a binfile, chunks per page, read by name, plain copies, errors
 - [binfile and CacheFile](binfile-and-cachefile.md) - stdlib typed container; CacheFile: deep tracking per field, merge under a lock, views; traps: no consts in import.hz, zero-field struct
 - [File locks](file-locks.md) - fs.tryLockFile/lockFile: flock/LockFileEx, dropped at process death, O_CLOEXEC, never delete the lock file
@@ -106,3 +109,5 @@ and against which commit it was verified; re-check a note against the code befor
 - [Mutex, Flag, suspension windows](sync-mutex-flag-suspension-windows.md) - sys.Mutex lock/lockWhen/waitUntil, sys.Flag, sys.joinAll, limit/traceSuspensions: wait queues, hand-over, held list, yield gate; traps
 - [Threads and the crossing rule](threads-and-crossing.md) - thread.spawn takes crossthread; what crosses; atomic arrays are suspension points (no conditions on them); traps: crossthread in a generic struct's method, errors inside imported generics, AtomicTypeErasedBox<T> explicit
 - [Tasks and the scheduler](tasks-and-scheduler.md) - hzstd_sched.c: main as a task, batch-then-poll loop, GC registry and hooks, sleep timers, kill at thread end, stall watchdog; traps (altstack before corrector, no Haze between tasks, stderr warnings, the yieldAfter C name)
+- [Built-in sort](builtin-sort.md) - sort/sortByNumber/sortByAlphabet = powersort on a stackref Box; fixed arrays via the fixedArray<Name> rewrite (H7225/H7226); compare-then-write keeps every element; costs; traps
+- [Overload resolution with generics](overload-resolution-generics.md) - tiers, one walk for deduction/matching/ranking, conversions only at the top level in the implicit tier, explicit generics, struct members chosen in the struct's context, deduction gaps

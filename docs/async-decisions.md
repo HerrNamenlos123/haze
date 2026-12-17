@@ -5,6 +5,10 @@ afterwards than design into the void"), with why and the alternatives rejected. 
 in Axiom (S3, S4) and `docs/async-runtime.md`; the stages are in `docs/async-implementation-plan.md`.
 Questions that would change a claim in Axiom are not decided here: they are listed under "Blocked".
 
+Error codes: main took H7225 to H7240 (fixed arrays, tuples) while this branch was open, so the
+branch's codes moved to H7241 to H7262 in their order on 2026-12-17 (H7225 is now H7241, H7238 is
+H7250, H7250 is H7262); every code below is the new number. H7231 left the branch before that.
+
 Run of 2026-11-17 (unattended, started 01:10 Vienna time on main 8fc71ae9).
 
 ## How the run works
@@ -21,8 +25,8 @@ Run of 2026-11-17 (unattended, started 01:10 Vienna time on main 8fc71ae9).
 ### Writes (C453, C456 to C460, C596, C601 to C603)
 
 - **S0-1. `mut` is enforced on every write form.** Only a `mut` reference changes the data it
-  points to (C601); a reference without a modifier cannot (C602, new error H7225
-  `WriteThroughNonMutReference`); const data never changes (C596, new error H7226
+  points to (C601); a reference without a modifier cannot (C602, new error H7241
+  `WriteThroughNonMutReference`); const data never changes (C596, new error H7242
   `WriteToConstData`). Checked for assignment, compound assignment, `++`, `--`, element writes,
   member writes, the array mutators and mut methods called on a value that lives inside data
   reached through a reference.
@@ -64,7 +68,7 @@ Run of 2026-11-17 (unattended, started 01:10 Vienna time on main 8fc71ae9).
   reference element changes its data only if declared so: `mut []mut R`. `mut` is not deep
   otherwise: a `mut` field reached through a plain reference stays `mut` (only const is deep,
   C603); S0-21 keeps that sound.
-- **S0-6. A const value can not be changed in place.** `const v = V { x: 1 }; v.x = 2` is H7226,
+- **S0-6. A const value can not be changed in place.** `const v = V { x: 1 }; v.x = 2` is H7242,
   the same rule the compiler already applied to mut methods on const values. C454 leaves const on
   values undefined; this follows the existing method rule and changes when C454 is decided.
 - **S0-7. Rebinding stays free.** Assigning a variable itself is allowed (C453: a variable can
@@ -118,17 +122,17 @@ Run of 2026-11-17 (unattended, started 01:10 Vienna time on main 8fc71ae9).
 - **S0-17. `private` on fields and methods** (operators included); not on nested types. Reachable
   only from code lexically inside the struct's body (its methods, lambdas in them, field defaults,
   methods of nested structs). Outside: reads, writes, calls, method values, struct literals naming
-  the field, spreads, comptime access by name: H7230. Generic code is judged where it is written.
+  the field, spreads, comptime access by name: H7243. Generic code is judged where it is written.
   Module interfaces keep `private`.
 - **S0-18. Operators are checked where every method call is built** (`SemanticBuilder.callableExpr`):
   `a == b`, `a[i]`, `x as T`, `x := v` call the method without naming it. Found by lane S as a
   hole after its checks in member access; fixed test-first.
-- **S0-17a. `private` only in an opaque struct** (user, 2026-11-23: H7237 otherwise, checked where
+- **S0-17a. `private` only in an opaque struct** (user, 2026-11-23: H7249 otherwise, checked where
   the struct is collected, `rejectPrivateOutsideOpaque`). A member hidden from outside makes the
   struct more than plain data: a literal written outside would have to set it or could not exist,
   so only the struct's own code makes one, which is what `opaque` says. `opaque` marks where plain
   data (owning nothing, freely referenced) ends. A nested struct needs its own `opaque`.
-  Consequences: a literal of such a struct outside is H7118 and a spread H7206 (never H7230);
+  Consequences: a literal of such a struct outside is H7118 and a spread H7206 (never H7243);
   `Future<T>` is `opaque ref struct`; json writes and reads such a struct only through its hooks,
   also when every private field is `[[json.ignore]]`d (user, 2026-11-23: "opaque requires
   hooks"; before, such a struct was written without the ignored fields). Made unreachable, kept until the user decides:
@@ -141,20 +145,20 @@ Run of 2026-11-17 (unattended, started 01:10 Vienna time on main 8fc71ae9).
   (a field T lacks is H7161) and `T.isOpaque`. json writes such a struct only through its
   `[[json.serialize]]` hook or with every private field `[[json.ignore]]`d, and reads one only
   through its `[[json.parse]]` hook: field-wise construction sets fields from outside, an ignored
-  private one included (with its default), which H7230 forbids and the struct's invariants need
+  private one included (with its default), which H7243 forbids and the struct's invariants need
   its own code for. traverse has no hooks, so it never walks one (`assertWalkable` in write, read,
   describe, `readStruct`, `writeStruct`); one inside a plain struct is caught as well, since the
   field walk (the alternative to copying plain memory) is compiled either way. Every rejection is one static assert naming
-  the field, not H7230 from inside the stdlib. This covers S1-12's special guards: Context, Logger
+  the field, not H7243 from inside the stdlib. This covers S1-12's special guards: Context, Logger
   and Allocator are opaque, so json and traverse refuse them by the general rule (the special
   guards are gone). Deep `rx.reactive` of
-  a struct with private fields is still rejected by H7230 (not a serializer; unchanged).
+  a struct with private fields is still rejected by H7243 (not a serializer; unchanged).
   Reflection still lists private fields; the metadata queries answer for them unchecked, and
   compiler-generated member-wise operations (structural `==`, `default`) are not "outside".
 - **S0-20. `tasklocal` and `global` keywords** on module-level `let`/`const`, both parsers, kept in
-  module interfaces. Until their storage exists: `tasklocal` is H7231, `global let` is H7231
+  module interfaces. Until their storage exists: `tasklocal` is the former H7231, `global let` is the former H7231
   (C199: needs an atomic type, which does not exist yet), `global const` is accepted (today every
-  global is process-wide), `extern`/`comptime` with either is H7232. The refusal sits in symbol
+  global is process-wide), `extern`/`comptime` with either is H7244. The refusal sits in symbol
   collection (`rejectUnavailableGlobalStorage`), the one place to remove when storage is built. The
   storage kind is carried to `GlobalVariableDefinitionSymbol.storage`, which nothing reads yet (a
   mutant flipping it survives; the first reader needs its test).
@@ -174,7 +178,7 @@ Run of 2026-11-17 (unattended, started 01:10 Vienna time on main 8fc71ae9).
 
 ### Array mutators
 
-- **S0-10.** `insert`, `remove`, `pop` (compiler-owned) need a `mut` array (H7225, H7226);
+- **S0-10.** `insert`, `remove`, `pop` (compiler-owned) need a `mut` array (H7241, H7242);
   `push`, `reserve`, `clear` and `sort` in `stdlib/core/src/array.hz` take `mut []T`, so a plain
   array argument is H4001 (the ordinary rule for a `mut` parameter). The compiler's own `push`,
   `reserve`, `clear` (kept for builds without a standard library) are checked like the others.
@@ -182,7 +186,7 @@ Run of 2026-11-17 (unattended, started 01:10 Vienna time on main 8fc71ae9).
 - **S0-11. Writing a reactive cell needs a `mut` reference to it** (user, 2026-11-18: "writes
   always need mut"; first version left it open). A cell is a reference (C456): `cell := v`,
   compound assignment, `++`, `--` and the deep array mutators (`push`, `pop`, `reserve`) change
-  the data it points to (`assertCellWritable`: H7225 through a plain reference, H7226 through
+  the data it points to (`assertCellWritable`: H7241 through a plain reference, H7242 through
   const data). `=` rebinds the place holding the cell, an ordinary store checked by
   `assertWritable` (before, both returned early for every cell, so rebinding a captured cell or
   one held by const data also went through). A deep reactive value is one value: its members and
@@ -234,7 +238,7 @@ Run of 2026-11-17 (unattended, started 01:10 Vienna time on main 8fc71ae9).
 - **S1-5. `:: context`** declares, without a body, an `extern C` function that takes the context.
   Needed because module interfaces carry no bodies: without it an importer called such a function
   without a context (a crash, found by the module-boundary case). It also lets C implement an entry
-  that receives the context. Elsewhere it is H7233. Rejected: a second, mangled Haze symbol per
+  that receives the context. Elsewhere it is H7245. Rejected: a second, mangled Haze symbol per
   such function (two symbols for one function), a link-name attribute (new syntax with no other
   use).
 - **S1-6. Runtime entry points take `hzstd_context_t *`** (C400: the pointer is valid only during
@@ -272,7 +276,7 @@ Fixes from the adversarial review of stage 1 (3 confirmed findings, all fixed te
   exported function with such a default failed in every importer (H3002), since interfaces carry
   no bodies. Rejected: giving body-less declarations a function scope (`functionScope` means "has
   a body" in isCFunction and the body elaboration).
-- **S1-14. `:: context` with a body is H7233** (a Haze body takes the context already). Structs and
+- **S1-14. `:: context` with a body is H7245** (a Haze body takes the context already). Structs and
   enums take no requirements: the grammar allowed a block there that nothing read (the native
   parser dropped it, the ANTLR builder failed with an internal error); both now report "a struct
   takes no requirements" at the `::`. Rejected: rejecting only `context` there (one more special
@@ -1002,7 +1006,7 @@ task-local storage (TL-1 to TL-7), `private` members (S0-17), the `tasklocal`/`g
   `HZSTD_TL_FIELD`; one emitter in CodeGenerator.ts (`emitStorageBlock`) for both blocks, and
   `storage: "task" | "thread"` on the lowered symbol (was `taskLocal`). HZSTD_TL_ABI_VERSION is 2.
   What is per thread: a module-level `let`. A `const` stays one C global, as does `global let`
-  (atomic, lane C) and `global const`. Reading one outside a function is H7236
+  (atomic, lane C) and `global const`. Reading one outside a function is H7248
   (`TaskLocalOutsideFunction`, a message of its own): the same mistake as for a task-local, and
   ErrorCodes.ts is lane C's; integration may give it a code of its own (the code's comment names
   task-locals only). Across modules no module knows another's layout: each module's code finds its
@@ -1064,8 +1068,8 @@ task-local storage (TL-1 to TL-7), `private` members (S0-17), the `tasklocal`/`g
   rule that compares types has to see through a wrapper. Symbol collection keeps `atomic T` as a
   type modifier; resolving a field's or a global's type (`elaborateStorageType`) takes it off an
   integer, real or bool primitive and marks the place (`VariableSymbol.atomic`, C11 `_Atomic` in
-  C). Anywhere else, an alias and a generic argument included, `atomic int` is H7239; `atomic`
-  on anything but those primitives and dynamic arrays is H7240; never on a `tasklocal` (only its
+  C). Anywhere else, an alias and a generic argument included, `atomic int` is H7251; `atomic`
+  on anything but those primitives and dynamic arrays is H7252; never on a `tasklocal` (only its
   own task reaches it). In an atomic struct, a field holding an atomic array or a reference is
   stored `_Atomic` too, so rebinding the field is one atomic store. Rejected: an
   `AtomicDatatype` wrapping the primitive (reads would need an implicit conversion at every use,
@@ -1086,15 +1090,15 @@ task-local storage (TL-1 to TL-7), `private` members (S0-17), the `tasklocal`/`g
   (Lower.ts `lowerAtomicArrayElementWrite`). A loop takes the lock for every step, checks the
   length again and copies the element out, so it ends where the array ends at that step and the
   body runs without the lock (`hzstd_atomic_array_next`). A method that changes its receiver on
-  an element would get a pointer into the storage outside the lock: H7249, as is slicing. Built
+  an element would get a pointer into the storage outside the lock: H7261, as is slicing. Built
   in: `length`, `push`, `insert`, `remove`, `pop`, `clear`, indexing, loops; `arr.lock(() =>
   ...)` is `array.lock` in array.hz, the same region as `sys.Mutex.lock` on the array's core.
-  Every other function of `array` takes `[]T`, which an atomic array never becomes (H7248:
+  Every other function of `array` takes `[]T`, which an atomic array never becomes (H7260:
   `reserve`, `sort`, `map` ...). A bounds error lets go of the lock before it panics (nothing
   changed, so nothing is poisoned); a panic inside `lock` poisons the array like a mutex.
 - **S5-C4. `crossthread` is a type modifier resolved like `ref`:** on a closure type, also
   through an alias; on a function type (`->`, which has no environment and crosses already), a
-  stack reference closure, or anything else H7241. Part of the callable type's identity, with
+  stack reference closure, or anything else H7253. Part of the callable type's identity, with
   the plain closure's C layout. A closure converts to it when it is made right there (a lambda,
   a bound method) and every capture, the receiver, every parameter and the result cross; a value
   of a plain closure type never does (C592). The same check applies to a crossthread member of a
@@ -1103,11 +1107,11 @@ task-local storage (TL-1 to TL-7), `private` members (S0-17), the `tasklocal`/`g
   after the struct method passes): a struct met while its own members are built
   (`next: atomic []Node` inside `Node`) would be judged on half its members. They run per
   concrete instantiation (generic code is checked where it is instantiated): an atomic struct's
-  fields (atomic, const or `private unsafe`, H7243, and crossing threads, H7238), a `crossthread`
-  struct (it must cross, H7238), atomic array elements (C193), `global let` / `global const`.
-  `unsafe` exists only in an atomic struct (H7245) and must be private (H7244), which by S0-17a
-  needs `opaque`; an atomic struct must be a `ref struct` (H7242). `crossthread` and `unsafe
-  crossthread` together is H7246. An atomic struct's generic arguments are not checked at its
+  fields (atomic, const or `private unsafe`, H7255, and crossing threads, H7250), a `crossthread`
+  struct (it must cross, H7250), atomic array elements (C193), `global let` / `global const`.
+  `unsafe` exists only in an atomic struct (H7257) and must be private (H7256), which by S0-17a
+  needs `opaque`; an atomic struct must be a `ref struct` (H7254). `crossthread` and `unsafe
+  crossthread` together is H7258. An atomic struct's generic arguments are not checked at its
   declaration: they decide whether it crosses (S5-8), as `Future<T>` needs.
 - **S5-C6. The crossing rule's details** (src/Semantic/Crossing.ts): only a struct's or an
   array's use says const data (a union's or a primitive's mutability is const by default and
@@ -1120,7 +1124,7 @@ task-local storage (TL-1 to TL-7), `private` members (S0-17), the `tasklocal`/`g
   members; in Haze they have none, so this is how they fail.
 - **S5-C7. `T.isAtomic`** is true for an atomic array and an atomic struct; an atomic primitive
   is no type of its own (S5-C1), so `typeof(c.n).isAtomic` is false. `global let` needs an
-  atomic primitive or such a type (H7247); `global const` is checked as const data. H7231 is
+  atomic primitive or such a type (H7259); `global const` is checked as const data. The former H7231 is
   gone (nothing is unavailable any more); `rejectUnavailableGlobalStorage` is now
   `rejectGlobalStorageCombinations`.
 - **S5-C8. A compound assignment computes its value in the target's realm** (found by the
@@ -1128,7 +1132,7 @@ task-local storage (TL-1 to TL-7), `private` members (S0-17), the `tasklocal`/`g
   truncated the value in C). The value converts implicitly to the target's type, so a literal in
   range and a narrower integer work and anything else is H4001.
 - **S5-C9. Module interfaces write `const` on const members** (Export.ts wrote none, so every
-  const member lost `const` in the consumer: an atomic struct's const field was H7243 there,
+  const member lost `const` in the consumer: an atomic struct's const field was H7255 there,
   found by the module test of cases_crossing.hz). The threading modifiers, `unsafe` and
   `atomic` fields are written too.
 
@@ -1175,8 +1179,8 @@ task-local storage (TL-1 to TL-7), `private` members (S0-17), the `tasklocal`/`g
   let `Future<Plain>` in, review); like TypeErasedBox it takes its type argument explicitly
   (`AtomicTypeErasedBox<Stats>(stats)`: a generic constructor's argument is not deduced).
   `Alloc.atomicArena(options)` makes one; `measure()` reads under the lock.
-- **S5-I5. A per-thread `let` read outside a function is H7250** (`ThreadGlobalOutsideFunction`),
-  H7236 is the task-local's again (S5-R3 left one code for both).
+- **S5-I5. A per-thread `let` read outside a function is H7262** (`ThreadGlobalOutsideFunction`),
+  H7248 is the task-local's again (S5-R3 left one code for both).
 - **S5-I6. Shared data in the tests and demos moved to what crosses**: counters to atomic structs,
   arrays to atomic arrays, and a work queue to an atomic struct whose `private unsafe` fields are
   touched only under its mutex (C172): an atomic array's every operation is a suspension point
@@ -1264,17 +1268,17 @@ loop variable narrowed to `mut X` does not convert to a plain `X`.
 
 **After stage 5 (runtime lane):** nothing more stops compiling (no `__c__` in the tree names a
 Haze symbol by its C name, so none names a module-level `let`, which is no C global any more; and
-an initializer reading a `let` never compiled: it was a C error, now it is H7236). What changed in
+an initializer reading a `let` never compiled: it was a C error, now it is H7248). What changed in
 behaviour, for every program: every module-level `let` exists once per thread, and the process ends
 only once every thread has ended.
 
 **After the stage 5 integration:** `thread.spawn` takes `crossthread () => T`, so a thread body
-that captures or returns data that does not cross no longer compiles (H7238): nothing outside the
+that captures or returns data that does not cross no longer compiles (H7250): nothing outside the
 testsuite, scripts/thread-stress.sh and examples/async spawned threads. `thread.SpawnOptions` has no
-`stackSize` (S5-R4). A per-thread `let` read outside a function is H7250 instead of H7236.
+`stackSize` (S5-R4). A per-thread `let` read outside a function is H7262 instead of H7248.
 
 **After stage 5, lane C:** `atomic` and `crossthread` are reserved words (nothing in the tree
-used them as names). `global let x: int` is H7247 instead of H7231. A compound assignment
+used them as names). `global let x: int` is H7259 instead of the former H7231. A compound assignment
 whose value does not convert implicitly to the target's type is H4001 (before, a narrower
 target crashed the compiler).
 

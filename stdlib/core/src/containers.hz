@@ -99,6 +99,15 @@ export ref struct LinearMap<K, V> {
         this.values = [];
     }
 
+    fn entries(): [](K,V) {
+        let result: mut [](K,V) = [];
+        result.reserve(this.keys.length);
+        for (let i = 0; i < this.keys.length; i++) {
+            result.push((this.keys[i], this.values[i]));
+        }
+        return result;
+    }
+
     // Converts a key to the string used as its JSON object key. `str` is
     // the identity conversion; every integer type goes through decimal
     // text via the established f"{value}" stringify idiom (see
@@ -196,5 +205,23 @@ export ref struct LinearMap<K, V> {
             result.set(keyResult, valueResult);
         }
         return result;
+    }
+}
+
+namespace fmt {
+    // TODO: This would be the perfect usecase for constraints,
+    // to specify that for this function to work, K must be convertible to a string or
+    // have a formatter, otherwise the map also cannot be serialized. Without this, we must accept
+    // that the map does not compile when K is not formattable. Same for V actually.
+    export fn format_to<K, V>(writer: mut stackref ByteBuffer, value: LinearMap<K, V>, args: FormatArgs) {
+        format_to_proxy(writer, "{", {});
+        for (let i = 0; i < value.keys.length; i++) {
+            format_to_proxy(writer, "    ", {});
+            format_to_proxy(writer, value.keys[i], {});
+            format_to_proxy(writer, ": ", {});
+            format_to_proxy(writer, value.values[i], {});
+            format_to_proxy(writer, "\n", {});
+        }
+        format_to_proxy(writer, "}\n", {});
     }
 }

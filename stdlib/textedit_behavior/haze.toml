@@ -7,4 +7,3 @@ authors = ["HerrNamenlos123"]
 type = "lib"
 
 [dependencies]
-unicode = { path = "../unicode" }

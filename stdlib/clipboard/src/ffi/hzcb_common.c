@@ -228,6 +228,8 @@ int hzcb_content_add(hzcb_content_t *c, const char *type, const void *data, size
 {
   for (size_t i = 0; i < c->count; i++) {
     if (hzcb_streq_nocase(c->entries[i].type, type)) {
+      c->entries[i].has_native = 0;
+      c->entries[i].native.size = 0;
       return hzcb_buf_set(&c->entries[i].data, data, n);
     }
   }
@@ -256,9 +258,20 @@ int hzcb_content_add(hzcb_content_t *c, const char *type, const void *data, size
   return 1;
 }
 
-int hzcb_content_add_file(hzcb_content_t *c, const char *path)
+int hzcb_content_add_native(hzcb_content_t *c, const char *type, const void *native, size_t n)
 {
-  return hzcb_strlist_push(&c->files, path);
+  for (size_t i = 0; i < c->count; i++) {
+    if (hzcb_streq_nocase(c->entries[i].type, type)) {
+      c->entries[i].has_native = 1;
+      return hzcb_buf_set(&c->entries[i].native, native, n);
+    }
+  }
+  return 0;
+}
+
+int hzcb_content_add_file(hzcb_content_t *c, const char *path, const void *native, size_t native_n)
+{
+  return hzcb_strlist_push(&c->files, path) && (!native || hzcb_buf_append(&c->native_files, native, native_n));
 }
 
 const hzcb_entry_t *hzcb_content_find(const hzcb_content_t *c, const char *type)
@@ -279,215 +292,20 @@ void hzcb_content_free(hzcb_content_t *c)
   for (size_t i = 0; i < c->count; i++) {
     free(c->entries[i].type);
     hzcb_buf_free(&c->entries[i].data);
+    hzcb_buf_free(&c->entries[i].native);
   }
   free(c->entries);
   hzcb_strlist_free(&c->files);
+  hzcb_buf_free(&c->native_files);
   hzcb_image_free(&c->pixels);
   free(c);
 }
 
-/* ---------- text encodings ---------- */
+/* ---------- text ---------- */
 
-/* Decodes one UTF-8 sequence starting at s[*i]; advances *i. Invalid or
-   overlong sequences and surrogates decode to U+FFFD and consume one byte, so
-   a decoder built on this never stalls. */
-static uint32_t hzcb_utf8_next(const unsigned char *s, size_t n, size_t *i)
+int hzcb_is_plain_text(const char *type)
 {
-  unsigned char c = s[*i];
-  uint32_t cp;
-  size_t need;
-  uint32_t min;
-  if (c < 0x80) {
-    (*i)++;
-    return c;
-  }
-  if ((c & 0xE0) == 0xC0) {
-    cp = c & 0x1F;
-    need = 1;
-    min = 0x80;
-  }
-  else if ((c & 0xF0) == 0xE0) {
-    cp = c & 0x0F;
-    need = 2;
-    min = 0x800;
-  }
-  else if ((c & 0xF8) == 0xF0) {
-    cp = c & 0x07;
-    need = 3;
-    min = 0x10000;
-  }
-  else {
-    (*i)++;
-    return 0xFFFD;
-  }
-  if (*i + need >= n) {
-    /* truncated: the continuation bytes would run past the end */
-    (*i)++;
-    return 0xFFFD;
-  }
-  for (size_t k = 1; k <= need; k++) {
-    unsigned char cc = s[*i + k];
-    if ((cc & 0xC0) != 0x80) {
-      (*i)++;
-      return 0xFFFD;
-    }
-    cp = (cp << 6) | (cc & 0x3F);
-  }
-  if (cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
-    (*i)++;
-    return 0xFFFD;
-  }
-  *i += need + 1;
-  return cp;
-}
-
-static int hzcb_put_utf8(hzcb_buf_t *out, uint32_t cp)
-{
-  unsigned char b[4];
-  size_t n;
-  if (cp < 0x80) {
-    b[0] = (unsigned char)cp;
-    n = 1;
-  }
-  else if (cp < 0x800) {
-    b[0] = (unsigned char)(0xC0 | (cp >> 6));
-    b[1] = (unsigned char)(0x80 | (cp & 0x3F));
-    n = 2;
-  }
-  else if (cp < 0x10000) {
-    b[0] = (unsigned char)(0xE0 | (cp >> 12));
-    b[1] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
-    b[2] = (unsigned char)(0x80 | (cp & 0x3F));
-    n = 3;
-  }
-  else {
-    b[0] = (unsigned char)(0xF0 | (cp >> 18));
-    b[1] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F));
-    b[2] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
-    b[3] = (unsigned char)(0x80 | (cp & 0x3F));
-    n = 4;
-  }
-  return hzcb_buf_append(out, b, n);
-}
-
-int hzcb_utf8_valid(const unsigned char *s, size_t n)
-{
-  size_t i = 0;
-  while (i < n) {
-    if (s[i] < 0x80) {
-      i++;
-      continue;
-    }
-    size_t before = i;
-    uint32_t cp = hzcb_utf8_next(s, n, &i);
-    /* A literal U+FFFD in the input takes three bytes; a decoding failure
-       consumes exactly one. */
-    if (cp == 0xFFFD && i - before == 1) {
-      return 0;
-    }
-  }
-  return 1;
-}
-
-int hzcb_latin1_to_utf8(const unsigned char *s, size_t n, hzcb_buf_t *out)
-{
-  if (!hzcb_buf_reserve(out, out->size + n * 2)) {
-    return 0;
-  }
-  for (size_t i = 0; i < n; i++) {
-    if (!hzcb_put_utf8(out, s[i])) {
-      return 0;
-    }
-  }
-  return 1;
-}
-
-int hzcb_utf8_to_latin1(const unsigned char *s, size_t n, hzcb_buf_t *out)
-{
-  size_t i = 0;
-  while (i < n) {
-    uint32_t cp = hzcb_utf8_next(s, n, &i);
-    if (!hzcb_buf_append_byte(out, cp <= 0xFF ? (unsigned char)cp : '?')) {
-      return 0;
-    }
-  }
-  return 1;
-}
-
-int hzcb_utf16_to_utf8(const unsigned char *s, size_t nbytes, int big_endian, int crlf_to_lf, hzcb_buf_t *out)
-{
-  size_t units = nbytes / 2;
-  if (!hzcb_buf_reserve(out, out->size + units)) {
-    return 0;
-  }
-  for (size_t i = 0; i < units; i++) {
-    uint32_t u = big_endian ? (uint32_t)((s[2 * i] << 8) | s[2 * i + 1]) : (uint32_t)(s[2 * i] | (s[2 * i + 1] << 8));
-    if (u == 0) {
-      break;
-    }
-    if (crlf_to_lf && u == '\r' && i + 1 < units) {
-      uint32_t next = big_endian ? (uint32_t)((s[2 * i + 2] << 8) | s[2 * i + 3])
-                                 : (uint32_t)(s[2 * i + 2] | (s[2 * i + 3] << 8));
-      if (next == '\n') {
-        continue;
-      }
-    }
-    uint32_t cp = u;
-    if (u >= 0xD800 && u <= 0xDBFF) {
-      cp = 0xFFFD;
-      if (i + 1 < units) {
-        uint32_t lo = big_endian ? (uint32_t)((s[2 * i + 2] << 8) | s[2 * i + 3])
-                                 : (uint32_t)(s[2 * i + 2] | (s[2 * i + 3] << 8));
-        if (lo >= 0xDC00 && lo <= 0xDFFF) {
-          cp = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
-          i++;
-        }
-      }
-    }
-    else if (u >= 0xDC00 && u <= 0xDFFF) {
-      cp = 0xFFFD;
-    }
-    if (!hzcb_put_utf8(out, cp)) {
-      return 0;
-    }
-  }
-  return 1;
-}
-
-static int hzcb_put_utf16le(hzcb_buf_t *out, uint32_t unit)
-{
-  unsigned char b[2] = { (unsigned char)(unit & 0xFF), (unsigned char)(unit >> 8) };
-  return hzcb_buf_append(out, b, 2);
-}
-
-int hzcb_utf8_to_utf16le(const unsigned char *s, size_t n, int lf_to_crlf, hzcb_buf_t *out)
-{
-  size_t i = 0;
-  uint32_t prev = 0;
-  if (!hzcb_buf_reserve(out, out->size + n * 2 + 2)) {
-    return 0;
-  }
-  while (i < n) {
-    uint32_t cp = hzcb_utf8_next(s, n, &i);
-    if (lf_to_crlf && cp == '\n' && prev != '\r') {
-      if (!hzcb_put_utf16le(out, '\r')) {
-        return 0;
-      }
-    }
-    if (cp >= 0x10000) {
-      cp -= 0x10000;
-      if (!hzcb_put_utf16le(out, 0xD800 + (cp >> 10)) || !hzcb_put_utf16le(out, 0xDC00 + (cp & 0x3FF))) {
-        return 0;
-      }
-      prev = 0;
-      continue;
-    }
-    if (!hzcb_put_utf16le(out, cp)) {
-      return 0;
-    }
-    prev = cp;
-  }
-  return hzcb_put_utf16le(out, 0);
+  return hzcb_streq_nocase(type, HZCB_MIME_TEXT) || hzcb_startswith_nocase(type, "text/plain;");
 }
 
 size_t hzcb_trim_nuls(const unsigned char *s, size_t n)
@@ -498,29 +316,13 @@ size_t hzcb_trim_nuls(const unsigned char *s, size_t n)
   return n;
 }
 
-int hzcb_text_to_utf8(const unsigned char *s, size_t n, hzcb_buf_t *out)
+size_t hzcb_utf16_length(const unsigned char *s, size_t n)
 {
-  if (n >= 2 && s[0] == 0xFF && s[1] == 0xFE) {
-    return hzcb_utf16_to_utf8(s + 2, n - 2, 0, 0, out);
+  size_t i = 0;
+  while (i + 1 < n && (s[i] | s[i + 1])) {
+    i += 2;
   }
-  if (n >= 2 && s[0] == 0xFE && s[1] == 0xFF) {
-    return hzcb_utf16_to_utf8(s + 2, n - 2, 1, 0, out);
-  }
-  /* Old Firefox put text/html on X11 as BOM-less UTF-16. Real UTF-8 or
-     Latin-1 text never has a NUL as its second byte, so that is a safe
-     signature for "UTF-16 starting with an ASCII character". */
-  if (n >= 4 && n % 2 == 0 && s[0] != 0 && s[1] == 0 && s[3] == 0) {
-    return hzcb_utf16_to_utf8(s, n, 0, 0, out);
-  }
-  if (n >= 3 && s[0] == 0xEF && s[1] == 0xBB && s[2] == 0xBF) {
-    s += 3;
-    n -= 3;
-  }
-  n = hzcb_trim_nuls(s, n);
-  if (hzcb_utf8_valid(s, n)) {
-    return hzcb_buf_append(out, s, n);
-  }
-  return hzcb_latin1_to_utf8(s, n, out);
+  return i;
 }
 
 /* ---------- HTML ---------- */
@@ -966,37 +768,27 @@ static uint16_t hzcb_get16(const unsigned char *p)
 /* DROPFILES: DWORD pFiles; POINT pt; BOOL fNC; BOOL fWide -- 20 bytes. */
 #define HZCB_DROPFILES_SIZE 20
 
-int hzcb_hdrop_build(const hzcb_strlist_t *paths, hzcb_buf_t *out)
+int hzcb_hdrop_build(const hzcb_buf_t *paths, hzcb_buf_t *out)
 {
   unsigned char header[HZCB_DROPFILES_SIZE] = { 0 };
   hzcb_put32(header, HZCB_DROPFILES_SIZE);
   hzcb_put32(header + 16, 1);
-  if (!hzcb_buf_append(out, header, sizeof(header))) {
+  size_t start = out->size;
+  if (!hzcb_buf_append(out, header, sizeof(header)) || !hzcb_buf_append(out, paths->data, paths->size)) {
     return 0;
   }
-  for (size_t i = 0; i < paths->count; i++) {
-    /* Separators are backslashes in a drop list; a forward slash is legal in
-       a Win32 path but the shell does not always normalize it here. */
-    hzcb_buf_t fixed = { 0 };
-    if (!hzcb_buf_append_str(&fixed, paths->items[i])) {
-      return 0;
-    }
-    for (size_t k = 0; k < fixed.size; k++) {
-      if (fixed.data[k] == '/') {
-        fixed.data[k] = '\\';
-      }
-    }
-    int ok = hzcb_utf8_to_utf16le(fixed.data, fixed.size, 0, out);
-    hzcb_buf_free(&fixed);
-    if (!ok) {
-      return 0;
+  /* Separators are backslashes in a drop list; a forward slash is legal in
+     a Win32 path but the shell does not always normalize it here. */
+  for (size_t k = start + HZCB_DROPFILES_SIZE; k + 1 < out->size; k += 2) {
+    if (out->data[k] == '/' && out->data[k + 1] == 0) {
+      out->data[k] = '\\';
     }
   }
   unsigned char terminator[2] = { 0, 0 };
   return hzcb_buf_append(out, terminator, 2);
 }
 
-int hzcb_hdrop_parse(const unsigned char *data, size_t n, hzcb_strlist_t *paths)
+int hzcb_hdrop_parse(const unsigned char *data, size_t n, hzcb_buf_t *paths, int *encoding)
 {
   if (n < HZCB_DROPFILES_SIZE) {
     return 0;
@@ -1006,44 +798,23 @@ int hzcb_hdrop_parse(const unsigned char *data, size_t n, hzcb_strlist_t *paths)
   if (offset < HZCB_DROPFILES_SIZE || offset > n) {
     return 0;
   }
+  *encoding = wide ? HZCB_ENC_UTF16LE : HZCB_ENC_LATIN1;
+  size_t unit = wide ? 2 : 1;
   size_t pos = offset;
-  while (pos < n) {
+  /* The list ends at an empty path (or the end of the block). */
+  while (pos + unit <= n) {
     size_t end = pos;
-    if (wide) {
-      while (end + 1 < n && (data[end] | data[end + 1])) {
-        end += 2;
-      }
-      if (end == pos) {
-        break;
-      }
-      hzcb_buf_t utf8 = { 0 };
-      int ok = hzcb_utf16_to_utf8(data + pos, end - pos, 0, 0, &utf8) &&
-               hzcb_strlist_push_n(paths, (const char *)utf8.data, utf8.size);
-      hzcb_buf_free(&utf8);
-      if (!ok) {
-        return 0;
-      }
-      pos = end + 2;
+    while (end + unit <= n && (data[end] | (wide ? data[end + 1] : 0))) {
+      end += unit;
     }
-    else {
-      /* ANSI drop lists are in the system code page, which only Windows can
-         decode; Latin-1 is right for ASCII paths and the common Western
-         code page, and nothing still writes these anyway. */
-      while (end < n && data[end]) {
-        end++;
-      }
-      if (end == pos) {
-        break;
-      }
-      hzcb_buf_t utf8 = { 0 };
-      int ok = hzcb_latin1_to_utf8(data + pos, end - pos, &utf8) &&
-               hzcb_strlist_push_n(paths, (const char *)utf8.data, utf8.size);
-      hzcb_buf_free(&utf8);
-      if (!ok) {
-        return 0;
-      }
-      pos = end + 1;
+    if (end == pos) {
+      break;
     }
+    static const unsigned char nul[2] = { 0, 0 };
+    if (!hzcb_buf_append(paths, data + pos, end - pos) || !hzcb_buf_append(paths, nul, unit)) {
+      return 0;
+    }
+    pos = end + unit;
   }
   return 1;
 }

@@ -99,13 +99,13 @@ fn main(): int {
             "allocation windows: the first allocation past a count limit panics, in itself",
             helpers() + """
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         sys.limitAllocations({ count: 2 }, () => { allocA(); allocB(); allocC(); });
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    let e = r.stderrResult;
+    let e = (attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") });
     fmt.println(f"{r.exitCode} {e.contains("this allocation of 100 bytes makes 3 allocations and 300 bytes, over the limit of 2 allocations set at")} {e.contains("allocC")} {e.contains("allocB")} {e.contains("allocA")}");
     return 0;
 }
@@ -116,13 +116,13 @@ fn main(): int {
             "allocation windows: the first allocation past a bytes limit panics, in itself",
             helpers() + """
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         sys.limitAllocations({ bytes: 150 }, () => { allocA(); allocB(); allocC(); });
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    let e = r.stderrResult;
+    let e = (attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") });
     fmt.println(f"{r.exitCode} {e.contains("makes 2 allocations and 200 bytes, over the limit of 150 bytes set at")} {e.contains("allocB")} {e.contains("allocC")}");
     return 0;
 }
@@ -134,7 +134,7 @@ fn main(): int {
             "allocation windows: an outer limit holds inside an inner window",
             helpers() + """
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         sys.limitAllocations({ count: 1 }, () => {
             allocA();
@@ -143,7 +143,7 @@ fn main(): int {
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    fmt.println(f"{r.exitCode} {r.stderrResult.contains("over the limit of 1 allocations")} {r.stderrResult.contains("allocB")}");
+    fmt.println(f"{r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("over the limit of 1 allocations")} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("allocB")}");
     return 0;
 }
 """,
@@ -162,7 +162,7 @@ ref struct Seen {
 }
 fn main(): int {
     // Known only at run time, so the lambdas below are no `noreturn` ones.
-    let boom = sys.args().length > 0;
+    let boom = (attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") }).length > 0;
     let seen = Seen {};
     let outer = sys.traceAllocations(() => {
         allocA();
@@ -203,7 +203,7 @@ fn main(): int {
             "allocation windows: an allocation a limit refuses counts nowhere",
             helpers() + """
 fn main(): int {
-    let boom = sys.args().length > 0;
+    let boom = (attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") }).length > 0;
     let refused = sys.traceAllocations(() => {
         let r = attempt {
             sys.limitAllocations({ count: 0 }, () => { do unsafe { __c__("(void)hzstd_heap_allocate(1000000, NULL);"); }; });
@@ -229,7 +229,7 @@ fn main(): int {
             "allocation windows: a killed task's open windows close with it",
             helpers() + """
 fn main(): int {
-    let forever = sys.args().length > 0;
+    let forever = (attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") }).length > 0;
     let bg = task.spawn(() => {
         let stats = sys.traceAllocations(() => {
             while forever { time.sleep(0.005); }
@@ -247,7 +247,7 @@ fn main(): int {
             "allocation windows: sys.exit inside an open window ends the program with its status",
             helpers() + """
 fn main(): int {
-    let leave = sys.args().length > 0;
+    let leave = (attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") }).length > 0;
     let stats = sys.traceAllocations(() => {
         if leave { sys.exit(3); }
     });
@@ -289,13 +289,13 @@ fn main(): int {
             "allocation windows: a limit with neither count nor bytes panics",
             """
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         sys.limitAllocations({}, () => {});
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    fmt.println(f"{r.exitCode} {r.stderrResult.contains("set a count, bytes, or both")}");
+    fmt.println(f"{r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("set a count, bytes, or both")}");
     return 0;
 }
 """,
@@ -305,13 +305,13 @@ fn main(): int {
             "allocation windows: a negative limit panics",
             """
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         sys.limitAllocations({ count: -1 }, () => {});
         return 0;
     }
     let r = process.runCaptured(args[0], ["child"]);
-    fmt.println(f"{r.exitCode} {r.stderrResult.contains("the count limit cannot be negative (-1)")}");
+    fmt.println(f"{r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("the count limit cannot be negative (-1)")}");
     return 0;
 }
 """,

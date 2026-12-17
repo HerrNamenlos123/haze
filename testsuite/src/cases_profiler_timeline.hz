@@ -45,7 +45,7 @@ fn work(n: int): int {
     return x;
 }
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         let p = profiler();
         let a = task.spawn(() => {
@@ -88,7 +88,8 @@ fn main(): int {
     }
     let r = process.runCaptured(args[0], ["child"]);
     let out = "";
-    for line in r.stdoutResult.split("\\n") {
+    let capturedOut = (attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") });
+    for line in capturedOut.split("\\n") {
         if line.startsWith("EVENTS") || line.startsWith("TASKS") || line.startsWith("THREADS") {
             out = f"{out}{line}\\n";
         }
@@ -112,7 +113,7 @@ THREADS 1 0
             eventNames() + """
 __c__("#ifdef _WIN32\\n#include <windows.h>\\nstatic void block_ms(int ms) { Sleep((DWORD)ms); }\\n#else\\n#include <time.h>\\nstatic void block_ms(int ms) { struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000L }; nanosleep(&t, NULL); }\\n#endif");
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         let p = profiler();
         let t = task.spawn(() => {
@@ -141,7 +142,8 @@ fn main(): int {
     }
     let r = process.runCaptured(args[0], ["child"]);
     let out = "";
-    for line in r.stdoutResult.split("\\n") {
+    let capturedOut = (attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") });
+    for line in capturedOut.split("\\n") {
         if line.startsWith("RESULT") { out = f"{out}{line}\\n"; }
     }
     fmt.print(out);
@@ -161,7 +163,7 @@ RESULT true true true true
             eventNames() + """
 __c__("#ifdef _WIN32\\n#include <windows.h>\\nstatic volatile LONG stop_spin = 0;\\nstatic DWORD WINAPI spin(LPVOID a) { (void)a; volatile unsigned long long x = 0; while (!stop_spin) { x++; } return 0; }\\nstatic void start_spinners(int n) { for (int i = 0; i < n; i++) CloseHandle(CreateThread(NULL, 0, spin, NULL, 0, NULL)); }\\nstatic void stop_spinners(void) { stop_spin = 1; }\\nstatic int cpus(void) { SYSTEM_INFO si; GetSystemInfo(&si); return (int)si.dwNumberOfProcessors; }\\n#else\\n#include <pthread.h>\\n#include <unistd.h>\\nstatic volatile int stop_spin = 0;\\nstatic void *spin(void *a) { (void)a; volatile unsigned long long x = 0; while (!stop_spin) { x++; } return NULL; }\\nstatic void start_spinners(int n) { for (int i = 0; i < n; i++) { pthread_t t; pthread_create(&t, NULL, spin, NULL); pthread_detach(t); } }\\nstatic void stop_spinners(void) { stop_spin = 1; }\\nstatic int cpus(void) { return (int)sysconf(_SC_NPROCESSORS_ONLN); }\\n#endif");
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length > 1 && args[1] == "child" {
         // 1000 Hz: on Windows a sample carries the thread's CPU time, and
         // the sampler has to keep sampling under the load it measures.
@@ -195,7 +197,8 @@ fn main(): int {
     }
     let r = process.runCaptured(args[0], ["child"]);
     let out = "";
-    for line in r.stdoutResult.split("\\n") {
+    let capturedOut = (attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") });
+    for line in capturedOut.split("\\n") {
         if line.startsWith("RESULT") { out = f"{out}{line}\\n"; }
     }
     fmt.print(out);

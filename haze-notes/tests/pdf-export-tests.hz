@@ -28,12 +28,20 @@ ref struct State {
     }
 }
 
+// The text, or a panic when the bytes are not UTF-8.
+fn textOf(text: Result<str, TextError>): str {
+    if !text {
+        sys.panic("not UTF-8");
+    }
+    return text;
+}
+
 // Where the exported files go.
 fn outputDir(): str {
-    if let tmp = env.get("TMPDIR") {
+    if let tmp = attempt { env.get("TMPDIR")?! } else { sys.panic("TMPDIR is not UTF-8 text") } {
         return f"{tmp}/haze-notes-pdf-export-tests";
     }
-    if let tmp = env.get("TEMP") {
+    if let tmp = attempt { env.get("TEMP")?! } else { sys.panic("TEMP is not UTF-8 text") } {
         return f"{tmp}/haze-notes-pdf-export-tests";
     }
     return "/tmp/haze-notes-pdf-export-tests";
@@ -127,7 +135,7 @@ fn checkExport(state: mut State, app: str, name: str, pages: [][]Shape, expected
     save.finish();
     state.check(f"{name}: note saved", !save.failed && save.started());
     let run = process.runCaptured(app, { "export-pdf", note, path });
-    state.check(f"{name}: exported (exit {run.exitCode}: {run.stdoutResult}{run.stderrResult})", run.exitCode == 0);
+    state.check(f"{name}: exported (exit {run.exitCode}: {textOf(run.stdoutText())}{textOf(run.stderrText({ replaceInvalid: true }))})", run.exitCode == 0);
     state.check(f"{name}: nothing left beside it", !fs.statFile(f"{path}.exporting"));
     let read = fs.readText(path);
     state.check(f"{name}: file readable", read ? true : false);
@@ -148,7 +156,7 @@ fn checkExport(state: mut State, app: str, name: str, pages: [][]Shape, expected
 }
 
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length != 2 {
         fmt.println("Usage: pdf-export-tests <haze-notes binary>");
         return 2;

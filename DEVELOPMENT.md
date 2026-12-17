@@ -333,7 +333,7 @@ main                 hzstd_context_t __hz_root = hzstd_context_for_current_threa
   on such a declaration says it takes the context first after all (an entry
   implemented in C; module interfaces write it for Haze-bodied ones, since the
   interface has no bodies). `:: context` on any other function (one with a
-  body included), a lambda or a function type is H7233. Structs and enums take
+  body included), a lambda or a function type is H7245. Structs and enums take
   no requirements at all (a syntax error in both parsers).
 - A default parameter value is evaluated by the caller, so `context` in it is
   the caller's. A declaration without a body has a signature scope of its own
@@ -379,7 +379,7 @@ Rules for C and inline C:
 - A reactive write runs the schedulers it triggers under its own context.
 
 Errors: H7221 `let stackref r = context`, H7222 a declaration named
-`context`, H7223 / H7224 the `cptr` conversions, H7233 `:: context` outside a
+`context`, H7223 / H7224 the `cptr` conversions, H7245 `:: context` outside a
 body-less `extern C` declaration. (H7219 and H7220 are retired: every function with a body
 has a context.) Tests: `testsuite/src/cases_context.hz`,
 `cases_context_review.hz`, `cases_extern_c_function_types.hz`.
@@ -418,7 +418,7 @@ access              HZSTD_TL_FIELD(__hz_ctx, __hz_tl_desc, __hz_tl_block_t, f1) 
 - To reach a block, generated code reads `ctx->task`, `task->tl_blocks` and `task->tl_capacity`: those fields
   stay first. A descriptor of another `HZSTD_TL_ABI_VERSION` panics, naming its module.
 - Only the declaring module's code reaches its task-locals (globals are not exported), so no
-  module depends on another's block layout. A `nocopy` type is rejected (H7234).
+  module depends on another's block layout. A `nocopy` type is rejected (H7246).
 - Tests: `testsuite/src/cases_tasklocal.hz` (a second task built in C included).
 
 ## Module System Architecture

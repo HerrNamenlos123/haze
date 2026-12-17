@@ -31,7 +31,7 @@ fn secondFailureAt(depth: int, boom: bool): int :: final {
     return secondFailureAt(depth - 1, boom) + 1;
 }
 fn main(): int {
-    let boom = sys.args().length > 0;
+    let boom = (attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") }).length > 0;
     let kept = Kept {};
     // A task's first attempt block makes its recovery frame list: here,
     // before the window, which then counts only the report.
@@ -76,7 +76,7 @@ fn main(): int {
             "crash reports: a message longer than the report holds is cut, and says so",
             """
 fn main(): int {
-    let boom = sys.args().length > 0;
+    let boom = (attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") }).length > 0;
     let text = "";
     for (let i = 0; i < 500; i++) { text = f"{text}0123456789"; }
     let message = attempt { if boom { sys.panic(text); } "" } recover e { e.message };
@@ -92,7 +92,7 @@ fn main(): int {
             "crash reports: a message cut never splits a character",
             """
 fn main(): int {
-    let boom = sys.args().length > 0;
+    let boom = (attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") }).length > 0;
     let text = "";
     for (let i = 0; i < 3000; i++) { text = f"{text}é"; }
     let message = attempt { if boom { sys.panic(text); } "" } recover e { e.message };

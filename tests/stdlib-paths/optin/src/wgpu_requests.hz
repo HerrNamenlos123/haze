@@ -29,7 +29,7 @@ fn wgpuRequests(log: mut pathcheck.Log) {
                 log.note(f"wgpu adapter {status == wgpu.RequestAdapterStatus.Success} {pathcheck.mark()}");
                 if status == wgpu.RequestAdapterStatus.Success {
                     pathcheck.setMark(45);
-                    adapter.requestDeviceAsync(none, deviceInfo);
+                    adapter.requestDeviceAsync({}, deviceInfo);
                 }
             },
         };

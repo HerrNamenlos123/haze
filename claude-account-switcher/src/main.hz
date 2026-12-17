@@ -51,15 +51,23 @@ ref struct ClaudeSettingsState {
     retries: int = 0;
 }
 
+// The text, or a panic when the bytes are not UTF-8.
+fn textOf(text: Result<str, TextError>): str {
+    if !text {
+        sys.panic("not UTF-8");
+    }
+    return text;
+}
+
 // ~/.claude/settings.json, the user's Claude Code settings.
 fn claudeSettingsPath(): str | none {
     if sys.isWin32() {
-        if let profile = env.get("USERPROFILE") {
+        if let profile = attempt { env.get("USERPROFILE")?! } else { sys.panic("USERPROFILE is not UTF-8 text") } {
             if profile.length > 0 { return f"{profile}\\.claude\\settings.json"; }
         }
         return none;
     }
-    if let home = env.get("HOME") {
+    if let home = attempt { env.get("HOME")?! } else { sys.panic("HOME is not UTF-8 text") } {
         if home.length > 0 { return f"{home}/.claude/settings.json"; }
     }
     return none;
@@ -69,7 +77,7 @@ fn claudeSettingsPath(): str | none {
 // path. None when the program is not installed, so that no build that merely
 // runs ever becomes what every Claude session depends on.
 fn installedHelperCommand(): str | none {
-    if let installed = app.installedExecutable(programName) {
+    if let installed = attempt { app.installedExecutable(programName)?! } else { sys.panic("The folder programs are installed in is not named in UTF-8 text") } {
         return claude_account_switcher_ui.helperCommand(installed);
     }
     return none;
@@ -134,7 +142,7 @@ fn hasArg(args: []str, name: str): bool {
 // [scripts.linux] installs), never a build that happens to run: a build
 // folder can be gone or rebuilt by then.
 fn applyAutostart() {
-    if let installed = app.installedExecutable(programName) {
+    if let installed = attempt { app.installedExecutable(programName)?! } else { sys.panic("The folder programs are installed in is not named in UTF-8 text") } {
         autostart.enable(programName, installed, "--background");
         return;
     }
@@ -146,12 +154,12 @@ fn applyAutostart() {
 // GNOME Shell's folder for this user's extensions (where its
 // global.userdatadir is: XDG_DATA_HOME, or ~/.local/share).
 fn gnomeExtensionsDirectory(): str | none {
-    if let dir = env.get("XDG_DATA_HOME") {
+    if let dir = attempt { env.get("XDG_DATA_HOME")?! } else { sys.panic("XDG_DATA_HOME is not UTF-8 text") } {
         if dir.startsWith("/") {
             return f"{dir}/gnome-shell/extensions";
         }
     }
-    if let home = env.get("HOME") {
+    if let home = attempt { env.get("HOME")?! } else { sys.panic("HOME is not UTF-8 text") } {
         if home.length > 0 {
             return f"{home}/.local/share/gnome-shell/extensions";
         }
@@ -160,7 +168,7 @@ fn gnomeExtensionsDirectory(): str | none {
 }
 
 fn runsInGnome(): bool {
-    if let desktop = env.get("XDG_CURRENT_DESKTOP") {
+    if let desktop = attempt { env.get("XDG_CURRENT_DESKTOP")?! } else { sys.panic("XDG_CURRENT_DESKTOP is not UTF-8 text") } {
         return desktop.contains("GNOME");
     }
     return false;
@@ -169,15 +177,19 @@ fn runsInGnome(): bool {
 fn gsettingsList(key: str): Result<[]str, str> {
     let r = process.runCaptured("gsettings", ["get", "org.gnome.shell", key]);
     if r.exitCode != 0 {
-        return Result<[]str, str>.Err(f"gsettings get org.gnome.shell {key} failed ({r.exitCode}): {r.stderrResult.trim()}");
+        return Result<[]str, str>.Err(f"gsettings get org.gnome.shell {key} failed ({r.exitCode}): {textOf(r.stderrText({ replaceInvalid: true })).trim()}");
     }
-    return claude_account_switcher_ui.parseStringList(r.stdoutResult);
+    let output = r.stdoutText();
+    if !output {
+        return Result<[]str, str>.Err(f"gsettings get org.gnome.shell {key} wrote bytes that are not UTF-8");
+    }
+    return claude_account_switcher_ui.parseStringList(output as str);
 }
 
 fn gsettingsSetList(key: str, items: []str): Result<none, str> {
     let r = process.runCaptured("gsettings", ["set", "org.gnome.shell", key, claude_account_switcher_ui.printStringList(items)]);
     if r.exitCode != 0 {
-        return Result<none, str>.Err(f"gsettings set org.gnome.shell {key} failed ({r.exitCode}): {r.stderrResult.trim()}");
+        return Result<none, str>.Err(f"gsettings set org.gnome.shell {key} failed ({r.exitCode}): {textOf(r.stderrText({ replaceInvalid: true })).trim()}");
     }
     return Result<none, str>.Ok(none);
 }
@@ -245,7 +257,13 @@ fn printToken(): int {
 }
 
 fn main(): int {
-    for arg in sys.args() {
+    let args = sys.args();
+    if !args {
+        fmt.println("Claude Account Switcher: the command line is not UTF-8 text");
+        return 1;
+    }
+    let commandLine: []str = args;
+    for arg in commandLine {
         if arg == "--print-token" {
             return printToken();
         }
@@ -264,19 +282,19 @@ fn main(): int {
         });
         if si.status == single_instance.Status.Error { return 1; }
         if si.status == single_instance.Status.Secondary {
-            return si.send({ args: sys.args() }).exitCode;
+            return si.send({ args: commandLine }).exitCode;
         }
         // Nothing runs that could quit.
-        if hasArg(sys.args(), "--quit") {
+        if hasArg(commandLine, "--quit") {
             si.release();
             return 0;
         }
         // Started to switch: switches once it runs, in the background.
-        requests.next = hasArg(sys.args(), "--next");
+        requests.next = hasArg(commandLine, "--next");
 
         // The [app] appId of haze.toml (a test of claude_usage checks), so
         // shareDir is `<stateDir>/share`.
-        let stateDir = sys.stateDirectory(claude_usage.switcherAppId());
+        let stateDir = sys.stateDirectory(claude_usage.switcherAppId())?!;
         if !stateDir { raise "This system names no folder for the program's own files"; }
         let shareDir = claude_usage.shareDirectory();
         if !shareDir { raise "This system names no folder for the program's own files"; }
@@ -300,7 +318,8 @@ fn main(): int {
         // icon is there to put the window at.
         let tray = Tray {};
         let executable = "";
-        if let installed = app.installedExecutable(programName) {
+        let installedAt = app.installedExecutable(programName)?!;
+        if let installed = installedAt {
             executable = installed;
             if sys.isLinux() && runsInGnome() {
                 tray.file = f"{shareDir as str}/tray.json";
@@ -495,7 +514,7 @@ fn main(): int {
             }
         };
 
-        if !hasArg(sys.args(), "--background") && !requests.next {
+        if !hasArg(commandLine, "--background") && !requests.next {
             show();
         }
 

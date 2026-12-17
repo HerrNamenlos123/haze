@@ -42,17 +42,17 @@ export enum CacheWrite {
 export fn claudeConfigPath(): str | none {
     let home = "";
     if sys.isWin32() {
-        if let profile = env.get("USERPROFILE") {
+        if let profile = attempt { env.get("USERPROFILE")?! } else { sys.panic("USERPROFILE is not UTF-8 text") } {
             home = profile;
         }
     }
     else {
-        if let h = env.get("HOME") {
+        if let h = attempt { env.get("HOME")?! } else { sys.panic("HOME is not UTF-8 text") } {
             home = h;
         }
     }
     let configDir = "";
-    if let dir = env.get("CLAUDE_CONFIG_DIR") {
+    if let dir = attempt { env.get("CLAUDE_CONFIG_DIR")?! } else { sys.panic("CLAUDE_CONFIG_DIR is not UTF-8 text") } {
         configDir = dir;
     }
     let legacyDir = configDir;

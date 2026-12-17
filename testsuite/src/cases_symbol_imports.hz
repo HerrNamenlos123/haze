@@ -184,12 +184,12 @@ fn main(): int {
             [
                 testsuite.TestFile {
                     name: "other.hz",
-                    source: """
+                    content: Bytes("""
 // Neither name is imported in THIS file. Both resolve, because file scope is
 // searched across the unit -- and both forms agree.
 fn viaFrom(): str { return greet(); }
 fn viaImport(): str { return h.greet(); }
-""",
+"""),
                 },
             ],
             "sibling hi hi");

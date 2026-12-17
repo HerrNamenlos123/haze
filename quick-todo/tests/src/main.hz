@@ -256,8 +256,8 @@ fn openWindow(sim: mut Sim): mut Window {
 // (created here, so the next call cannot pick it again).
 fn fixturePath(): str {
     let base = "/tmp";
-    if let t = env.get("TMPDIR") { base = t; }
-    if let t = env.get("TEMP") { base = t; }
+    if let t = attempt { env.get("TMPDIR")?! } else { sys.panic("TMPDIR is not UTF-8 text") } { base = t; }
+    if let t = attempt { env.get("TEMP")?! } else { sys.panic("TEMP is not UTF-8 text") } { base = t; }
     for (let i = 0; i < 100000; i++) {
         let dir = f"{base}/quick-todo-tests-{i}";
         if let present = fs.exists(dir) {
@@ -1014,7 +1014,7 @@ fn resave(path: str): int {
 }
 
 fn main(): int {
-    let args = sys.args();
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
     if args.length >= 3 && args[1] == "resave" {
         return resave(args[2]);
     }

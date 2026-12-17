@@ -498,7 +498,8 @@ export ref struct Switcher {
         }
         let list: []fs.DirEntry = entries;
         for entry in list {
-            if entry.isFile && entry.name.endsWith(".token") {
+            let name = entry.name;
+            if name is str && entry.isFile && name.endsWith(".token") {
                 return true;
             }
         }
@@ -515,12 +516,13 @@ export ref struct Switcher {
         }
         let list: []fs.DirEntry = entries;
         for entry in list {
-            if !entry.isFile || !entry.name.endsWith(".token") {
+            let name = entry.name;
+            let entryPath = entry.path();
+            if !name || !entryPath || !entry.isFile || !name.endsWith(".token") {
                 continue;
             }
-            let id = entry.name.slice(0, entry.name.length - ".token".length);
+            let id = name.slice(0, name.length - ".token".length);
             if this.indexOf(id) < 0 {
-                let entryPath = entry.path();
                 let removed = fs.removeFile(entryPath);
                 if !removed {
                     fmt.println(f"Claude Account Switcher could not remove {entryPath}: {removed}");

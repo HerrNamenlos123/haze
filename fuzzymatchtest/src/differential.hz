@@ -22,6 +22,10 @@ export fn runScoreCases(report: mut Report) {
 
 export fn runQueryCases(report: mut Report) {
     report.begin("prepareQuery");
+    // A stripped code point that carries a combining mark is one character
+    // with it: kept whole, never split.
+    let combined = fuzzymatch.prepareQuery("a\"\u0301b");
+    report.checkStr(combined.normalized, "a\"\u0301b", "prepareQuery keeps a quote that carries a combining mark");
     for spec in queryCases() {
         let actual = fuzzymatch.prepareQuery(spec.original);
         let label = f"prepareQuery(\"{spec.original}\")";
