@@ -11,6 +11,7 @@ import {
   EPrimitive,
   type LiteralValue,
   primitiveToString,
+  realLiteralText,
 } from "../shared/common";
 import { getModuleGlobalNamespaceName } from "../shared/Config";
 import { join } from "node:path";
@@ -57,9 +58,7 @@ function serializeAnnotationValue(value: LiteralValue): string {
     case EPrimitive.real:
       // `3.0` must not come back as the int `3`: getAttribute<real> would
       // then see a different type than the producer did.
-      return Number.isInteger(value.value)
-        ? value.value.toFixed(1)
-        : String(value.value);
+      return realLiteralText(value.value);
     case EPrimitive.Regex:
       return `r"${value.pattern}"${[...value.flags].join("")}`;
     case EPrimitive.i8:
@@ -637,6 +636,40 @@ export function ExportSymbol(
 
     case Semantic.ENode.TypeDefSymbol: {
       file.write(ExportTypeDef(sr, symbol.datatype, nested));
+      break;
+    }
+
+    // A constant is defined once, in this module; an importer declares it
+    // (`extern const x: T;`). A comptime constant carries its value as well,
+    // which the importer needs at compile time.
+    case Semantic.ENode.VariableSymbol: {
+      assert(symbol.type);
+      if (symbol.sourceloc) {
+        file
+          .writeLine(
+            `#source ${JSON.stringify(formatSourceLoc(symbol.sourceloc))} {`
+          )
+          .pushIndent();
+      }
+      const namespaces = Semantic.getNamespaceChainFromSymbol(sr, symbolId);
+      for (const ns of namespaces.slice(0, -1)) {
+        file.writeLine(nsOpenLine(ns)).pushIndent();
+      }
+      const type = Semantic.serializeTypeUse(sr, symbol.type);
+      if (symbol.comptime) {
+        assert(symbol.comptimeValue);
+        file.writeLine(
+          `extern const comptime ${symbol.name}: ${type} = ${Semantic.serializeExpr(sr, symbol.comptimeValue)};`
+        );
+      } else {
+        file.writeLine(`extern const ${symbol.name}: ${type};`);
+      }
+      for (const _ of namespaces.slice(0, -1)) {
+        file.popIndent().writeLine("}");
+      }
+      if (symbol.sourceloc) {
+        file.popIndent().writeLine("}");
+      }
       break;
     }
 

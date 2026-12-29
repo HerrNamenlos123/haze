@@ -189,8 +189,7 @@ namespace clipboard_ffi {
 // ── Vocabulary ───────────────────────────────────────────────────────────────
 
 // The MIME types this module translates to and from native formats. Not
-// exported: the compiler does not carry constants across modules, so callers
-// spell the types out, as they would in JavaScript.
+// exported: callers spell the types out, as they would in JavaScript.
 namespace mime {
     const comptime Text = "text/plain";
     const comptime Html = "text/html";

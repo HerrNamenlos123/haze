@@ -147,6 +147,8 @@ export namespace Lowered {
     loweredFunctions: Map<Semantic.SymbolId, Lowered.FunctionId>;
     loweredPointers: Map<Lowered.TypeUseId, Lowered.TypeDefId>;
     loweredGlobalVariables: Lowered.StatementId[];
+    // Constants of other modules, which only need a C declaration here.
+    externGlobalVariables: { name: NameSet; type: Lowered.TypeUseId }[];
     loweredGlobalVariableSymbols: Map<Semantic.SymbolId, Lowered.StatementId>;
 
     loweredUnionMappings: TagMapping[];
@@ -5710,6 +5712,13 @@ function lowerSymbol(lr: Lowered.Module, symbolId: Semantic.SymbolId) {
       assert(variableSymbol.type);
 
       const name = Semantic.makeNameSetSymbol(lr.sr, symbolId);
+      if (symbol.extern === EExternLanguage.Extern) {
+        lr.externGlobalVariables.push({
+          name: name,
+          type: lowerTypeUse(lr, variableSymbol.type),
+        });
+        return;
+      }
       const flattened: Lowered.StatementId[] = [];
       // A global's initializer is outside every function: it has no
       // context, whichever function's body happens to be lowered right now.
@@ -6057,6 +6066,7 @@ export function LowerModule(sr: Semantic.Context): Lowered.Module {
     loweredFunctions: new Map(),
     loweredPointers: new Map(),
     loweredGlobalVariables: [],
+    externGlobalVariables: [],
     loweredGlobalVariableSymbols: new Map(),
 
     loweredUnionMappings: [],

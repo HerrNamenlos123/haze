@@ -391,6 +391,9 @@ export namespace Collect {
     name: string;
     comptime: boolean;
     globalValueInitializer: Collect.ExprId | null;
+    // A global's own keywords; false and None for every other variable.
+    export: boolean;
+    extern: EExternLanguage;
     inScope: Collect.ScopeId;
     type: Collect.ExprId | null;
     mutability: EVariableMutability;
@@ -1429,6 +1432,8 @@ function defineContextVariable(
       sourceloc: sourceloc,
       type: null,
       globalValueInitializer: null,
+      export: false,
+      extern: EExternLanguage.None,
       variableContext: EVariableContext.ContextReference,
     },
     functionScopeId
@@ -2156,6 +2161,8 @@ function collectSymbol(
               sourceloc: functionSymbol.sourceloc,
               type: null,
               globalValueInitializer: null,
+              export: false,
+              extern: EExternLanguage.None,
               variableContext: EVariableContext.ThisReference,
             },
             functionScopeId
@@ -2178,6 +2185,8 @@ function collectSymbol(
               sourceloc: p.sourceloc,
               type: p.type ?? null,
               globalValueInitializer: null,
+              export: false,
+              extern: EExternLanguage.None,
               variableContext: EVariableContext.FunctionParameter,
             },
             functionScopeId
@@ -2295,6 +2304,8 @@ function collectSymbol(
             currentParentScope: args.currentParentScope,
           }),
           globalValueInitializer: null,
+          export: false,
+          extern: EExternLanguage.None,
           variableContext: EVariableContext.MemberOfStruct,
         },
         args.currentParentScope
@@ -2327,6 +2338,8 @@ function collectSymbol(
             args
           ),
           globalValueInitializer: null,
+          export: false,
+          extern: EExternLanguage.None,
           variableContext: EVariableContext.MemberOfStruct,
         },
         args.currentParentScope
@@ -2404,6 +2417,8 @@ function collectGlobalDirective(
                 currentParentScope: args.currentParentScope,
               })
             : null,
+          export: item.export,
+          extern: item.extern,
           mutability: item.mutability,
           variableContext: EVariableContext.Global,
           sourceloc: item.sourceloc,
@@ -2967,6 +2982,8 @@ function collectScope(
             // frozen (an array) before the check could say it is no tuple.
             mutability: EVariableMutability.Let,
             globalValueInitializer: null,
+            export: false,
+            extern: EExternLanguage.None,
             variableContext: EVariableContext.FunctionLocal,
             sourceloc: astStatement.sourceloc,
           },
@@ -3007,6 +3024,8 @@ function collectScope(
               type: null,
               mutability: astStatement.mutability,
               globalValueInitializer: null,
+              export: false,
+              extern: EExternLanguage.None,
               variableContext: EVariableContext.FunctionLocal,
               sourceloc: astStatement.sourceloc,
             },
@@ -3062,6 +3081,8 @@ function collectScope(
               null,
             mutability: astStatement.mutability,
             globalValueInitializer: null,
+            export: false,
+            extern: EExternLanguage.None,
             variableContext: astStatement.variableContext,
             sourceloc: astStatement.sourceloc,
           },
@@ -3489,6 +3510,8 @@ function collectExpr(
               sourceloc: p.sourceloc,
               type: p.type,
               globalValueInitializer: null,
+              export: false,
+              extern: EExternLanguage.None,
               variableContext: EVariableContext.FunctionParameter,
             },
             functionScopeId
@@ -3537,6 +3560,8 @@ function collectExpr(
               sourceloc: p.sourceloc,
               type: p.type,
               globalValueInitializer: null,
+              export: false,
+              extern: EExternLanguage.None,
               variableContext: EVariableContext.FunctionParameter,
             },
             functionScopeId

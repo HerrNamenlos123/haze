@@ -143,28 +143,27 @@ export struct Error {
 
 // ── Constants ───────────────────────────────────────────────────────────
 //
-// Functions, not consts: generic code of this module is elaborated in the
-// module that uses it, and a module's interface (import.hz) carries its
-// exported functions but none of its constants.
+// Exported: generic code of this module is elaborated in the module that uses
+// it, which sees only what this one exports.
 
-export fn containerVersion(): int :: final { return 1; }
+export const comptime containerVersion = 1;
 
-export fn kindPrimitive(): int :: final { return 1; }
-export fn kindStruct(): int :: final { return 2; }
-export fn kindArray(): int :: final { return 3; }
-export fn kindFixedArray(): int :: final { return 4; }
-export fn kindUnion(): int :: final { return 5; }
-export fn kindLiteral(): int :: final { return 6; }
-export fn kindNone(): int :: final { return 7; }
+export const comptime kindPrimitive = 1;
+export const comptime kindStruct = 2;
+export const comptime kindArray = 3;
+export const comptime kindFixedArray = 4;
+export const comptime kindUnion = 5;
+export const comptime kindLiteral = 6;
+export const comptime kindNone = 7;
 
-export fn primBool(): int :: final { return 1; }
-export fn primStr(): int :: final { return 15; }
-export fn primBytes(): int :: final { return 16; }
-export fn primCount(): int :: final { return 16; }
+export const comptime primBool = 1;
+export const comptime primStr = 15;
+export const comptime primBytes = 16;
+export const comptime primCount = 16;
 
 // How deep values may nest before a file counts as damaged: Haze Notes'
 // notes nest about six deep; no intact file comes near.
-export fn maxNesting(): int :: final { return 200; }
+export const comptime maxNesting = 200;
 
 // A program's file format: what its files start with, and what messages
 // call the program.
@@ -293,12 +292,12 @@ export ref struct Schema {
             return "?";
         }
         let t = this.types[id];
-        if t.kind == kindPrimitive() { return primName(t.prim); }
-        if t.kind == kindStruct() { return this.names[t.name]; }
-        if t.kind == kindArray() { return f"[]{this.typeText(t.element)}"; }
-        if t.kind == kindFixedArray() { return f"[{t.length}]{this.typeText(t.element)}"; }
-        if t.kind == kindNone() { return "none"; }
-        if t.kind == kindLiteral() {
+        if t.kind == kindPrimitive { return primName(t.prim); }
+        if t.kind == kindStruct { return this.names[t.name]; }
+        if t.kind == kindArray { return f"[]{this.typeText(t.element)}"; }
+        if t.kind == kindFixedArray { return f"[{t.length}]{this.typeText(t.element)}"; }
+        if t.kind == kindNone { return "none"; }
+        if t.kind == kindLiteral {
             if t.literalIsStr { return f"\"{this.names[t.literalText]}\""; }
             return f"{t.literalInt}";
         }
@@ -318,10 +317,10 @@ export ref struct Schema {
         out.pushU16(u16of(this.types.length));
         for t in this.types {
             out.push(u8of(t.kind));
-            if t.kind == kindPrimitive() {
+            if t.kind == kindPrimitive {
                 out.push(u8of(t.prim));
             }
-            else if t.kind == kindStruct() {
+            else if t.kind == kindStruct {
                 out.pushU16(u16of(t.name));
                 out.push(t.raw ? 1 as u8 : 0 as u8);
                 out.pushU16(u16of(t.fields.length));
@@ -330,20 +329,20 @@ export ref struct Schema {
                     out.pushU16(u16of(f.typeId));
                 }
             }
-            else if t.kind == kindArray() {
+            else if t.kind == kindArray {
                 out.pushU16(u16of(t.element));
             }
-            else if t.kind == kindFixedArray() {
+            else if t.kind == kindFixedArray {
                 out.pushU32(u32of(t.length));
                 out.pushU16(u16of(t.element));
             }
-            else if t.kind == kindUnion() {
+            else if t.kind == kindUnion {
                 out.pushU16(u16of(t.variants.length));
                 for v in t.variants {
                     out.pushU16(u16of(v));
                 }
             }
-            else if t.kind == kindLiteral() {
+            else if t.kind == kindLiteral {
                 if t.literalIsStr {
                     out.push(1 as u8);
                     out.pushU16(u16of(t.literalText));
@@ -382,16 +381,16 @@ export ref struct CodeSchema {
 
     fn describePrimitive<T>(): int {
         let code = primCode<T>();
-        return this.add(SchemaType { kind: kindPrimitive(), prim: code, rawSize: primNumberSize(code) }, T.fingerprint);
+        return this.add(SchemaType { kind: kindPrimitive, prim: code, rawSize: primNumberSize(code) }, T.fingerprint);
     }
 
     fn describeLiteral<T>(): int {
         if comptime T.baseType is str {
-            return this.add(SchemaType { kind: kindLiteral(), literalIsStr: true, literalText: this.schema.name(T.literalValue) }, T.fingerprint);
+            return this.add(SchemaType { kind: kindLiteral, literalIsStr: true, literalText: this.schema.name(T.literalValue) }, T.fingerprint);
         }
         else {
             let value: i64 = T.literalValue;
-            return this.add(SchemaType { kind: kindLiteral(), literalInt: value }, T.fingerprint);
+            return this.add(SchemaType { kind: kindLiteral, literalInt: value }, T.fingerprint);
         }
         sys.unreachable();
     }
@@ -401,13 +400,13 @@ export ref struct CodeSchema {
         if let id = this.ids.get(0) {
             return id;
         }
-        return this.add(SchemaType { kind: kindNone() }, 0);
+        return this.add(SchemaType { kind: kindNone }, 0);
     }
 
     fn describeStruct<T>(): int {
         let raw = traverse.isPlain<CodeSchema, T>();
         let size = raw ? traverse.plainSize<CodeSchema, T>() : 0;
-        return this.add(SchemaType { kind: kindStruct(), name: this.schema.name(traverse.typeName<T>()), raw: raw, rawSize: size }, T.fingerprint);
+        return this.add(SchemaType { kind: kindStruct, name: this.schema.name(traverse.typeName<T>()), raw: raw, rawSize: size }, T.fingerprint);
     }
 
     fn describeField<T, FieldType>(id: int, name: str, index: int) {
@@ -419,16 +418,16 @@ export ref struct CodeSchema {
 
     fn describeArray<T, Element>(): int {
         let element = this.typeRef<Element>();
-        return this.add(SchemaType { kind: kindArray(), element: element }, T.fingerprint);
+        return this.add(SchemaType { kind: kindArray, element: element }, T.fingerprint);
     }
 
     fn describeFixedArray<T, Element>(length: int): int {
         let element = this.typeRef<Element>();
-        return this.add(SchemaType { kind: kindFixedArray(), element: element, length: length }, T.fingerprint);
+        return this.add(SchemaType { kind: kindFixedArray, element: element, length: length }, T.fingerprint);
     }
 
     fn describeUnion<T>(): int {
-        return this.add(SchemaType { kind: kindUnion() }, T.fingerprint);
+        return this.add(SchemaType { kind: kindUnion }, T.fingerprint);
     }
 
     fn describeVariant<T, V>(id: int, index: int) {
@@ -565,7 +564,7 @@ export fn write<Root, Chunk>(format: Format, root: Root, chunks: []Chunk): Bytes
 
     let stackref out = ByteBuffer();
     writeMagic(out, format);
-    out.pushU16(u16of(containerVersion()));
+    out.pushU16(u16of(containerVersion));
     out.pushU32(u32of(headerBytes.length));
     out.push(headerBytes);
     out.pushU32(crc32c.hash(headerBytes));
@@ -593,9 +592,9 @@ export fn write<Root, Chunk>(format: Format, root: Root, chunks: []Chunk): Bytes
 // ── Reading ─────────────────────────────────────────────────────────────
 
 
-export fn contextStruct(): int :: final { return 1; }
-export fn contextArray(): int :: final { return 2; }
-export fn contextUnion(): int :: final { return 3; }
+export const comptime contextStruct = 1;
+export const comptime contextArray = 2;
+export const comptime contextUnion = 3;
 
 // Reads value blocks against the file's schema, mapping its types onto the
 // code's by name (see "Reading another version" above).
@@ -670,18 +669,18 @@ export ref struct Reader {
         for (let i = 0; i < this.contextKinds.length; i++) {
             let kind = this.contextKinds[i];
             let typeId = this.file.types[this.contextTypes[i]];
-            if kind == contextStruct() {
+            if kind == contextStruct {
                 let cursor = this.contextCursors[i];
                 if cursor >= 0 && cursor < typeId.fields.length {
                     text = text + "." + this.file.names[typeId.fields[cursor].name];
                 }
             }
-            else if kind == contextArray() {
+            else if kind == contextArray {
                 text = text + f"[{this.contextCursors[i] - 1}]";
             }
-            else if kind == contextUnion() {
+            else if kind == contextUnion {
                 let variant = this.contextCursors[i];
-                if this.file.types[variant].kind == kindStruct() {
+                if this.file.types[variant].kind == kindStruct {
                     text = text + "." + this.file.typeText(variant);
                 }
             }
@@ -700,10 +699,10 @@ export ref struct Reader {
         }
         let kind = this.contextKinds[n - 1];
         let container = this.file.types[this.contextTypes[n - 1]];
-        if kind == contextStruct() {
+        if kind == contextStruct {
             return container.fields[this.contextCursors[n - 1]].typeId;
         }
-        if kind == contextArray() {
+        if kind == contextArray {
             this.contextCursors[n - 1] = this.contextCursors[n - 1] + 1;
             return container.element;
         }
@@ -719,17 +718,17 @@ export ref struct Reader {
         }
         let kind = this.contextKinds[n - 1];
         let container = this.file.types[this.contextTypes[n - 1]];
-        if kind == contextStruct() {
+        if kind == contextStruct {
             return container.fields[this.contextCursors[n - 1]].typeId;
         }
-        if kind == contextArray() {
+        if kind == contextArray {
             return container.element;
         }
         return this.contextCursors[n - 1];
     }
 
     fn enter(kind: int, typeId: int, cursor: int, end: int, plan: int) {
-        if this.contextKinds.length >= maxNesting() {
+        if this.contextKinds.length >= maxNesting {
             this.fail(Problem.Damaged, "values nested deeper than any intact file's");
             return;
         }
@@ -764,10 +763,10 @@ export ref struct Reader {
         if f.kind != c.kind {
             return false;
         }
-        if f.kind == kindPrimitive() {
+        if f.kind == kindPrimitive {
             return f.prim == c.prim;
         }
-        if f.kind == kindLiteral() {
+        if f.kind == kindLiteral {
             if f.literalIsStr != c.literalIsStr {
                 return false;
             }
@@ -776,7 +775,7 @@ export ref struct Reader {
             }
             return f.literalInt == c.literalInt;
         }
-        if f.kind == kindFixedArray() {
+        if f.kind == kindFixedArray {
             return f.length == c.length;
         }
         return true;
@@ -792,10 +791,10 @@ export ref struct Reader {
         let result = false;
         let f = this.file.types[fileType];
         let c = this.code.schema.types[codeType];
-        if f.kind == kindPrimitive() && c.kind == kindPrimitive() {
+        if f.kind == kindPrimitive && c.kind == kindPrimitive {
             result = f.prim == c.prim && primNumberSize(f.prim) > 0;
         }
-        else if f.kind == kindStruct() && c.kind == kindStruct() && f.raw && c.raw && f.fields.length == c.fields.length && f.rawSize == c.rawSize {
+        else if f.kind == kindStruct && c.kind == kindStruct && f.raw && c.raw && f.fields.length == c.fields.length && f.rawSize == c.rawSize {
             result = true;
             for (let i = 0; i < f.fields.length; i++) {
                 if this.file.names[f.fields[i].name] != this.code.schema.names[c.fields[i].name] || !this.identical(f.fields[i].typeId, c.fields[i].typeId) {
@@ -852,7 +851,7 @@ export ref struct Reader {
             for (let i = 0; i < c.variants.length; i++) {
                 let fv = this.file.types[fileVariant];
                 let cv = this.code.schema.types[c.variants[i]];
-                if fv.kind == kindStruct() && cv.kind == kindStruct() {
+                if fv.kind == kindStruct && cv.kind == kindStruct {
                     if this.file.names[fv.name] == this.code.schema.names[cv.name] {
                         index = i;
                     }
@@ -872,22 +871,22 @@ export ref struct Reader {
     // ── Skipping a value the code has no field for ──
 
     fn skipValue(typeId: int): void :: final {
-        if this.contextKinds.length >= maxNesting() {
+        if this.contextKinds.length >= maxNesting {
             this.fail(Problem.Damaged, "values nested deeper than any intact file's");
             return;
         }
         let t = this.file.types[typeId];
-        if t.kind == kindPrimitive() {
-            if t.prim == primBool() { this.input.skip(1); }
-            else if t.prim == primStr() { this.input.skip(4); }
-            else if t.prim == primBytes() { this.input.skip(this.input.readU32() as int); }
+        if t.kind == kindPrimitive {
+            if t.prim == primBool { this.input.skip(1); }
+            else if t.prim == primStr { this.input.skip(4); }
+            else if t.prim == primBytes { this.input.skip(this.input.readU32() as int); }
             else { this.input.skip(primNumberSize(t.prim)); }
         }
-        else if t.kind == kindStruct() {
+        else if t.kind == kindStruct {
             if t.raw { this.input.skip(t.rawSize); }
             else { this.input.skip(this.input.readU32() as int); }
         }
-        else if t.kind == kindArray() {
+        else if t.kind == kindArray {
             let count = this.input.readU32() as int;
             let element = this.file.types[t.element];
             if element.rawSize > 0 {
@@ -899,12 +898,12 @@ export ref struct Reader {
                 }
             }
         }
-        else if t.kind == kindFixedArray() {
+        else if t.kind == kindFixedArray {
             for (let i = 0; i < t.length && !this.failed(); i++) {
                 this.skipValue(t.element);
             }
         }
-        else if t.kind == kindUnion() {
+        else if t.kind == kindUnion {
             let index = this.input.readU16() as int;
             if index >= t.variants.length {
                 this.fail(Problem.Damaged, "a variant the union does not have");
@@ -920,7 +919,7 @@ export ref struct Reader {
         let typeId = this.valueType();
         let code = primCode<T>();
         let t = this.file.types[typeId];
-        if t.kind != kindPrimitive() || t.prim != code {
+        if t.kind != kindPrimitive || t.prim != code {
             this.mismatch(typeId, this.code.typeRef<T>());
         }
         if comptime T is bool {
@@ -971,7 +970,7 @@ export ref struct Reader {
         let typeId = this.valueType();
         let codeType = this.code.typeRef<T>();
         let t = this.file.types[typeId];
-        if t.kind != kindStruct() {
+        if t.kind != kindStruct {
             this.mismatch(typeId, codeType);
             return;
         }
@@ -988,7 +987,7 @@ export ref struct Reader {
             }
             end = this.input.position() + size;
         }
-        this.enter(contextStruct(), typeId, -1, end, plan);
+        this.enter(contextStruct, typeId, -1, end, plan);
     }
 
     fn nextField<T>(): int {
@@ -1038,7 +1037,7 @@ export ref struct Reader {
         }
         let t = this.file.types[typeId];
         let count = t.length;
-        if t.kind == kindArray() {
+        if t.kind == kindArray {
             count = this.input.readU32() as int;
             // No element takes less than a byte but literals and none, and
             // an array of nothing but those is no intact file's: so more elements
@@ -1048,7 +1047,7 @@ export ref struct Reader {
                 return 0;
             }
         }
-        this.enter(contextArray(), typeId, 0, -1, -1);
+        this.enter(contextArray, typeId, 0, -1, -1);
         return count;
     }
 
@@ -1060,7 +1059,7 @@ export ref struct Reader {
         let typeId = this.valueType();
         let codeType = this.code.typeRef<T>();
         let t = this.file.types[typeId];
-        if t.kind != kindUnion() {
+        if t.kind != kindUnion {
             this.mismatch(typeId, codeType);
             return 0;
         }
@@ -1075,7 +1074,7 @@ export ref struct Reader {
             this.fail(Problem.Incompatible, f"the file holds {this.file.typeText(t.variants[index])}, which this version of {this.formatName} does not know");
             return 0;
         }
-        this.enter(contextUnion(), typeId, t.variants[index], -1, plan);
+        this.enter(contextUnion, typeId, t.variants[index], -1, plan);
         return codeIndex;
     }
 
@@ -1090,7 +1089,7 @@ export ref struct Reader {
     fn readPlain<T>(memory: RawMemory, count: int) {
         countPlainCopy();
         let n = this.contextKinds.length;
-        if n > 0 && this.contextKinds[n - 1] == contextArray() {
+        if n > 0 && this.contextKinds[n - 1] == contextArray {
             this.contextCursors[n - 1] = this.contextCursors[n - 1] + count;
         }
         this.input.readInto(memory);
@@ -1169,14 +1168,14 @@ export ref struct Reader {
         for (let i = 0; i < typeCount && !r.overran(); i++) {
             let kind = r.readU8() as int;
             let t = SchemaType { kind: kind };
-            if kind == kindPrimitive() {
+            if kind == kindPrimitive {
                 t.prim = r.readU8() as int;
-                if t.prim < 1 || t.prim > primCount() {
+                if t.prim < 1 || t.prim > primCount {
                     return this.headerFails(Problem.Newer, f"a primitive type this version does not know ({t.prim})");
                 }
                 t.rawSize = primNumberSize(t.prim);
             }
-            else if kind == kindStruct() {
+            else if kind == kindStruct {
                 t.name = r.readU16() as int;
                 let layout = r.readU8() as int;
                 if layout > 1 {
@@ -1190,20 +1189,20 @@ export ref struct Reader {
                     t.fields.push(SchemaField { name: name, typeId: typeId });
                 }
             }
-            else if kind == kindArray() {
+            else if kind == kindArray {
                 t.element = r.readU16() as int;
             }
-            else if kind == kindFixedArray() {
+            else if kind == kindFixedArray {
                 t.length = r.readU32() as int;
                 t.element = r.readU16() as int;
             }
-            else if kind == kindUnion() {
+            else if kind == kindUnion {
                 let variantCount = r.readU16() as int;
                 for (let j = 0; j < variantCount && !r.overran(); j++) {
                     t.variants.push(r.readU16() as int);
                 }
             }
-            else if kind == kindLiteral() {
+            else if kind == kindLiteral {
                 let base = r.readU8() as int;
                 if base == 1 {
                     t.literalIsStr = true;
@@ -1216,7 +1215,7 @@ export ref struct Reader {
                     return this.headerFails(Problem.Newer, f"a literal this version does not know ({base})");
                 }
             }
-            else if kind != kindNone() {
+            else if kind != kindNone {
                 return this.headerFails(Problem.Newer, f"a type kind this version does not know ({kind})");
             }
             this.file.types.push(t);
@@ -1240,7 +1239,7 @@ export ref struct Reader {
         let names = this.file.names.length;
         let types = this.file.types.length;
         for t in this.file.types {
-            if t.kind == kindStruct() {
+            if t.kind == kindStruct {
                 if t.name < 0 || t.name >= names {
                     return this.headerFails(Problem.Damaged, "a struct whose name the file does not have");
                 }
@@ -1256,12 +1255,12 @@ export ref struct Reader {
                     }
                 }
             }
-            else if t.kind == kindArray() || t.kind == kindFixedArray() {
+            else if t.kind == kindArray || t.kind == kindFixedArray {
                 if t.element < 0 || t.element >= types {
                     return this.headerFails(Problem.Damaged, "an array of a type the file does not have");
                 }
             }
-            else if t.kind == kindUnion() {
+            else if t.kind == kindUnion {
                 if t.variants.length == 0 {
                     return this.headerFails(Problem.Damaged, "a union without variants");
                 }
@@ -1271,7 +1270,7 @@ export ref struct Reader {
                     }
                 }
             }
-            else if t.kind == kindLiteral() && t.literalIsStr {
+            else if t.kind == kindLiteral && t.literalIsStr {
                 if t.literalText < 0 || t.literalText >= names {
                     return this.headerFails(Problem.Damaged, "a literal whose text the file does not have");
                 }
@@ -1285,20 +1284,20 @@ export ref struct Reader {
             pending = false;
             passes = passes + 1;
             for t in this.file.types {
-                if t.kind == kindStruct() && t.raw && t.rawSize == 0 {
+                if t.kind == kindStruct && t.raw && t.rawSize == 0 {
                     let size = 0;
                     let leaf = 0;
                     let ready = true;
                     for f in t.fields {
                         let ft = this.file.types[f.typeId];
                         let fieldLeaf = 0;
-                        if ft.kind == kindPrimitive() {
+                        if ft.kind == kindPrimitive {
                             fieldLeaf = primNumberSize(ft.prim);
                             if fieldLeaf == 0 {
                                 return this.headerFails(Problem.Damaged, "a raw struct holding more than numbers");
                             }
                         }
-                        else if ft.kind == kindStruct() && ft.raw {
+                        else if ft.kind == kindStruct && ft.raw {
                             if ft.rawSize == 0 {
                                 ready = false;
                             }
@@ -1350,10 +1349,10 @@ export fn read<Root, Chunk>(format: Format, data: Bytes, options: ReadOptions = 
     }
     r.skip(8);
     let container = r.readU16() as int;
-    if container > containerVersion() {
+    if container > containerVersion {
         return Error { problem: Problem.Newer, message: f"made by a newer {format.name} (file layout {container})", offset: 8 };
     }
-    if container != containerVersion() {
+    if container != containerVersion {
         return Error { problem: Problem.Damaged, message: f"a file layout that never existed ({container})", offset: 8 };
     }
     let headerSize = r.readU32() as int;

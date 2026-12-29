@@ -6136,6 +6136,13 @@ export class SemanticElaborator {
       this.elaborateParentSymbolFromCache(variableSymbol.inScope),
       variableSymbol.sourceloc
     );
+    variable.export = variableSymbol.export;
+    // `extern C` on a variable with an initializer defines an ordinary Haze
+    // global, and one without already names the C symbol as written (it has no
+    // definition symbol, see Lower.ts), so only Haze's own `extern` is kept.
+    if (variableSymbol.extern === EExternLanguage.Extern) {
+      variable.extern = EExternLanguage.Extern;
+    }
     this.sr.elaboratedGlobalVariableSymbols.set(variableSymbolId, variableId);
 
     // The type and initializer name things from where the global is
@@ -6203,8 +6210,12 @@ export class SemanticElaborator {
     variable.type = type;
     variable.comptimeValue = comptimeValue;
 
-    if (global) {
-      assert(variable.comptimeValue);
+    // `extern const x: T;` is another module's constant (what Export.ts writes
+    // into a module's interface): declared here, defined there. A comptime one
+    // carries its value, which replaces every use, so nothing is declared.
+    const declaredElsewhere = variable.extern === EExternLanguage.Extern;
+    if (declaredElsewhere ? comptimeValue === null : global) {
+      assert(declaredElsewhere || variable.comptimeValue);
       const [_, defSymId] = this.sr.b.addSymbol(this.sr, {
         variant: Semantic.ENode.GlobalVariableDefinitionSymbol,
         comptime: variable.comptime,
@@ -6218,6 +6229,15 @@ export class SemanticElaborator {
         variableSymbol: variableId,
       });
       this.sr.elaboratedGlobalVariableDefinitionSymbols.add(defSymId);
+    }
+
+    // Constants only: a mutable global stays inside its module.
+    if (
+      variable.export &&
+      variable.mutability === EVariableMutability.Const &&
+      !declaredElsewhere
+    ) {
+      this.sr.exportedSymbols.add(variableId);
     }
 
     return [variableId];
