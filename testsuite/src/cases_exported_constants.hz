@@ -1,0 +1,162 @@
+// `export const` and `export const comptime` cross module boundaries: an
+// importer names them, uses a comptime one at compile time, and generic code
+// of the exporting module finds them when it is elaborated in the importer.
+
+namespace cases_exported_constants {
+
+    export fn register(s: mut testsuite.Suite) {
+        s.runWithModules(
+            "exported constants are usable from another module",
+            [
+                testsuite.TestModule {
+                    name: "limits",
+                    source: """
+export const comptime maxItems = 7;
+export const comptime wholeReal = 3.0;
+export const comptime narrow: u8 = 200;
+export const comptime negative = -5;
+export const comptime enabled = true;
+export const comptime label = "a \\"quoted\\" label\\n";
+export const ratio = 0.25;
+export const wholeRatio = 4.0;
+export const title = "plain";
+
+export namespace nested {
+    export const comptime depth = 3;
+    export const width = 12;
+}
+
+export fn addressIndependentRatio(): real { return ratio; }
+
+// Elaborated in the importing module.
+export fn describe<T>(value: T): str {
+    return f"{value} {maxItems} {ratio} {nested.depth} {nested.width}";
+}
+""",
+                },
+            ],
+            """
+import limits;
+
+// A name of its own that the module also uses.
+const ratio = 9.5;
+
+fn main(): int {
+    static_assert(limits.maxItems == 7);
+    static_assert(limits.enabled);
+    static_assert(typeof(limits.wholeReal) == typeof(1.5));
+    static_assert(typeof(limits.narrow) == u8);
+    fmt.println(f"{limits.maxItems} {limits.negative} {limits.narrow}");
+    assert(limits.wholeReal == 3.0);
+    assert(limits.wholeReal / 2.0 == 1.5);
+    assert(limits.label == "a \\"quoted\\" label\\n");
+    assert(limits.ratio == 0.25);
+    assert(limits.wholeRatio / 8.0 == 0.5);
+    assert(limits.ratio == limits.addressIndependentRatio());
+    assert(ratio == 9.5);
+    assert(math.pi == 3.141592653589793);
+    assert(math.radToDeg(math.pi) == 180.0);
+    assert(limits.title == "plain");
+    let read = () => limits.ratio + limits.nested.width as real;
+    assert(read() == 12.25);
+    fmt.println(limits.describe<int>(1));
+    return 0;
+}
+""",
+            "7 -5 200\n1 7 0.25 3 12");
+
+        s.runWithModules(
+            "an exported constant crosses two module boundaries",
+            [
+                testsuite.TestModule {
+                    name: "base",
+                    source: """
+export const comptime step = 4;
+export const scale = 1.5;
+""",
+                },
+                testsuite.TestModule {
+                    name: "middle",
+                    dependencies: ["base"],
+                    source: """
+import base;
+export const comptime copied: int = base.step;
+export fn scaled<T>(value: T): real { return value as real * base.scale + base.step as real; }
+""",
+                },
+            ],
+            """
+import middle;
+
+fn main(): int {
+    assert(middle.copied == 4);
+    assert(middle.scaled<int>(2) == 7.0);
+    fmt.println("ok");
+    return 0;
+}
+""",
+            "ok");
+
+        // Values that are no plain literal: an enum member, a value with a
+        // type of its own, another constant, a struct.
+        s.runWithModules(
+            "exported constants of enum, union, cast and copied values",
+            [
+                testsuite.TestModule {
+                    name: "shapes",
+                    source: """
+export enum Mode { Slow, Fast }
+export struct Size { w: int; h: int; }
+export const comptime mode = Mode.Fast;
+export const plainMode = Mode.Slow;
+export const comptime first = 1;
+export const comptime second = first;
+export const comptime maybe: int | none = 3;
+export const comptime big: i64 = 9007199254740993;
+export const comptime tiny = 0.0000001;
+export const comptime huge = 1000000000000000000000000.0;
+export fn withDefault(step: real = 0.0000005): real { return step; }
+export const size = Size { w: 3, h: 4 };
+""",
+                },
+            ],
+            """
+import shapes;
+
+fn main(): int {
+    static_assert(shapes.second == 1);
+    assert(shapes.mode == shapes.Mode.Fast);
+    assert(shapes.plainMode == shapes.Mode.Slow);
+    let maybe = shapes.maybe;
+    if maybe is not none { assert(maybe == 3); } else { return 1; }
+    fmt.println(f"{shapes.big}");
+    assert(shapes.tiny == 0.0000001);
+    assert(shapes.huge == 1000000000000000000000000.0);
+    assert(shapes.withDefault() == 0.0000005);
+    assert(shapes.size.w + shapes.size.h == 7);
+    return 0;
+}
+""",
+            "9007199254740993");
+
+        s.compileFailsWithModules(
+            "a constant that is not exported stays inside its module",
+            [
+                testsuite.TestModule {
+                    name: "closed",
+                    source: """
+const comptime hidden = 1;
+export const comptime shown = 2;
+""",
+                },
+            ],
+            """
+import closed;
+
+fn main(): int {
+    return closed.hidden;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.NamespaceDoesNotDefineAnyDeclarationsNamed)]);
+    }
+}

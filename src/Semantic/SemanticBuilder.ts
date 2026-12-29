@@ -755,7 +755,7 @@ export class SemanticBuilder {
     parentSymbolId: Semantic.SymbolId | null,
     sourceloc: SourceLoc
   ) {
-    return this.addSymbol(this.sr, {
+    return this.addSymbol<Semantic.VariableSymbol>(this.sr, {
       variant: Semantic.ENode.VariableSymbol,
       type: type,
       export: false,
@@ -769,8 +769,6 @@ export class SemanticBuilder {
       variableContext: EVariableContext.Global,
       parentSymbolId: parentSymbolId,
       sourceloc: sourceloc,
-      consumed: false,
-      dependsOn: new Set(),
       concrete: true,
     });
   }

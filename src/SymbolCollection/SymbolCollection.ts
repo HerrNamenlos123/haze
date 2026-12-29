@@ -407,6 +407,9 @@ export namespace Collect {
     name: string;
     comptime: boolean;
     globalValueInitializer: Collect.ExprId | null;
+    // A global's own keywords; false and None for every other variable.
+    export: boolean;
+    extern: EExternLanguage;
     inScope: Collect.ScopeId;
     type: Collect.ExprId | null;
     mutability: EVariableMutability;
@@ -1457,6 +1460,8 @@ function defineContextVariable(
       sourceloc: sourceloc,
       type: null,
       globalValueInitializer: null,
+      export: false,
+      extern: EExternLanguage.None,
       variableContext: EVariableContext.ContextReference,
       private: false,
       unsafe: false,
@@ -2214,6 +2219,8 @@ function collectSymbol(
               sourceloc: functionSymbol.sourceloc,
               type: null,
               globalValueInitializer: null,
+              export: false,
+              extern: EExternLanguage.None,
               variableContext: EVariableContext.ThisReference,
               private: false,
               unsafe: false,
@@ -2238,6 +2245,8 @@ function collectSymbol(
               sourceloc: p.sourceloc,
               type: p.type ?? null,
               globalValueInitializer: null,
+              export: false,
+              extern: EExternLanguage.None,
               variableContext: EVariableContext.FunctionParameter,
               private: false,
               unsafe: false,
@@ -2373,6 +2382,8 @@ function collectSymbol(
             currentParentScope: args.currentParentScope,
           }),
           globalValueInitializer: null,
+          export: false,
+          extern: EExternLanguage.None,
           variableContext: EVariableContext.MemberOfStruct,
           private: item.private,
           unsafe: item.unsafe,
@@ -2408,6 +2419,8 @@ function collectSymbol(
             args
           ),
           globalValueInitializer: null,
+          export: false,
+          extern: EExternLanguage.None,
           variableContext: EVariableContext.MemberOfStruct,
           private: false,
           unsafe: false,
@@ -2599,6 +2612,8 @@ function collectGlobalDirective(
                 currentParentScope: args.currentParentScope,
               })
             : null,
+          export: item.export,
+          extern: item.extern,
           mutability: item.mutability,
           variableContext: EVariableContext.Global,
           private: false,
@@ -3165,7 +3180,12 @@ function collectScope(
             // frozen (an array) before the check could say it is no tuple.
             mutability: EVariableMutability.Let,
             globalValueInitializer: null,
-            private: false,            unsafe: false,            globalStorage: null,            variableContext: EVariableContext.FunctionLocal,
+            export: false,
+            extern: EExternLanguage.None,
+            variableContext: EVariableContext.FunctionLocal,
+            private: false,
+            unsafe: false,
+            globalStorage: null,
             sourceloc: astStatement.sourceloc,
           },
           blockScopeId
@@ -3205,7 +3225,12 @@ function collectScope(
               type: null,
               mutability: astStatement.mutability,
               globalValueInitializer: null,
-              private: false,              unsafe: false,              globalStorage: null,              variableContext: EVariableContext.FunctionLocal,
+              export: false,
+              extern: EExternLanguage.None,
+              variableContext: EVariableContext.FunctionLocal,
+              private: false,
+              unsafe: false,
+              globalStorage: null,
               sourceloc: astStatement.sourceloc,
             },
             blockScopeId
@@ -3260,6 +3285,8 @@ function collectScope(
               null,
             mutability: astStatement.mutability,
             globalValueInitializer: null,
+            export: false,
+            extern: EExternLanguage.None,
             variableContext: astStatement.variableContext,
             private: false,
             unsafe: false,
@@ -3701,6 +3728,8 @@ function collectExpr(
               sourceloc: p.sourceloc,
               type: p.type,
               globalValueInitializer: null,
+              export: false,
+              extern: EExternLanguage.None,
               variableContext: EVariableContext.FunctionParameter,
               private: false,
               unsafe: false,
@@ -3753,6 +3782,8 @@ function collectExpr(
               sourceloc: p.sourceloc,
               type: p.type,
               globalValueInitializer: null,
+              export: false,
+              extern: EExternLanguage.None,
               variableContext: EVariableContext.FunctionParameter,
               private: false,
               unsafe: false,

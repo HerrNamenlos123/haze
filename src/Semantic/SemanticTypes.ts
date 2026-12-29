@@ -33,6 +33,7 @@ import {
   type LiteralValue,
   type NameSet,
   primitiveToString,
+  realLiteralText,
 } from "../shared/common";
 import {
   assert,
@@ -2483,8 +2484,14 @@ export namespace Semantic {
     if (value.type === EPrimitive.bool) {
       return `${value.value ? "true" : "false"}`;
     }
-    if (value.type === EPrimitive.int || value.type === EPrimitive.real) {
+    if (value.type === EPrimitive.int) {
       return `${value.value}`;
+    }
+    if (value.type === EPrimitive.real) {
+      return realLiteralText(value.value);
+    }
+    if (value.type === EPrimitive.f32 || value.type === EPrimitive.f64) {
+      return `(${realLiteralText(value.value)} as ${primitiveToString(value.type)})`;
     }
     if (value.type === EPrimitive.null) {
       return "null";

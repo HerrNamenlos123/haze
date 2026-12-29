@@ -84,6 +84,7 @@ fn main(): int {
     cases_watch.register(suite);
     cases_panic_recovery_reactive.register(suite);
     cases_multimodule_smoke.register(suite);
+    cases_exported_constants.register(suite);
     cases_aliases.register(suite);
     cases_comptime_alias_scoping.register(suite);
     cases_symbol_imports.register(suite);

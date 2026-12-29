@@ -13,17 +13,14 @@ namespace ffi {
 
 export namespace math {
 
-    export fn pi(): real {
-        const pi = 3.141592653589793;
-        return pi;
-    }
+    export const comptime pi = 3.141592653589793;
 
     export fn radToDeg(v: real): real {
-        return v / math.pi() * 180.0;
+        return v / math.pi * 180.0;
     }
 
     export fn degToRad(v: real): real {
-        return v * math.pi() / 180.0;
+        return v * math.pi / 180.0;
     }
 
     export fn modulo(a: real, b: real) {

@@ -90,7 +90,7 @@ fn overlayStrokeRect(r: mut renderer.gfx.Renderer, pos: Vec2, size: Vec2, width:
 }
 
 fn circlePoint(center: Vec2, radius: real, i: int, segments: int): Vec2 {
-    let angle = 2.0 * math.pi() * (i as real) / (segments as real);
+    let angle = 2.0 * math.pi * (i as real) / (segments as real);
     return Vec2(center.x + math.cos(angle) * radius, center.y + math.sin(angle) * radius);
 }
 

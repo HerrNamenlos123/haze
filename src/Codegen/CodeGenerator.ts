@@ -1099,6 +1099,12 @@ class CodeGenerator {
       }
     }
 
+    for (const variable of this.lr.externGlobalVariables) {
+      this.out.global_variables.writeLine(
+        `extern ${this.mangleTypeUse(variable.type)} ${this.mangleName(variable.name)};`
+      );
+    }
+
     for (const statementId of this.lr.loweredGlobalVariables) {
       const statement = this.lr.statementNodes.get(statementId);
       assert(statement.variant === Lowered.ENode.VariableStatement);
