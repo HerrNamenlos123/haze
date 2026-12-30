@@ -1,0 +1,337 @@
+// ============================================================================
+// Queue<T> and AtomicQueue<T> (docs/async-runtime.md section 2;
+// docs/async-decisions.md S6-8). Queue is a ring of slots; AtomicQueue holds
+// a Queue under a sys.Mutex and is the form tasks and threads share.
+// ============================================================================
+
+// Settings of a new Queue or AtomicQueue.
+export struct QueueOptions {
+    // The most elements it holds at once, at least 1. Absent: no limit.
+    capacity?: int;
+}
+
+// A first-in, first-out queue: elements enter at the back with push and leave
+// at the front with popFront, each in constant time. Use it instead of an
+// array whenever elements leave at the front. With `capacity` it is a ring
+// buffer of that many slots, allocated once, and a push on a full queue
+// panics; without, it grows as needed (by doubling, so a push is amortized
+// constant and a queue that is not growing allocates nothing). It keeps
+// nothing alive that has left it.
+//
+// For one thread; tasks and threads that share a queue use AtomicQueue. A
+// reference: every copy is the same queue. T cannot include `none`, which is
+// how popFront says the queue is empty (a compile error).
+//
+//     let jobs = Queue<str>();
+//     jobs.push("a");
+//     while let job = jobs.popFront() { run(job); }
+//
+//     let recent = Queue<int>({ capacity: 3 });
+export opaque ref struct Queue<T> {
+    // The ring: `count` elements starting at `head`, wrapping at the end.
+    // Every other slot is zero bytes and is never read.
+    private slots: mut []T = [];
+    private head: int = 0;
+    private count: int = 0;
+    // Never changes after the constructor.
+    private limit: int | none = none;
+
+    fn constructor(options: QueueOptions = {}): mut Queue<T> {
+        if comptime T is none || T.hasVariant<none>() {
+            static_assert(
+                false,
+                f"A queue cannot hold '{T.prettyName}': popFront() returns none for an empty queue, so an element that can be none could not be told from it. Wrap the element in a struct."
+            );
+        }
+        let queue = Queue<T> {};
+        let capacity = options.capacity;
+        if capacity is int {
+            if capacity < 1 {
+                sys.panic(f"A queue's capacity must be at least 1, not {capacity}", 1);
+            }
+            queue.limit = capacity;
+            queue.resizeSlots(capacity);
+        }
+        return queue;
+    }
+
+    // Puts `element` at the back. Panics if the queue has a capacity and is
+    // full.
+    mut fn push(element: T) {
+        if this.count == this.slots.length {
+            let limit = this.limit;
+            if limit is int {
+                sys.panic(f"push on a full queue (capacity {limit})", 1);
+            }
+            this.grow();
+        }
+        this.slots[(this.head + this.count) % this.slots.length] = element;
+        this.count += 1;
+    }
+
+    // Takes the element at the front, the one pushed first; none if the queue
+    // is empty.
+    mut fn popFront(): T | none {
+        if this.count == 0 {
+            return none;
+        }
+        let element = this.slots[this.head];
+        this.zeroSlots(this.head, 1);
+        this.head = (this.head + 1) % this.slots.length;
+        this.count -= 1;
+        return element;
+    }
+
+    // Removes every element. A queue keeps its slots, so filling it again
+    // does not allocate.
+    mut fn clear() {
+        this.zeroSlots(0, this.slots.length);
+        this.head = 0;
+        this.count = 0;
+    }
+
+    // How many elements it holds.
+    fn length(): int {
+        return this.count;
+    }
+
+    fn isEmpty(): bool {
+        return this.count == 0;
+    }
+
+    // The most elements it holds at once, or none if there is no limit.
+    fn capacity(): int | none {
+        return this.limit;
+    }
+
+    // Doubles the slots of a full ring. The elements that had wrapped to the
+    // start move behind the old end, so they follow the others again. The
+    // one step that can fail (the allocation) comes first and changes
+    // nothing if it does.
+    private mut fn grow() {
+        let old = this.slots.length;
+        this.resizeSlots(old == 0 ? 4 : old * 2);
+        for (let i = 0; i < this.head; i++) {
+            this.slots[old + i] = this.slots[i];
+        }
+        this.zeroSlots(0, this.head);
+    }
+
+    // Makes the slot array `length` long, the new slots zero bytes.
+    private mut fn resizeSlots(length: int) {
+        let slots = this.slots;
+        let resized = false;
+        __c__("resized = hzstd_dynamic_array_resize_zeroed(slots, (size_t)length) == hzstd_dynamic_array_result_ok;");
+        if !resized {
+            sys.panic(f"A queue cannot get {length} slots: out of memory");
+        }
+    }
+
+    // Zeroes slots that hold no element any more: the garbage collector must
+    // not find the old ones there.
+    private mut fn zeroSlots(start: int, length: int) {
+        if length == 0 {
+            return;
+        }
+        let slots = this.slots;
+        __c__("memset((char *)slots->buffer + (size_t)start * slots->elem_size, 0, (size_t)length * slots->elem_size);");
+    }
+}
+
+// What a push under the lock found, so that its caller can panic once the
+// lock region has ended (inside it, a panic would poison the queue).
+export enum _QueuePush {
+    Pushed,
+    Full,
+    Closed,
+}
+
+// A queue that tasks and threads share: every operation is atomic, and a
+// consumer or producer can wait for it. Use it to hand work or results from
+// producers to consumers; `close` tells the consumers that no more will come.
+// With `capacity`, pushOrWait holds producers back while it is full. A
+// reference: every copy is the same queue. It crosses threads exactly when T
+// does. T cannot include `none`.
+//
+//     let jobs = AtomicQueue<int>();
+//     let worker = thread.spawn(() => {
+//         let sum = 0;
+//         while let job = jobs.popFrontOrWait() { sum += job; }
+//         return sum;
+//     });
+//     jobs.push(1);
+//     jobs.push(2);
+//     jobs.close();               // the worker drains, then gets none
+//
+// An operation that takes the lock can suspend the calling task while another
+// task holds it; length, isEmpty, isClosed and capacity never do, so they
+// work in the conditions of lockWhen and waitUntil.
+export atomic opaque ref struct AtomicQueue<T> {
+    private mutex: sys.Mutex;
+    // Touched only while `mutex` is held (its capacity, which never changes,
+    // excepted): what `unsafe` promises.
+    private unsafe items: mut Queue<T>;
+    // Copies of the queue's length and of whether it is closed, written only
+    // while `mutex` is held, readable without it.
+    private lengthValue: atomic int = 0;
+    private closedValue: atomic bool = false;
+
+    fn constructor(options: QueueOptions = {}): mut AtomicQueue<T> {
+        return AtomicQueue<T> { mutex: sys.Mutex(), items: Queue<T>(options) };
+    }
+
+    // Puts `element` at the back without waiting. Panics if the queue is
+    // closed, or has a capacity and is full (pushOrWait waits instead). The
+    // queue stays usable after such a panic.
+    //
+    //     results.push(value);
+    mut fn push(element: T) {
+        let me = this;
+        let outcome = this.mutex.lock((): _QueuePush => { return me.tryPush(element); });
+        if outcome == _QueuePush.Closed {
+            sys.panic("push on a closed queue", 1);
+        }
+        if outcome == _QueuePush.Full {
+            sys.panic("push on a full queue (pushOrWait waits for room)", 1);
+        }
+    }
+
+    // Puts `element` at the back, waiting while the queue is full; a queue
+    // without a capacity never waits. Panics if the queue is closed, also
+    // when it is closed during the wait. On a queue with a capacity it must
+    // not be called inside this queue's lock, lockWhen or waitUntil (it
+    // panics: nothing could make room).
+    //
+    //     let frames = AtomicQueue<Frame>({ capacity: 8 });
+    //     frames.pushOrWait(frame);    // at most 8 frames ahead of the reader
+    mut fn pushOrWait(element: T, location: SourceLocation = SourceLocation()) {
+        let me = this;
+        let outcome = _QueuePush.Pushed;
+        let capacity = this.items.capacity();
+        if capacity is int {
+            // Its own binding: a lambda does not see the narrowing.
+            let limit: int = capacity;
+            outcome = this.mutex.lockWhen(
+                () => me.closedValue || me.lengthValue < limit,
+                (): _QueuePush => { return me.tryPush(element); },
+                location
+            );
+        }
+        else {
+            outcome = this.mutex.lock((): _QueuePush => { return me.tryPush(element); }, location);
+        }
+        if outcome == _QueuePush.Closed {
+            sys.panic("pushOrWait on a closed queue", 1);
+        }
+    }
+
+    // Takes the element at the front without waiting for one; none if the
+    // queue is empty.
+    mut fn popFront(): T | none {
+        let me = this;
+        return this.mutex.lock((): T | none => { return me.take(); });
+    }
+
+    // Takes the element at the front, waiting while there is none. After
+    // close it gives the elements still queued, then none. It must not be
+    // called inside this queue's lock, lockWhen or waitUntil (it panics:
+    // nothing could add an element).
+    //
+    //     while let job = jobs.popFrontOrWait() { job.run(); }
+    mut fn popFrontOrWait(location: SourceLocation = SourceLocation()): T | none {
+        let me = this;
+        return this.mutex.lockWhen(
+            () => me.lengthValue > 0 || me.closedValue,
+            (): T | none => { return me.take(); },
+            location
+        );
+    }
+
+    // No more elements will come: tasks waiting in popFrontOrWait get the
+    // elements left, then none; a task waiting in pushOrWait panics, as does
+    // every later push. Closing a closed queue does nothing; a closed queue
+    // never opens again.
+    mut fn close() {
+        let me = this;
+        this.mutex.lock(() => { me.closedValue = true; });
+    }
+
+    // Removes every element.
+    mut fn clear() {
+        let me = this;
+        this.mutex.lock(() => {
+            me.items.clear();
+            me.lengthValue = 0;
+        });
+    }
+
+    // How many elements it holds at this moment. Never suspends.
+    fn length(): int {
+        return this.lengthValue;
+    }
+
+    // Never suspends.
+    fn isEmpty(): bool {
+        return this.lengthValue == 0;
+    }
+
+    // Whether close was called. Never suspends. A closed queue may still hold
+    // elements.
+    fn isClosed(): bool {
+        return this.closedValue;
+    }
+
+    // The most elements it holds at once, or none if there is no limit.
+    fn capacity(): int | none {
+        return this.items.capacity();
+    }
+
+    // Runs `body` holding the queue's lock and returns its value: no other
+    // task or thread touches the queue in between. The queue's operations
+    // that do not wait run inside it. As sys.Mutex.lock: `body` may suspend,
+    // and a panic that leaves it poisons the queue.
+    //
+    //     jobs.lock(() => { if jobs.length() < 10 { jobs.push(job); } });
+    fn lock<R>(body: immediate () => R, location: SourceLocation = SourceLocation()): R {
+        return this.mutex.lock(body, location);
+    }
+
+    // Waits until `cond` holds, then runs `body` without releasing the lock
+    // in between, as sys.Mutex.lockWhen: `cond` is checked again whenever the
+    // queue was locked and released, and cannot suspend.
+    //
+    //     let batch = jobs.lockWhen(() => jobs.length() >= 8 || jobs.isClosed(),
+    //         () => drain(jobs));
+    fn lockWhen<R>(cond: immediate () => bool, body: immediate () => R, location: SourceLocation = SourceLocation()): R {
+        return this.mutex.lockWhen(cond, body, location);
+    }
+
+    // Waits until `cond` holds, as sys.Mutex.waitUntil, then returns with the
+    // lock released.
+    //
+    //     jobs.waitUntil(() => jobs.isEmpty());    // everything was taken
+    fn waitUntil(cond: immediate () => bool, location: SourceLocation = SourceLocation()) {
+        this.mutex.waitUntil(cond, location);
+    }
+
+    // Only with the lock held.
+    private mut fn tryPush(element: T): _QueuePush {
+        if this.closedValue {
+            return _QueuePush.Closed;
+        }
+        let capacity = this.items.capacity();
+        if capacity is int && this.lengthValue == capacity {
+            return _QueuePush.Full;
+        }
+        this.items.push(element);
+        this.lengthValue = this.items.length();
+        return _QueuePush.Pushed;
+    }
+
+    // Only with the lock held.
+    private mut fn take(): T | none {
+        let element = this.items.popFront();
+        this.lengthValue = this.items.length();
+        return element;
+    }
+}

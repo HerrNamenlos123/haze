@@ -5,8 +5,12 @@ https://axiom.fzachs.at/s/t5awr3gdxzr52jys) and wins over everything else; the A
 the runtime plans are in `docs/async-runtime.md` (section numbers below refer to it). This document
 adds only order, scope and done criteria.
 
-Written 2026-11-16 against main dbd9c23b. Nothing of stages 0 to 6 exists yet, except the stack
-switching library (`stdlib/core/src/fiber/`) and the old form of the hidden context.
+Written 2026-11-16 against main dbd9c23b. Stages 0 to 5 are built on branch `async-runtime`
+(Linux, and verified on Windows 2026-11-28; decisions in `docs/async-decisions.md`). Stage 6 was
+rewritten 2026-12-17 for the window, frame and vsync design the user locked in on 2026-12-16; that
+design is not yet in Axiom, and `docs/async-runtime.md` sections 5.2 and 11 still describe the
+earlier proposals. For stage 6, the stage text below wins over both where they differ (see "Stage 6
+and Axiom").
 
 ## Rules for whoever implements this
 
@@ -183,26 +187,167 @@ stack reference used on another thread panics (C280); a multi-thread stress test
 sharing atomic containers and futures) passes repeatedly, also under ASan and UBSan.
 ThreadSanitizer is not possible: `fiber.h` refuses to build under it (~308).
 
-## Stage 6: standard library and the application loop
+## Stage 6: standard library, windows, frames and the application loop
 
 Claims C260, C299, C378, C380, C381, C439 to C441, C506, C507, C527, C531, C549, C573, C577.
+Three parts, in order; each is committed on the branch only when its tests are green. Linux
+first; Windows is verified after part 3 as for stages 4 and 5. macOS is not built or verified (no
+machine); nothing may make it impossible (the window thread is the OS main thread for its sake).
+No further prototypes (user, 2026-12-17): the Linux prototype of 2026-12-17 settled the thread
+layout.
 
+### Stage 6 and Axiom
+
+Decided by the user on 2026-12-16 and 2026-12-17, not yet in Axiom: until it is encoded, this
+stage text replaces the following, and every place where it differs is listed in
+`docs/async-decisions.md` (prefix S6-) so the encoding can follow later:
+
+* C246 and C578: deadlines are not built in stage 6; priorities are added. Deadlines are not
+  obsolete (user, 2026-12-17): basic vsync does not need them, and they may become relevant again
+  when frames start late in the refresh interval to cut latency.
+* C544: presentation is the design below (always Fifo, one present thread per window).
+* Contract section 5.2 and section 11: the window thread is the OS main thread; Haze `main` runs on
+  a thread the runtime starts; there is no blocking-poll helper.
+
+### Part 1: runtime work that needs no window
+
+* **Priorities.** Every task has a priority, a plain number; onFrame, input and window events share
+  one level above standard tasks. The numbers are visible and configurable (a program that needs
+  15 levels below frames moves the frame level up). Within a level: earliest ready first, so an
+  input event that arrived before "frame ready" reaches that frame. Long tasks use
+  `sys.yieldAfter`. No priority inheritance.
 * Thread-safe containers: waiting and releasing waiters (C260).
 * Every blocking call reworked (contract section 5.4), including all users of
   `hzstd_run_on_worker_thread` and its polling pattern.
-* Every event is its own task with its registering code's settings (C378, C531); the main thread
-  waits for window events and the loop at once (contract section 5.2).
+* Every event is its own task with its registering code's settings (C378, C531); handlers run on the
+  thread that registered them.
+* **Reactive writes run no code.** `rx.watch`'s scheduler closure goes (the sync mode included):
+  a write is a plain store plus marking. Two separate functions replace it (user, 2026-12-17),
+  meant for frameworks, not everyday user code: `rx.watchBySpawn` runs its callback as its own
+  task, coalesced (one pending task per watcher, started when the writer suspends, C384);
+  `rx.watchByQueue` puts its watcher into a queue value the owner made, the write appends to it, its
+  owner drains it (what ui_components' frame flush needs); nothing global. Every user of `rx.watch`
+  moves to one of them.
 * Signals: one hidden thread receives them (C577). Signal dispositions are process-wide: install a
-  handler only where the current disposition is still the default (as the panic handler does,
-  `stdlib/core/src/hzstd/src/hzstd_platform_linux.c` ~905, with its comment); `sys.onSignal`, per thread; Ctrl+C ends the
-  process gracefully until a handler is registered (C573).
+  handler only where the current disposition is still the default (as hzstd's own fault signal handler does,
+  `stdlib/core/src/hzstd/src/hzstd_platform_linux.c` ~905, with its comment); `sys.onSignal`, per
+  thread; Ctrl+C ends the process gracefully until a handler is registered (C573).
 
-Done: the demo programs run on Linux; a test per signal rule (Ctrl+C with and without handlers,
-from a program with extra C threads). Migrating haze-notes, quick-todo and the GPU libraries comes
-after the user's decision.
+Done: tests for the priority order (levels, earliest ready first within a level, a lower level
+waits while a higher one is ready); a container waiter test across tasks and threads; no blocking
+OS call left on a thread that runs Haze code (grep, each remaining one justified); a write never
+runs a closure (test: a write inside `sys.Mutex.lock` with a change task and a queue attached
+returns without running either); a test per signal rule (Ctrl+C with and without handlers, from a program with extra C threads); the demo
+programs run.
+
+### Part 2: the window thread, present threads and frames
+
+Threads (none of them runs Haze code):
+
+* **Window thread = the OS main thread.** It owns every SDL window and wgpu surface, pumps all
+  events, runs window commands from a queue; it never draws, never waits for vsync, never waits
+  on another thread. Haze `main` runs on a thread the runtime starts (contract change).
+* **One present thread per window**, the only code that touches its surface: configure, acquire,
+  present, release. Hide and close are a handshake: the window thread asks, the present thread
+  presents its current frame and acks after its present returned, only then the window thread
+  hides or destroys. A window is shown before its first present.
+* Windows are not tied to a thread: any Haze thread opens, changes and closes any window; each call
+  is a message to the window thread and suspends only the calling task. `openWindow` suspends and
+  returns the window, no Future.
+* Process end: the existing rule; a registered window handler is work, so its thread does not end.
+
+Frames:
+
+* The present thread acquires and sends "frame ready" to the thread of the window's onFrame
+  callback. **`onFrame(frame)` runs as a new task per frame**; `frame` is a new value each frame and
+  exists only as the argument. During the frame any task on any thread may use it; frames and GPU
+  resources cross threads (`unsafe crossthread` handles).
+* **Returning from onFrame presents.** There is no present call. The frame then locks itself: every
+  later use panics, also through an old value in a later frame. Lock per operation, propagated to
+  what was made from the frame: a use holds the read side across its wgpu call; submit checks that
+  no command buffer references a locked frame; present takes the write side, marks the frame gone,
+  releases, then presents (no lock held across present).
+* **An acquired frame is always presented, never discarded** (wgpu's discard is a no-op at our pin
+  and leaks the image). Resize mid-frame: present the old-size frame, then configure. A panicked
+  onFrame (user, 2026-12-17): the window layer catches nothing and has no error handler. A panic
+  onFrame does not recover itself is uncaught (C227): the process ends, and its swapchains with it.
+  Code that wants to run on recovers inside its onFrame (`recover`, C519, C520: caught where code
+  asks); the component framework already does that per component (`runComponentCode`), so a
+  crashing component does not end the frame. A frame that recovered returns normally and presents
+  what was drawn. Locks held by the code that panicked stay poisoned (stage 4).
+* **Frames run exactly while the window is visible anywhere** (user, 2026-12-17), alt-tab and the
+  overview included, so a window never looks stale wherever it shows and seems always running; when
+  it is visible nowhere, frames stop (requests merge) and becoming visible requests one. Built in
+  from the start, from the platform's visibility signal, which SDL turns into occluded/exposed
+  events. On Wayland that is xdg_toplevel's `suspended` state (SDL_waylandwindow.c: suspended sends
+  SDL_EVENT_WINDOW_OCCLUDED, leaving it EXPOSED). Mutter 48.8 (read 2026-12-17: window.c
+  `update_suspend_state`, meta-window-actor.c): a window is active while its surface is not fully
+  obscured or any Clutter clone of it is mapped (alt-tab and overview thumbnails are clones);
+  otherwise hidden at once and `suspended` 3 s later (SUSPEND_HIDDEN_TIMEOUT_S), so frames run on
+  for up to 3 s after it vanished, and on reappearing the thumbnail shows the last frame until the
+  next one lands. Hide from the program stops frames at once. Other platforms: whatever SDL reports
+  (minimized, occluded); verified with them later.
+* **`requestFrame()`** is the GPU layer's primitive: one-shot; requests made during a frame merge
+  into the next. Nothing wakes per vsync: no request, no wakeup.
+* **Configure lock** (user decision Q1): configure takes the write side of a per-device lock, every
+  submit and present the read side. It works around the pinned wgpu (configure aborts the process
+  when a submit races it): documented loudly in the code as a workaround, not an invariant, to be
+  removed once the pin carries wgpu #10296 and #10675.
+* **Devices are explicit** (user, 2026-12-17: no hidden magic, several GPUs addressable one by one
+  later): the program lists the adapters, opens a device on one (suspends), and passes the device
+  when it opens a window; no default device, nothing created on first use. A window whose surface
+  the device's adapter cannot present to fails loud at open. Device loss: the window shows black,
+  GPU calls reach stubs until reconnected, same invalidation as a locked frame.
+* **Callbacks from any thread** (user decision Q3): wgpu fires completion callbacks inside submit
+  and configure on whatever thread called; the callback only hands its message to the waiting
+  task's thread through the cross-thread inbox (contract 5.1); it never calls wgpu and never takes
+  a lock a submitting thread may hold. A hidden GPU thread calls the non-blocking
+  `wgpuInstanceProcessEvents` while a readback is outstanding and nobody submitted for a short
+  interval; never a blocking `wgpuDevicePoll`.
+* **Readbacks suspend:** `buffer.read(range)` suspends the task, no Future.
+* Always Fifo; no tearing, no vsync-off, no immediate mode. The frame starts at once after acquire
+  (starting it later cuts latency, measured, but is a later optimization). Every window paced by
+  its own present thread and display.
+* Encoders stay in one task. Only the present thread touches surface and frame texture.
+
+Done, each as a test (windowed tests run as a separate script against a real compositor, the
+sealed GNOME Shell sandbox on Linux, not in the default gate): two windows on two Haze threads
+present at the display rate and neither's vsync wait holds up the other thread's submits (fails if
+any lock is held across acquire); open, resize, hide, show, close from a thread that owns no
+window; a frame used after its onFrame returned panics, also from another thread; a resize storm
+with submits on other threads does not abort; an unrecovered panic in onFrame ends the process as C227; one
+recovered inside onFrame presents and the next frame runs; idle windows cause no wakeups (count them); a window covered by another stops its
+frames once suspended and gets one frame on a mapped clone of it (the sandbox maps one through the
+shell, as alt-tab does) and keeps getting frames while that clone stays mapped; a window opened
+without a device is a compile error; a readback suspends and resumes with no polling while
+submits happen; Haze `main` is not the OS main thread.
+
+### Part 3: the framework on top, and the apps
+
+* **Component tree to frames:** ui_components watches its tree through `rx.watchByQueue` (or
+  `rx.watchBySpawn`) and calls `requestFrame()`; the render gate and `App.idle()`'s 12 ms tick go.
+  onFrame itself is not reactive.
+* **Canvases are tracked separately** (user, 2026-12-17): a canvas change requests a frame without
+  invalidating the tree. Such a frame runs no template and no layout: it redraws the changed
+  canvases and draws the previous tree's render commands again (the swapchain keeps no content, so
+  the whole frame is drawn, from kept commands). Needs what the render gate note calls Tier B
+  (Clay text commands point into Haze strings).
+* **Frame clock:** frame time is the window's age in whole refresh intervals of its own display
+  (read from SDL at open and on display change), counted from the vblank-aligned acquire times, so
+  a missed vsync counts as two intervals and idle time advances it; never wall time. A test clock
+  can be injected. `ui.now()`, `deltaTime()` and `framecount()` move onto it.
+* Migrate the GPU libraries' users: stdlib/app, renderer, ui_components and the apps (haze-notes,
+  quick-todo); rewrite stdlib/single_instance on threads and tasks (its server thread runs Haze
+  code today, C506), which brings back quick-todo and claude-account-switcher.
+
+Done: haze-notes and quick-todo run on the branch with no idle CPU (measured) and no frame drops
+in a scripted session; a canvas-only change runs no template and no layout (counted); the frame
+clock is exact under an injected clock; the render gate's regression tests are replaced by
+frame-request tests.
 
 ## Not in this plan
 
-Frame presentation and vsync (C544), how programs set deadlines (C578), logging to the parent
-thread (C514), user access to cross-thread calls (C516), the public cleanup API (contract section 2),
-deep clone (C339), the rest of hot reload (C422), the profiler views (C270, C272, C555).
+Deadlines (C578) and starting frames late to cut latency, a fixed simulation step (Unity's
+FixedUpdate), logging to the parent thread (C514), user access to cross-thread calls (C516), the
+public cleanup API (contract section 2), deep clone (C339), the rest of hot reload (C422), the
+profiler views (C270, C272, C555).

@@ -178,11 +178,14 @@ fn main(): int {
     --c;
     set(c, c + 1);
     let seen: mut ref Box<int> = { value: 0 };
-    let sync: rx.WatchOptions = { scheduler: (job: mut rx.WatchJob): none => { job.run(); } };
-    let w = rx.watch(() => c, (v, old) => { seen.value = v; }, sync);
+    let queue: mut rx.WatchQueue<int> = rx.WatchQueue<int> {};
+    let w = rx.watchByQueue(queue, 0, () => c, (v, old) => { seen.value = v; });
     c := 40;
     let closure = () => { c := c + 2; }; // a captured mut cell
     closure();
+    if let next = queue.pop() {
+        next.job.run(); // one job for both writes
+    }
 
     let counter: mut Counter = Counter { n: rx.reactive<int>(0) };
     counter.bump();

@@ -193,12 +193,15 @@ fn main(): int {
             "task state: a recovered panic in a watcher callback restores the active watcher",
             """
 fn main(): int {
-    let sync: rx.WatchOptions = { scheduler: (job: mut rx.WatchJob): none => { job.run(); } };
+    let queue: mut rx.WatchQueue<int> = rx.WatchQueue<int> {};
     let x = rx.reactive<int>(0);
-    let w = rx.watch(() => x, (v, old) => {
+    let w = rx.watchByQueue(queue, 0, () => x, (v, old) => {
         if v == 1 { sys.panic("in the callback"); }
-    }, sync);
-    attempt { x := 1; } recover e {};
+    });
+    x := 1;
+    if let next = queue.pop() {
+        attempt { next.job.run(); } recover e {};
+    }
     fmt.println(f"{rx.activeWatcher() is rx.WatchHandle}");
     return 0;
 }
@@ -232,11 +235,11 @@ fn main(): int {
 __c__("static hzstd_task_t other_task;");
 extern C fn otherSeesWatcher(): bool { return rx.activeWatcher() is rx.WatchHandle; }
 fn main(): int {
-    let sync: rx.WatchOptions = { scheduler: (job: mut rx.WatchJob): none => { job.run(); } };
+    let queue: mut rx.WatchQueue<int> = rx.WatchQueue<int> {};
     let x = rx.reactive<int>(0);
     let seen: mut ref Box<str> = { value: "" };
     let p = sys.contextPtr();
-    let w = rx.watch(() => x, (v, old) => {
+    let w = rx.watchByQueue(queue, 0, () => x, (v, old) => {
         let mine = rx.activeWatcher() is rx.WatchHandle;
         let other = false;
         let ctxPtr = p;
@@ -244,8 +247,11 @@ fn main(): int {
             __c__("hzstd_context_t o = *(hzstd_context_t *)ctxPtr; other_task = (hzstd_task_t) { .thread = o.thread }; o.task = &other_task; other = otherSeesWatcher(&o);");
         };
         seen.value = f"{mine} {other}";
-    }, sync);
+    });
     x := 1;
+    if let next = queue.pop() {
+        next.job.run();
+    }
     fmt.println(seen.value);
     return 0;
 }

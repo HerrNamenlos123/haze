@@ -3,8 +3,8 @@
 #include "hzstd/include/hzstd_memory.h"
 #include "hzstd/include/hzstd_platform.h"
 #include "hzstd/include/hzstd_string.h"
+#include "hzstd/include/hzstd_worker_job.h"
 
-#include <stdatomic.h>
 #include <string.h>
 
 #define STBI_NO_STDIO
@@ -27,111 +27,239 @@
 
 #include "public/haze_image.h"
 
-// stb_image decodes into a plain malloc'd buffer (STBI_MALLOC). We copy the
-// result into GC-owned memory and free stb's temporary buffer immediately, so
-// the pixel data returned to Haze is ordinary GC-managed memory -- reclaimed
-// automatically once unreachable, with no manual free/destroy API at all.
-haze_image_result_t haze_image_load_memory(hzstd_cptr_t data, hzstd_int_t length, hzstd_int_t desiredChannels)
-{
-  haze_image_result_t result = { 0 };
+// Images up to this many bytes of pixels are decoded and encoded on the
+// calling task: starting a thread costs more (25 us, against about 20 us to
+// decode or encode 4 KiB of pixels in an unoptimized build).
+#define HAZE_IMAGE_DECODE_INLINE_BYTES 4096
+#define HAZE_IMAGE_PNG_INLINE_BYTES 4096
 
-  int w, h, srcChannels;
-  unsigned char* decoded
-      = stbi_load_from_memory((const unsigned char*)data, (int)length, &w, &h, &srcChannels, (int)desiredChannels);
+// The largest pixel buffer the task allocates from a file's header before it
+// is decoded, so that the worker writes straight into it. A header promising
+// more is believed only once the file decoded, and the task copies.
+#define HAZE_IMAGE_PREALLOCATE_BYTES ((size_t)256 * 1024 * 1024)
 
-  if (!decoded) {
-    return result;
-  }
-
-  int channels = desiredChannels != 0 ? (int)desiredChannels : srcChannels;
-  size_t size = (size_t)w * (size_t)h * (size_t)channels;
-
-  void* gcPixels = NULL;
-  if (size > 0) {
-    // Atomic: this buffer is opaque bytes with no internal pointers, so the
-    // collector doesn't need to scan it for references -- just like
-    // hzstd_string.c/hzstd_utils.c do for string data.
-    gcPixels = hzstd_heap_allocate_unscanned(size, NULL);
-    memcpy(gcPixels, decoded, size);
-  }
-  stbi_image_free(decoded);
-
-  result.pixels = gcPixels;
-  result.width = w;
-  result.height = h;
-  result.channels = channels;
-  result.sourceChannels = srcChannels;
-  return result;
-}
-
-hzstd_str_t haze_image_failure_reason(void) { return HZSTD_STRING_FROM_CSTR((char*)stbi_failure_reason()); }
-
-struct haze_image_decode_job_t {
-  const void* data;
+// stb_image decodes into a plain malloc'd buffer (STBI_MALLOC). The pixels are
+// copied into GC memory and stb's buffer freed at once, so the pixel data
+// returned to Haze is ordinary GC-managed memory -- reclaimed automatically
+// once unreachable, with no manual free/destroy API at all.
+typedef struct {
+  hzstd_worker_job_t job;
+  const unsigned char* data;
   hzstd_int_t length;
   hzstd_int_t desiredChannels;
-  haze_image_result_t result;
-  // Read on the worker: stb_image keeps it per thread.
-  hzstd_str_t failure;
-  atomic_int done;
-};
+  // GC memory of the size the header promised, which the decoder copies into.
+  // NULL when the task has to allocate once the size is known.
+  void* pixels;
+  size_t pixelsSize;
+  // stb's buffer, until the pixels left it (haze_image_decode_dispose).
+  unsigned char* decoded;
+  int width;
+  int height;
+  int channels;
+  int sourceChannels;
+  // Read where the file was decoded: stb_image keeps it per thread. A literal.
+  const char* failure;
+} haze_image_decode_job_t;
+
+static void haze_image_decode_dispose(void* job_)
+{
+  haze_image_decode_job_t* job = job_;
+  stbi_image_free(job->decoded);
+  job->decoded = NULL;
+}
 
 static void haze_image_decode_job_run(void* job_)
 {
   haze_image_decode_job_t* job = job_;
-  job->result = haze_image_load_memory((hzstd_cptr_t)job->data, job->length, job->desiredChannels);
-  if (!job->result.pixels) {
-    job->failure = haze_image_failure_reason();
+  job->decoded = stbi_load_from_memory(job->data, (int)job->length, &job->width, &job->height, &job->sourceChannels,
+                                       (int)job->desiredChannels);
+  if (!job->decoded) {
+    job->failure = stbi_failure_reason();
+    return;
   }
-  atomic_store_explicit(&job->done, 1, memory_order_release);
-}
-
-// Starts decoding `length` bytes at `data` on a worker thread -- or right
-// here, if no thread can be started -- and returns the job. The caller keeps
-// `data` alive until the job is done. (Jobs are passed as hzstd_cptr_t,
-// which is how the Haze side declares them.)
-hzstd_cptr_t haze_image_decode_start(hzstd_cptr_t data, hzstd_int_t length, hzstd_int_t desiredChannels)
-{
-  haze_image_decode_job_t* job = hzstd_heap_allocate(sizeof(haze_image_decode_job_t), "image decode job");
-  job->data = data;
-  job->length = length;
-  job->desiredChannels = desiredChannels;
-  atomic_init(&job->done, 0);
-  if (!hzstd_run_on_worker_thread(haze_image_decode_job_run, job)) {
-    haze_image_decode_job_run(job);
+  job->channels = job->desiredChannels != 0 ? (int)job->desiredChannels : job->sourceChannels;
+  if (job->pixels && (size_t)job->width * (size_t)job->height * (size_t)job->channels == job->pixelsSize) {
+    memcpy(job->pixels, job->decoded, job->pixelsSize);
+    haze_image_decode_dispose(job);
   }
-  return job;
+  else {
+    // The header did not predict the size (a file it cannot be trusted for):
+    // the task copies the pixels once it has resumed.
+    job->pixels = NULL;
+  }
 }
 
-hzstd_bool_t haze_image_decode_done(hzstd_cptr_t job)
+// On the task, once the file was decoded or could not be.
+static haze_image_result_t haze_image_decode_take(haze_image_decode_job_t* job)
 {
-  return atomic_load_explicit(&((haze_image_decode_job_t*)job)->done, memory_order_acquire) != 0;
-}
-
-// Only once haze_image_decode_done: pixels is NULL if it failed, and
-// haze_image_decode_failure says why.
-haze_image_result_t haze_image_decode_result(hzstd_cptr_t job) { return ((haze_image_decode_job_t*)job)->result; }
-
-hzstd_str_t haze_image_decode_failure(hzstd_cptr_t job) { return ((haze_image_decode_job_t*)job)->failure; }
-
-// Encodes into stb's malloc'd buffer, then copies into GC-owned memory like
-// the decoder above, so the PNG handed to Haze is an ordinary Bytes. Any
-// channel count from 1 (grey) to 4 (RGBA). The caller validates the size.
-haze_image_png_result_t haze_image_encode_png(hzstd_cptr_t pixels, hzstd_int_t width, hzstd_int_t height, hzstd_int_t channels)
-{
-  haze_image_png_result_t result = { 0 };
-  int length = 0;
-  unsigned char* png = stbi_write_png_to_mem(
-      (const unsigned char*)pixels, (int)(width * channels), (int)width, (int)height, (int)channels, &length);
-  if (!png) {
+  haze_image_result_t result = { 0 };
+  if (job->failure) {
+    result.error = HZSTD_STRING_FROM_CSTR((char*)job->failure);
     return result;
   }
-  void* gcPng = hzstd_heap_allocate_unscanned((size_t)length, NULL);
-  memcpy(gcPng, png, (size_t)length);
-  STBIW_FREE(png);
-  result.data = gcPng;
-  result.length = length;
+  if (job->decoded) {
+    size_t size = (size_t)job->width * (size_t)job->height * (size_t)job->channels;
+    // Atomic: this buffer is opaque bytes with no internal pointers, so the
+    // collector doesn't need to scan it for references.
+    job->pixels = hzstd_heap_allocate_unscanned(size, NULL);
+    memcpy(job->pixels, job->decoded, size);
+    haze_image_decode_dispose(job);
+  }
+  result.pixels = job->pixels;
+  result.width = job->width;
+  result.height = job->height;
+  result.channels = job->channels;
+  result.sourceChannels = job->sourceChannels;
   return result;
+}
+
+// Decodes the image file of `length` bytes at `data`. A suspension point.
+haze_image_result_t haze_image_load_memory(
+    hzstd_context_t* ctx, hzstd_cptr_t data, hzstd_int_t length, hzstd_int_t desiredChannels)
+{
+  hzstd_suspension_point(ctx);
+
+  // The header alone tells how large the result will be.
+  int w = 0, h = 0, fileChannels = 0;
+  bool known = stbi_info_from_memory((const unsigned char*)data, (int)length, &w, &h, &fileChannels);
+  size_t size = known ? (size_t)w * (size_t)h * (size_t)(desiredChannels != 0 ? desiredChannels : fileChannels) : 0;
+  bool small = known ? size <= HAZE_IMAGE_DECODE_INLINE_BYTES : length <= HAZE_IMAGE_DECODE_INLINE_BYTES;
+
+  haze_image_decode_job_t here = { 0 };
+  haze_image_decode_job_t* job = &here;
+  if (!small) {
+    job = hzstd_worker_job_new(sizeof(haze_image_decode_job_t), haze_image_decode_dispose, "image decode job");
+  }
+  job->data = (const unsigned char*)data;
+  job->length = length;
+  job->desiredChannels = desiredChannels;
+  if (size > 0 && size <= HAZE_IMAGE_PREALLOCATE_BYTES) {
+    job->pixels = hzstd_heap_allocate_unscanned(size, NULL);
+    job->pixelsSize = size;
+  }
+  if (small) {
+    haze_image_decode_job_run(job);
+  }
+  else {
+    hzstd_worker_job_await(ctx, job, haze_image_decode_job_run);
+  }
+  return haze_image_decode_take(job);
+}
+
+hzstd_str_t haze_image_failure_reason(void) { return HZSTD_STRING_FROM_CSTR((char*)stbi_failure_reason()); }
+
+// A PNG being made, from an image file (which is decoded first) or from
+// pixels.
+typedef struct {
+  hzstd_worker_job_t job;
+  // Whether the source is an image file (`data`, `length`) rather than pixels.
+  // Not told by a NULL pointer: an empty file has one.
+  bool fromFile;
+  const unsigned char* data;
+  hzstd_int_t length;
+  const unsigned char* pixels;
+  hzstd_int_t width;
+  hzstd_int_t height;
+  hzstd_int_t channels;
+  // The PNG in stb's malloc'd buffer, until the task has copied it
+  // (haze_image_png_dispose).
+  unsigned char* png;
+  int pngLength;
+  // Why the file did not decode. Read where it was decoded: stb_image keeps it
+  // per thread. A literal.
+  const char* failure;
+} haze_image_png_job_t;
+
+static void haze_image_png_dispose(void* job_)
+{
+  haze_image_png_job_t* job = job_;
+  STBIW_FREE(job->png);
+  job->png = NULL;
+}
+
+static void haze_image_png_job_run(void* job_)
+{
+  haze_image_png_job_t* job = job_;
+  if (job->fromFile) {
+    // Straight from stb's buffer: the pixels are only needed until the PNG
+    // is written, so they never become GC memory.
+    int w, h, channels;
+    unsigned char* decoded = stbi_load_from_memory(job->data, (int)job->length, &w, &h, &channels, 0);
+    if (!decoded) {
+      job->failure = stbi_failure_reason();
+      return;
+    }
+    job->png = stbi_write_png_to_mem(decoded, w * channels, w, h, channels, &job->pngLength);
+    stbi_image_free(decoded);
+  }
+  else {
+    job->png = stbi_write_png_to_mem(job->pixels, (int)(job->width * job->channels), (int)job->width,
+                                     (int)job->height, (int)job->channels, &job->pngLength);
+  }
+}
+
+// On the task: the PNG as GC memory, or why there is none.
+static haze_image_png_result_t haze_image_png_take(haze_image_png_job_t* job)
+{
+  haze_image_png_result_t result = { 0 };
+  if (!job->png) {
+    result.error = job->failure ? HZSTD_STRING_FROM_CSTR((char*)job->failure)
+                                : HZSTD_STRING_FROM_CSTR("PNG encoding failed");
+    return result;
+  }
+  result.data = hzstd_heap_allocate_unscanned((size_t)job->pngLength, NULL);
+  memcpy(result.data, job->png, (size_t)job->pngLength);
+  result.length = job->pngLength;
+  haze_image_png_dispose(job);
+  return result;
+}
+
+static haze_image_png_result_t haze_image_png_make(hzstd_context_t* ctx, haze_image_png_job_t request, bool small)
+{
+  if (small) {
+    haze_image_png_job_run(&request);
+    return haze_image_png_take(&request);
+  }
+  haze_image_png_job_t* job
+      = hzstd_worker_job_new(sizeof(haze_image_png_job_t), haze_image_png_dispose, "image png job");
+  job->fromFile = request.fromFile;
+  job->data = request.data;
+  job->length = request.length;
+  job->pixels = request.pixels;
+  job->width = request.width;
+  job->height = request.height;
+  job->channels = request.channels;
+  hzstd_worker_job_await(ctx, job, haze_image_png_job_run);
+  return haze_image_png_take(job);
+}
+
+// A PNG of the width * height * channels bytes at `pixels`, any channel count
+// from 1 (grey) to 4 (RGBA). The caller validates the size. A suspension
+// point.
+haze_image_png_result_t haze_image_encode_png(
+    hzstd_context_t* ctx, hzstd_cptr_t pixels, hzstd_int_t width, hzstd_int_t height, hzstd_int_t channels)
+{
+  hzstd_suspension_point(ctx);
+  haze_image_png_job_t request = {
+    .pixels = (const unsigned char*)pixels,
+    .width = width,
+    .height = height,
+    .channels = channels,
+  };
+  return haze_image_png_make(ctx, request, width * height * channels <= HAZE_IMAGE_PNG_INLINE_BYTES);
+}
+
+// A PNG of the image file of `length` bytes at `data`, with the file's channel
+// count. A suspension point.
+haze_image_png_result_t haze_image_convert_png(hzstd_context_t* ctx, hzstd_cptr_t data, hzstd_int_t length)
+{
+  hzstd_suspension_point(ctx);
+  int w = 0, h = 0, channels = 0;
+  bool known = stbi_info_from_memory((const unsigned char*)data, (int)length, &w, &h, &channels);
+  bool small = known ? (size_t)w * (size_t)h * (size_t)channels <= HAZE_IMAGE_PNG_INLINE_BYTES
+                     : length <= HAZE_IMAGE_PNG_INLINE_BYTES;
+  haze_image_png_job_t request = { .fromFile = true, .data = (const unsigned char*)data, .length = length };
+  return haze_image_png_make(ctx, request, small);
 }
 
 // Resamples 8-bit pixels, gamma-correct (sRGB) and with alpha weighting for 2
@@ -174,89 +302,3 @@ haze_image_info_t haze_image_info(hzstd_cptr_t data, hzstd_int_t length)
   }
   return info;
 }
-
-// Inputs up to this size are encoded before haze_image_png_start returns: a
-// thread costs more than they do. (It also lets the caller point at a local,
-// as it must for a one-byte Bytes.)
-#define HAZE_IMAGE_PNG_INLINE_BYTES 4096
-
-// A PNG being made on a worker thread, from an image file (which is decoded
-// first) or from pixels. GC memory: it holds the source for the worker, and
-// the PNG once it is done.
-struct haze_image_png_job_t {
-  // The image file, or NULL when there are pixels.
-  const void* data;
-  hzstd_int_t length;
-  const void* pixels;
-  hzstd_int_t width;
-  hzstd_int_t height;
-  hzstd_int_t channels;
-  haze_image_png_result_t result;
-  // Why the file did not decode. Read on the worker: stb_image keeps it per
-  // thread.
-  hzstd_str_t failure;
-  atomic_int done;
-};
-
-static void haze_image_png_job_run(void* job_)
-{
-  haze_image_png_job_t* job = job_;
-  if (job->data) {
-    // Straight from stb's buffer: the pixels are only needed until the PNG
-    // is written, so they never become GC memory.
-    int w, h, channels;
-    unsigned char* decoded = stbi_load_from_memory((const unsigned char*)job->data, (int)job->length, &w, &h, &channels, 0);
-    if (decoded) {
-      job->result = haze_image_encode_png(decoded, w, h, channels);
-      stbi_image_free(decoded);
-    }
-    else {
-      job->failure = haze_image_failure_reason();
-    }
-  }
-  else {
-    job->result = haze_image_encode_png((hzstd_cptr_t)job->pixels, job->width, job->height, job->channels);
-  }
-  job->data = NULL;
-  job->pixels = NULL;
-  atomic_store_explicit(&job->done, 1, memory_order_release);
-}
-
-// Starts making a PNG on a worker thread -- or right here, if the source is
-// tiny or no thread can be started -- and returns the job. The source is
-// `length` bytes of an image file at `data`, or, when `data` is NULL,
-// width * height * channels bytes at `pixels`. The caller validates the
-// pixels' size, and keeps the source alive until the job is done.
-hzstd_cptr_t haze_image_png_start(hzstd_cptr_t data,
-                                  hzstd_int_t length,
-                                  hzstd_cptr_t pixels,
-                                  hzstd_int_t width,
-                                  hzstd_int_t height,
-                                  hzstd_int_t channels)
-{
-  haze_image_png_job_t* job = hzstd_heap_allocate(sizeof(haze_image_png_job_t), "image png job");
-  job->data = data;
-  job->length = length;
-  job->pixels = pixels;
-  job->width = width;
-  job->height = height;
-  job->channels = channels;
-  atomic_init(&job->done, 0);
-  hzstd_int_t size = data ? length : width * height * channels;
-  if (size <= HAZE_IMAGE_PNG_INLINE_BYTES || !hzstd_run_on_worker_thread(haze_image_png_job_run, job)) {
-    haze_image_png_job_run(job);
-  }
-  return job;
-}
-
-hzstd_bool_t haze_image_png_done(hzstd_cptr_t job)
-{
-  return atomic_load_explicit(&((haze_image_png_job_t*)job)->done, memory_order_acquire) != 0;
-}
-
-// Only once haze_image_png_done: data is NULL if it failed, and
-// haze_image_png_failure says why when the source did not decode ("" when
-// the encoding itself failed).
-haze_image_png_result_t haze_image_png_result(hzstd_cptr_t job) { return ((haze_image_png_job_t*)job)->result; }
-
-hzstd_str_t haze_image_png_failure(hzstd_cptr_t job) { return ((haze_image_png_job_t*)job)->failure; }

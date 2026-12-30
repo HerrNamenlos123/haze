@@ -29,6 +29,8 @@ int runCommandArray(char** stdOut, int* stdOutByteCount, int* returnCode, int in
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "hzstd/include/hzstd_platform.h"
+
 #define release_assert(exp)                                                                                            \
   {                                                                                                                    \
     if (!(exp)) {                                                                                                      \
@@ -85,6 +87,10 @@ int runCommandArray(char** stdOut, int* stdOutByteCount, int* returnCode, int in
     release_assert(close(parentToChild[WRITE_FD]) == 0);
     release_assert(close(childToParent[READ_FD]) == 0);
     release_assert(close(errPipe[READ_FD]) == 0);
+
+    // Haze blocks SIGINT and SIGTERM in every thread (hzstd_signals_block) and
+    // the mask survives exec: give the program the mask the process started with.
+    hzstd_signals_restore_startup_mask();
 
     const char* command = allArgs[0];
     execvp(command, allArgs);

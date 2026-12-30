@@ -1237,6 +1237,420 @@ task-local storage (TL-1 to TL-7), `private` members (S0-17), the `tasklocal`/`g
   call, whose order C leaves open (right to left on Win64: the evaluation-order ledger entry,
   cases_evaluation_order is its Windows XFAIL); the case is about per-thread globals.
 
+## Stage 6: windows, frames and the standard library (2026-12-17, lenovo-yoga; the user's go: "ok go now")
+
+Stage 6 of `docs/async-implementation-plan.md` (rewritten 2026-12-17). Branch `async-stage6` in
+`.claude/worktrees/async-stage6`, merged into `async-runtime` per finished part. Entries marked
+**[design]** are decided and not built yet; the mark goes when they are built.
+
+### Part 1: runtime work that needs no window
+
+- **S6-1. Priorities.** A task's priority is an integer 0 to 255, higher runs first
+  (`hzstd_task_t.priority`, uint8). The ready queue is one FIFO list per level plus a 256-bit
+  occupancy bitmap (four uint64 words, highest set bit found with clz), so a push and a pop stay
+  O(1). Within a level, first ready first (the user, 2026-12-16), so an input event readied before
+  "frame ready" reaches that frame. The loop's batch is the number of tasks ready when it starts,
+  popped highest level first; a task readied at a higher level during a batch runs before the lower
+  ones still waiting (a lower level waits while a higher one is ready). Wait queues of futures,
+  mutexes and flags keep their request order; priority only orders the ready queue. Levels:
+  `task.priorityStandard` 64 (main, a thread's first task, everything by default),
+  `task.priorityEvents` 128 (frames, input and window events: part 2 passes it where windows and
+  their handlers are registered, so a program can choose another), `task.prioritySignals` 255
+  (C441: signal handlers run at the front). `task.spawn(fn, { priority })`: `priority?: int`,
+  absent means the spawner's own (a task spawned while a frame is drawn is frame work; with the
+  standard level a frame's helpers would wait behind background work), outside 0 to 255 panics.
+  No priority inheritance through locks (the user, 2026-12-16). Rejected: a sorted list or heap
+  (O(log n) per switch for no gain at a handful of levels), fewer fixed levels (the user wants
+  numbers programs can move, e.g. frames at 100 under 15 levels of their own).
+  Built 2026-12-17 (lane S6-1); the three constants are `export const comptime` in `namespace
+  task`, readable from every module since constants cross modules (996d089f). Also settled
+  without the brief: the end hook task of `main` starts at
+  the standard level, and waiters a future readies together are all ready at once and run by level
+  (the wake order is the request order, the run order is the ready queue's).
+- **S6-2. Event registrations (C378, C531).** What runs code on an event later (a
+  watcher, a signal handler, part 2's window handlers) records at registration an
+  `hzstd_event_registration_t`: the registering task's thread, a copy of its settings
+  (`hzstd_context_settings_t`) and its priority, in GC memory. `hzstd_event_spawn(registration,
+  entry, arg)` spawns the event's task on that thread from C with those settings and that priority,
+  background unless the caller says so (an event is work; signal handlers are background, S6-7), and runs no Haze code (C384). Only the registration's own
+  thread calls it; another thread asks that thread through its inbox (S6-7).
+- **S6-3. A reactive write runs no code** (the user, 2026-12-16 and 2026-12-29; incident
+  rx-watch-inline-scheduler). The computed node's scheduler closure and its delivery (the
+  pending-effects list, `delivering_effects`, `write_depth`) are gone. A node is plain, or a
+  watcher's (`node->watch`, a `hzstd_watch_t`: spawn or queue watcher). When marking turns a
+  watcher clean to dirty and it is not owed a job already, paused or stopped, the marking itself
+  triggers it: it links the watcher into a list through the watcher itself, a queue watcher into its
+  queue, a spawn watcher into its thread's pending list (`watch_spawn`). The marking walk never
+  allocates and never panics. After the walk the write spawns the pending list's tasks, since
+  spawning allocates and may panic (`sys.limitAllocations`): a watcher leaves the list only once its
+  task exists, so a panic there leaves the graph fully marked and the rest pending, and the next
+  write on the thread, or the top of the scheduler's next turn, spawns them. No watcher is lost,
+  none is spawned twice. The loop does not end while a watcher is pending. `hzstd_watch_trigger` is
+  the one step of marking and resume. Owed is cleared when the job begins (the task's entry, or the
+  queue's pop), before the getter runs, so a write during the job triggers the watcher again: one
+  pending job per watcher (coalescing), never a lost write. A popped job that is never run leaves
+  its node dirty, so its watcher is not queued again until that job ran.
+  A panic restore (`hzstd_reactive_restore_state`) marks too and triggers the same way, except a
+  watcher whose own getter is running: that one would recover the same panic again at once, so it
+  waits in `watch_deferred` for the thread's next write (what delivery did before).
+- **S6-4. `rx.watchBySpawn(getter, callback, options)`** (name: the user, 2026-12-17; for
+  frameworks, not everyday user code): the job runs as its own task with the registering code's
+  context settings and priority (S6-2), on the registering thread, a foreground task, started when
+  the writer suspends (C384). `immediate`, `deep`, `once`, cleanups, stop/pause/resume keep their
+  meaning; the getter's first evaluation and an `immediate` callback run in the registering call.
+  One watcher's jobs never overlap: while one runs (the immediate callback counts), a write only
+  marks it owed and its end spawns the next. `once` is used up when the callback is entered. A
+  paused watcher leaves the list it waits in and calls nothing, also from a task already spawned;
+  resume triggers it if its node is dirty. A stopped watcher calls nothing. A panic in the job is
+  the task's uncaught panic (C227).
+- **S6-5. `rx.watchByQueue(queue, tag, getter, callback, options)`** (name: the user):
+  `rx.WatchQueue<Tag>` is a ref struct its owner makes and drains; nothing global. A write links
+  the watcher into it (S6-3); `queue.pop(): rx.QueuedWatch<Tag> | none` takes the oldest
+  (`{ job: WatchJob, tag: Tag }`, made once per watcher at registration) and clears its owed
+  mark; the owner runs `job.run()` when and how it wants; `queue.isEmpty()`. `tag` is the owner's
+  per-watcher data (ui_components: the component the watcher belongs to). Many watchers share one
+  queue. Watchers one write reaches have no order among themselves; different writes keep theirs.
+  Settled while building: the callback runs with dependency tracking paused (the immediate one of a
+  watcher registered inside a computed subscribed that computed before).
+- **S6-6. ui_components watches through `rx.watchByQueue`.** One `rx.WatchQueue` for pre and one
+  for post jobs per UIContext (`WatchJobQueue.incoming`); `WatchJobQueue.flush` moves what it holds
+  into its sorted list before the first job and after each, so jobs queued during a flush still run
+  in it. `needsUpdate` asks the rx queues too. `WatchFlush.Sync` is gone (the user, 2026-12-29: a
+  write never runs code, watchers run by polling a queue or in new tasks).
+- **S6-7. Signals (C439 to C441, C549, C573, C577).** `sys.Signal` has `Interrupt`
+  (SIGINT; Windows CTRL_C_EVENT and CTRL_BREAK_EVENT) and `Terminate` (SIGTERM; Windows
+  CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT): what a program can handle on both
+  systems. Linux: the generated `main` blocks both with `pthread_sigmask` before
+  `hzstd_initialize`, so every later thread inherits the mask; one hidden thread (not
+  GC-registered, runs no Haze code) loops in `sigwait`. Windows: `SetConsoleCtrlHandler`, whose
+  routine runs on a system thread, does the same. `sys.onSignal(signal, handler):
+  sys.SignalHandler` registers per thread (S6-2 at `task.prioritySignals`, background, C549); the
+  handle's `stop()` ends it. On a signal: when any thread registered for it, the hidden thread sets
+  a pending count for it in each such scheduler and wakes it (`uv_async_send`); that scheduler spawns
+  each handler's task at the top of its next turn (a thread spawns tasks only on itself, section
+  5.1). When none did, the process ends gracefully (sys.exit path) with 130 for Interrupt and 143
+  for Terminate (128 plus the signal number, the shell convention; the same on Windows). The SDL
+  module sets `SDL_HINT_NO_SIGNAL_HANDLERS` before `SDL_Init`. The runtime's own signals are
+  untouched (GC, stall SIGRTMIN + 3, SIGSEGV, SIGFPE, SIGBUS, libuv's SIGCHLD). Windows,
+  CTRL_CLOSE_EVENT: the system ends the process when the routine returns, so the routine waits for
+  the graceful exit to finish (bounded by the system's own timeout).
+  Mechanics: the hidden thread starts where and how the stall watchdog's thread starts (once per
+  process, before the main task; a blocked signal with nobody in `sigwait` would be lost). A registration
+  is uncollectable memory (schedulers are uncollectable too, so the GC scans them; the registration being uncollectable keeps it alive until freed), freed by `stop()`
+  and at its thread's end. One process-wide lock guards every scheduler's registration list and
+  the hidden thread's routing, so "no thread registered, exit" and "deliver to these threads" are
+  decided on one consistent state; a thread that ends between the routing and its next turn takes
+  its pending delivery with it. Each registration becomes one handler task per signal (two
+  handlers on one thread: two tasks). Handler tasks are background (C549), unlike other events
+  (S6-2 takes a `background` flag). The exit without a handler goes through the `sys.exit`
+  machinery (first status wins, every thread stops at its next switch), entered from a thread Haze
+  does not manage. Windows code is written, not compiled or run until the Windows verification.
+  Settled while building:
+  - The idle deadlock check counts a signal registration as something that can wake a thread
+    (`hzstd_signals_may_arrive`); without it `onSignal(...); flag.wait()` panicked "deadlock".
+  - The handlers of one thread run in registration order.
+  - `hzstd_event_registration_init` takes the priority (signals 255, other events the registering
+    task's).
+  - `sys.onSignal` returns `mut SignalHandler` (opaque, made in its constructor), so `stop()` works
+    on a `let`; stop is idempotent.
+  - Registrations are released when a thread's loop ends, before its tasks are killed, main
+    included; a signal after that with none left is a graceful exit (130/143).
+  - Children started through posix_spawn and the file dialog's fork get the startup signal mask
+    (`hzstd_signals_restore_startup_mask` for the fork), since a blocked mask survives exec.
+  - The Windows routine waits with `Sleep(INFINITE)` after close/logoff/shutdown (the graceful exit
+    ends the process).
+  - Windows code is written, not compiled or run until the Windows verification.
+  Every signal runs every handler (the user, 2026-12-29: "it should just call the handler multiple
+  times"), however busy the thread was: `signal_pending` is a count per signal, not a bit, and a
+  delivery spawns one task per handler and arrival. (POSIX itself merges a signal sent twice before
+  the hidden thread took the first.) A registered handler never lets a signal end the process,
+  except by choice: `sys.onSignal(signal, handler, { exitOnRepeat: true })` ends it at once at the
+  second arrival since that registration, from the hidden thread, so also while every Haze thread
+  is busy: `_exit` with 130 or 143, no cleanup. The choice survives the registration's release by
+  a graceful exit already under way (a process-wide mark per signal), since a stuck exit is when
+  it is needed. Without a handler a repeated signal changes nothing: the exit stays graceful.
+- **S6-8. `Queue<T>` and `AtomicQueue<T>` [built]** (`stdlib/core/src/queue.hz`; the two names
+  follow `Arena` and `AtomicArena`: the contract's `atomic Queue<T>()` needs atomic forms of
+  structs, which the compiler has only for arrays, S5-9; told the user 2026-12-29). `Queue<T>` is a
+  ref struct over a ring of slots, `Queue<T>({ capacity })` a fixed one:
+  - `push(x)` (full and fixed: panics), `popFront(): T | none`, `clear()`, `length()`,
+    `isEmpty()`, `capacity(): int | none`. All O(1), a growing push amortized (the ring doubles).
+    A slot whose element left is zeroed, so the queue keeps nothing alive; slots outside the live
+    range are never read, and the slot array never leaves the queue.
+  - `AtomicQueue<T>` (`atomic opaque ref struct`, crosses exactly when T does, S5-8) holds a plain
+    queue under one `sys.Mutex` and adds `popFrontOrWait(): T | none`, `pushOrWait(x)`, `close()`,
+    `isClosed()`, `lock`, `lockWhen`, `waitUntil`. `length()`, `isEmpty()` and `isClosed()` read
+    atomic fields written under the mutex and never suspend, so they work in the conditions of
+    `lockWhen` and `waitUntil`.
+  - A misuse panic (push when full, push after close) is raised after the lock region ended: inside
+    it would poison the queue for every other user.
+- **S6-9. Blocking calls (C379 to C381, contract 5.4) [design].** Inventory of 2026-12-17 (a
+  locator): every `fs` function (hzstd_filesystem.c, about 35 entry points), `process.run`,
+  `runCaptured` and `Process.join` (posix_spawnp, poll, `waitpid` without WNOHANG; Windows
+  WaitForSingleObject), stdin reads, the claude and autostart modules' own file C, and seven jobs on
+  `hzstd_run_on_worker_thread` whose `done` flag Haze polls (base64 encode and decode, image decode
+  and PNG, clipboard image read, file dialogs, mip chains). Two mechanisms, one per kind of work:
+  - **Short blocking system calls run on the libuv thread pool:** `hzstd_task_run_blocking(ctx,
+    fn, arg)` queues `fn(arg)` with `uv_queue_work` on the task's own loop and suspends the task;
+    the after-work callback, on the loop's thread, readies it (5.1's pattern: request on the task
+    stack, zero allocations). `fn` runs no Haze code, never panics, never allocates GC or arena
+    memory (the arena is the thread's, other tasks of that thread use it meanwhile) and reports
+    errors as values (its errno read on the pool thread). So such a function allocates first on
+    the task (a result buffer the GC keeps alive from the suspended stack; BDWGC never moves
+    memory), lets the pool fill it, and builds its result on the task again. Every fs entry point
+    is restructured that way. Only bounded work goes there: four threads serve the whole process.
+  - **Waits of unbounded length use libuv handles and no thread** (corrected 2026-12-17: the first
+    version put process waits and stdin reads on the pool, where each pending one held a pool
+    thread for as long as the child or the terminal took, starving every fs call of the
+    process). The process module starts children with
+    `posix_spawnp` and watches each through its pidfd (`uv_poll_t`; Windows: CreateProcessW and a
+    registered system wait that sends an async): join and run suspend until it reports the exit.
+    `uv_spawn` was tried and dropped (2026-12-29): on Linux it forks, which copies the page tables
+    (14.0 ms with 1000 MB in use, posix_spawnp 0.33 ms), and on Windows its job object ends the
+    children with the program. stdout, stderr and stdin are `uv_pipe_t`s (reads by `uv_read_start`
+    into buffers the record owns, writes by `uv_write`), `isAlive` answers from the recorded exit.
+    stdin is a `uv_pipe_t` or `uv_tty_t` by `uv_guess_handle`; a regular file
+    as stdin is read on the pool (a file read is bounded). A killed task's handles are closed
+    (`uv_close`) and the child is left running: Haze ends no process it was not asked to end; the
+    child sees its pipes close. So a thread's end waits only for bounded pool work.
+  - **Long or CPU-heavy jobs keep their own thread** (`hzstd_run_on_worker_thread`): a dialog may
+    stay open for minutes and a decode can take a second, which would starve the four pool
+    threads fs needs. The job no longer sets a flag: it completes a C completion that the waiting
+    task suspends on (`hzstd_completion_wait` / `hzstd_completion_signal`, a future core without a
+    Haze value, signalled from any thread, including one Haze does not manage, through the
+    inbox). The Haze APIs suspend instead of returning a handle polled with `done()` (the user,
+    2026-12-16: nothing returns a Future; spawn a task for parallel work). Part 2's window and GPU
+    replies use the same completion.
+  - **Left blocking, by reason:** stdout and stderr writes (print, logs, panic and stall reports:
+    their order and their arrival before a crash matter more than a full pipe); /proc and cgroup
+    reads (kernel memory, no device); startup work before the first task (argument and dlopen
+    loads); threads that run no Haze code (watchdog, panic worker, profiler threads, the window
+    and present threads). The clipboard's synchronous reads go through SDL, which part 2 moves to
+    the window thread; they are reworked there. `stdlib/single_instance` is rewritten in part 3.
+    Polled non-blocking calls (`Process.isAlive`, non-blocking pipe reads, `fs.pollEvents`) are not
+    blocking calls; part 3 replaces the per-frame polling where the framework drives it.
+  Lifetimes: a task can be killed while its job runs (thread end kills background tasks; sys.exit
+  stops everything), and a started `uv_work_t` or worker job cannot be cancelled. So the request
+  or job record never lives on the task's stack: it is uncollectable memory released by whichever
+  side finishes last (the waiter that gave up marks it abandoned; the completion side frees an
+  abandoned record), the way a sleeping task's timer is uncollectable and closed on a kill. Data
+  the job fills is part of that record or malloc memory it owns, copied into GC memory by the
+  task after it resumed. API: `hzstd_task_run_blocking(ctx, fn, arg_size, arg_init)` style is the
+  lane's to shape within these rules; the completion is `hzstd_completion_t *hzstd_completion_new(void)`,
+  `void hzstd_completion_wait(ctx, c)` (suspends until signalled, returns at once if it already
+  was; a killed task never returns from it), `hzstd_completion_signal(c)` (any
+  thread, once; a second signal traps) and release by both sides.
+  Rejected: libuv's own `uv_fs_*` per primitive (a composite such as `fs.replaceText`, which
+  writes, fsyncs, renames and fsyncs the directory, would suspend four times and its steps could
+  interleave with other tasks); registering pool threads with the GC so the bodies stay unchanged
+  (the arena and the panic machinery are the task thread's; a panic on a pool thread has no
+  recovery frame).
+  **Built 2026-12-17, the primitives:**
+  - `void *hzstd_task_run_blocking(ctx, fn, free_arg, arg_init, arg_size)` and
+    `hzstd_blocking_finish(ctx, arg)` (hzstd_sched.c, "Blocking calls"). The record (uv_work_t,
+    task, `done`, the arg block) is uncollectable memory; `fn(arg)` runs on the pool; the after-work
+    callback readies the task. The call returns the arg block `fn` filled, the task takes what it
+    keeps out of it and calls finish, which runs `free_arg` (NULL: none; it must accept a block
+    the task emptied) and frees the record. A kill (`hzstd_task_kill`) frees a finished record and
+    abandons a running one (`task` NULL): the after-work callback runs `free_arg` and frees it. A
+    panic between the call and finish (an allocation-limit panic while building the Haze result)
+    leaves the record to the recovery, which frees it (`hzstd_blocking_discard` in HAZE_ATTEMPT).
+    `hzstd_blocking_new / run / finish` are the same in steps: several jobs on one record. Settled: the thread end runs the loop to the end (`UV_RUN_DEFAULT`
+    after the kills), so it waits for pool work that is still running (libuv cannot cancel it; the
+    loop is closed after). One pool thread is held per pending call (default 4, process-wide).
+  - `hzstd_completion_new / wait / signal / release` (same file, "Completions"): malloc memory, two
+    references (waiter, signaller), one wait and one signal; the second signal traps ("a completion
+    was signalled twice"), a second wait panics. The wait uses a wait queue and the inbox of the
+    futures (S5-11), the signal pops the waiter under the completion's lock and always readies it
+    through the inbox. The waiter's reference is released by the task after the wait, or by the kill
+    (`task->completion`). `g_hzstd_completion_waiters` keeps the deadlock check (S5-R2) from
+    firing while a task waits for a signal that may come from outside.
+  **Built 2026-12-29:**
+  - **Processes and stdin** (hzstd_streams.c). A child's record is malloc memory owned by its
+    `Process` or by the running call; released, it is freed once its handles are closed, and a
+    child that still runs goes on. The exit code is -1 when a signal ended the child or when its
+    status was collected elsewhere (foreign `waitpid`, SIGCHLD ignored). Up to 1 MiB of a
+    `Process`'s output is held, past that the child waits in its write. Writing to a child that
+    closed its stdin returns false: SIGPIPE is blocked on the thread around those writes (and
+    around the loop while such a write waits) and a raised one is taken; the program's own SIGPIPE
+    stays as it was. Linux 5.3 is the oldest kernel (`pidfd_open`).
+  - **Jobs with a thread of their own** (hzstd_worker_job.h): base64, image, clipboard image
+    reads, file dialogs, mip chains. The record is GC memory held by the task's and the worker's
+    stack; the task allocates the results whose size is known, malloc memory a worker returns is
+    freed by the task or by the record's finalizer after a kill. The worker allocates no GC
+    memory. Small inputs run on the task, and every call counts as a suspension point whatever the
+    size. Without a thread to be had the job runs on the task.
+  - **fs** (hzstd_filesystem.c, "The calls Haze makes"). Every fs call is one suspension point,
+    also when it takes several jobs (a file over 64 KiB is opened by one and read by the next,
+    straight into the buffer it is returned in). The record holds copies of the paths; bytes to
+    write are copied up to 4 KiB or when they are on the task's stack, else the record keeps them
+    alive. A `FileReader` or `FileWriter` used while one of its calls is suspended panics; one whose
+    task was killed inside a call is closed. `lockFile` waits by sleeping on the thread's loop
+    between tries, so no pool thread is held; `unlock` runs in place.
+  - Windows twins are written, not compiled.
+  **State kept across a suspending fs call.** What was one step on the thread is now several,
+  and other tasks run between them. The rules for the stdlib's own users:
+  - `json.CacheFile`: the file was written inside a computed, which cannot suspend. Now a computed
+    only serializes; `flush()` asks whether it is dirty (nothing else on an idle frame) and writes
+    outside it. Writing and reloading are lock regions of one `sys.Mutex` per CacheFile: a watch
+    event during the own write would otherwise read half a file and take it for another program's.
+    `close()` always takes the lock, so it returns after a write in flight. A failure panics after
+    the region, never inside: a poisoned lock would end every later save.
+  - `binfile.CacheFile`: the same lock around `_write` and the reload. After every read of the file,
+    `_collectChanges()` runs again before `_takeOthers()`, so an edit made while the read was
+    suspended is not overwritten. The pending flags are taken when the value is copied (`toPlain`),
+    not cleared after the write: an edit noticed during the write stays pending. A failed write puts
+    the taken flags back.
+  - `fs.pollEvents` asks `w.active` again after each suspension: no callback after `unwatch`.
+  - **Component setup cannot call fs** (or anything that suspends), the root component's neither:
+    every setup runs inside the root template, a computed. Part 3 moves such loads into tasks;
+    until then those places panic on the branch.
+- **S6-10. The OS main thread serves the window system; Haze `main` runs on a started thread
+  [design].** The generated C `main` blocks the signals, brings up the collector and its own signal
+  stack, and starts one thread that does everything `main` did before: the rest of
+  `hzstd_initialize`, the regex tables, `hzstd_sched_run_main`. Haze's thread 1 is that thread. The
+  OS main thread then waits (a condition variable, no wake-ups) for the process's one
+  **main-thread job** or for thread 1's exit status, which it returns from `main`.
+  `hzstd_os_main_job(run, stop, arg)`, any thread, once per process (a second one traps): `run(arg)`
+  executes on the OS main thread; `stop(arg)`, called by thread 1 when all Haze threads have ended,
+  makes it return. hzstd knows nothing of windows; a program without windows has one sleeping
+  thread more. The OS main thread runs no Haze code and has no scheduler.
+  - **The end:** all Haze threads end; the end hook runs on thread 1; thread 1 hands over the status
+    and returns without `hzstd_thread_end` (its thread struct is static); the OS main thread stops the job and
+    waits for it, then returns the status. The ends through `_exit` (panic) skip all of it.
+- **S6-11. Events from threads that run no Haze code [design]** (completes S6-2).
+  `hzstd_event_post(registration, node)`, any thread: appends a malloc'd node to the inbox of the
+  registration's thread and wakes it; that thread spawns one task per node, in posting order, with the
+  registration's settings and priority (C378, C531).
+  - **One inbox list.** Its links are `hzstd_inbox_node_t` (next, kind); a task contains one, an
+    event node starts with one. Tasks other threads readied and events keep one common order.
+  - **A node has `run` and `drop`.** Exactly one of them happens: `run` as the task's entry, `drop`
+    when the registration was removed or dead, when the thread ends with nodes in its inbox, or when
+    the spawned task is killed before it started (the entry checks the registration once more).
+  - **Kinds of registration:** background (signals) or **work** (window handlers). Work keeps its
+    thread alive and keeps the deadlock check from firing.
+  - **Removal from any thread:** a thread removes its own registration directly. Everyone else (the
+    window thread closing a window, another Haze thread) sets it dead and posts an "ended" node; the owner
+    drops the registration and its work count when it drains that. `pending` stays a field only its own
+    thread changes.
+  - **Memory:** the registration is uncollectable GC memory with an atomic count: Haze side, C side, each
+    node. The owning thread frees it: a count that reaches zero elsewhere posts it home; a thread that
+    ends marks its registrations dead under their lock and leaves those still counted on a list
+    that thread 1 frees at the end. A post to a dead registration calls `drop` on the poster's thread, so
+    `drop` is plain C that touches no GC memory.
+- **S6-12. stdlib/sdl on the window thread [design].** The first use starts the main-thread job:
+  SDL_Init, then a loop that drains the command queue and calls `SDL_WaitEvent`. Every SDL video call
+  happens there. If SDL_Init fails, the job stays, keeps the error and answers every command with it.
+  - **Waking and sleeping (two causes read in SDL 3.4.18's source):** `SDL_WaitEventTimeout_Device` looks
+    into the queue before it publishes `wakeup_window`, so an event pushed in between wakes nobody: a
+    patch of ours publishes first, then looks. And with no window at all SDL polls every millisecond:
+    the job owns a hidden helper window for its whole life (`SDL_find_active_window` accepts
+    any window that is not being destroyed), never shown and never reported to Haze.
+  - **Trays:** SDL polls every 50 ms while a tray exists on Linux. The patch removes that interval;
+    after each GTK iteration the window thread hands GLib's file descriptors and timeout
+    (`g_main_context_query`) to a helper thread, which polls them and wakes the loop with an SDL event.
+  - **Calls with an answer suspend** (open, displays, clipboard, tray creation,
+    keepScreenAwake): a malloc'd command record plus a completion (S6-9), released by whichever side ends last.
+  - **Calls without one are posted** (show, hide, close, focus, minimize, maximize, restore, title,
+    cursor, titlebar regions, text input on/off, tray updates): no code can deadlock on its own frame,
+    and nothing in a frame costs a round trip. `window.waitUntilClosed()` suspends for whoever needs it.
+    All commands go through one queue, so one task's calls keep their order.
+  - **Show, hide and close set the window's wanted state; the last call wins,** close is final. A
+    command that reaches a closed window does nothing, or answers "the window is closed"; a call on a
+    window the program itself closed panics, `close()` twice does nothing.
+  - **State is read from a snapshot** (size, scale, focus, pointer inside, visible, minimized,
+    maximized, display, refresh interval): the window thread writes it under the window's lock before it
+    posts the event that announces the change. It replaces the `consume...` latches. The record is GC
+    memory reached from the Haze handle and, while the window lives, from an uncollectable table.
+  - **Events:** each handler registration is a work registration at `task.priorityEvents`, the option
+    `priority` moves it. Data are values in the node; text is copied into the task's allocator when it
+    starts. Tray clicks, menu entries and the global hotkey become handlers (`tray.onEntryClick`,
+    `tray.onIconClick`, `sdl.onGlobalHotkey`) in place of the polled `take...` functions; on Windows the
+    hotkey is registered on the window thread. A refused focus is a field of the focus event. The
+    titlebar and touch emulation stays in C on the window thread; its long-press tick uses a timed wait
+    only while a finger rests on the titlebar.
+  - **Close requests:** `onCloseRequest` handlers decide and call `close()` themselves; a window without
+    one closes (the rule of Ctrl+C, C573, for windows). SDL_EVENT_QUIT is a close request to every window.
+  - `stdlib/clipboard` makes its SDL calls through the same command queue.
+  - **GL windows** keep working: the window thread creates the context and releases it;
+    `makeContextCurrent` and `swapBuffers` run on the calling Haze thread under a per-window lock that
+    hide and destroy take too.
+- **S6-13. stdlib/wgpu across threads [design].** GPU handles are opaque `unsafe crossthread`
+  structs: wgpu locks internally. Encoders and passes do not cross.
+  - **Adapters and devices suspend:** `instance.adapters()` and `adapter.openDevice(...)` run on
+    a worker thread with a completion; `requestAdapterSync` and `requestDeviceSync` go.
+  - **Configure lock** (the user's Q1, a workaround for the pinned wgpu, to be removed with the
+    pin; the code says so in capitals): a writer-preferring lock per device in C. Read side: submit,
+    present, `mapAsync` (it can submit pending writes). Write side: configure and surface release
+    (it waits for the device to be idle).
+  - **Frame lock.** One record per frame in GC memory: a mutex, `uses`, `gone`. The frame's Haze
+    values hold it, and the window's uncollectable record holds it until its present is over. The frame exposes
+    `frame.view`, a `FrameView`: its own type, taken only by color attachments (`view` and
+    `resolveTarget`), without `release`, so no bind group or copy can refer to it. `beginRenderPass`
+    begins a use, calls wgpu, ends the use, and notes the frame in the encoder; `finish` hands the note to the
+    command buffer; `submit` begins a use on every noted frame across its wgpu call. A use of a `gone`
+    frame panics with "this frame was already presented". `gone` is set on the frame task's thread when
+    onFrame returns; the present thread waits for `uses` to reach zero, then presents, holding no lock.
+  - **Validation errors:** every device gets an uncaptured-error callback that prints wgpu's message and
+    ends the process (as today, but with the message). Errors of a lost device are dropped there.
+  - **Readbacks:** `buffer.read(range)` maps, suspends, copies, unmaps. Callbacks only signal a
+    completion. The device's record lists the outstanding readbacks; each is taken off the list exactly once, by
+    its own callback or by the lost callback (idempotent: wgpu may call it often), which ends them
+    with an error. One hidden thread per instance calls `wgpuInstanceProcessEvents` while readbacks are
+    outstanding and nobody submitted for 2 ms; with none outstanding it sleeps without a timeout.
+  - **Device loss [open, asked the user]:** at our pin the calls that discover a lost device
+    (acquire, configure, `GetMappedRange`) abort the process inside wgpu-native
+    (`handle_error_fatal`), before any flag of ours could be read. Black window and stubs need a patch
+    of ours to wgpu-native that makes those three return a status. The rest is the same either way: a flag
+    in the device's record parks present threads, submits and writes return at once, `device.onLost`
+    tells the program, `window.useDevice(device)` puts a new one in place.
+- **S6-14. The window layer: a new module `stdlib/windowing` [design]** (replaces sdl_wgpu; not
+  named `window`, which would hide behind every variable of that name).
+
+      let instance = wgpu.createInstance(wgpu.primaryBackends())?!;
+      let device = instance.adapters()[0].openDevice({})?!;
+      let window = windowing.openWindow({ device, title: "Hello", size: { width: 800, height: 600 } })?!;
+      window.onFrame((frame) => { draw(frame.view, frame.size); });
+
+  - `openWindow` creates the window hidden and its surface on the window thread, checks that the
+    device's adapter can present to it in an 8-bit UNORM format (else an error), starts the
+    present thread, and suspends until all of that is done. `device` is a required field.
+  - **A window appears with its first frame,** never before, so none shows black. It is wanted
+    visible from the start unless `hidden: true`. While show is pending and an onFrame handler exists: on
+    Wayland the window thread shows it and its first frame maps it; elsewhere the present thread is
+    allowed that one frame while hidden and the window thread shows it after the present. Without an onFrame
+    handler the show stays pending.
+  - **The present thread** is one loop in C over one lock and one condition. It sleeps until a frame is
+    wanted, a handler exists, the size is not zero and the window is visible or its show is pending.
+    Then: configure if the size changed, acquire, re-read every flag, post "frame ready", wait for the
+    frame, wait for `uses` zero, present, release the view and texture (always after the present, also
+    after a loss). After every acquire result, a timeout too, it re-reads the flags, so hide,
+    close and the end are always seen. An acquired frame is presented in any case.
+  - **"Frame ready" cannot get lost:** the node's `drop` hands the frame back. The present thread posts
+    it to the handler registered now, or presents it as it is (wgpu clears an undrawn texture).
+  - **A lost surface and `useDevice`** never go through configure (it would release the old swapchain
+    on the wrong device): the present thread releases the surface, the window thread makes a new one.
+  - **`requestFrame()`**: any thread, sets one flag; during a frame it asks for the next one.
+    Show, becoming visible, a size or scale change and registering onFrame request one.
+  - **Hide and close:** the present thread finishes the frame it has and answers the window thread, which
+    hides or destroys. The window thread never waits for it.
+  - **onFrame** is one handler per window (a second registration replaces the first). Frames of
+    one window never overlap.
+  - **The end of the process** (the job's stop, no Haze thread left, on the OS main thread, which may
+    wait now): stop flag to every present thread; each presents a granted frame, releases texture and
+    surface and ends; join them (at most one acquire timeout, 1 s); destroy the windows; SDL_Quit.
+- **S6-15. Tests of part 2 [design].** `scripts/window-tests.sh` runs programs in a sealed headless
+  GNOME Shell with its own bus and Wayland socket; not in the default gate. The C state machines (event posts
+  with removal, drop and thread end, main-thread job, frame lock, configure lock) are also tested
+  without a compositor in the gate. Every "Done" line of the plan's part 2 is one named case, and so are:
+  a window closed by its X while `main` only holds an onFrame; onFrame replaced while a frame is granted;
+  10,000 commands from two threads against a sleeping window thread (the lost wake-up); hide then show in
+  one frame; a helper task of the frame that closes the window.
+
+  An adversarial review of the first version (2026-12-29) found the lost wake-up, the 1 ms polling, the
+  hang on a dropped frame, the show deadlock off Wayland, the frame view in bind groups and the
+  aborts on device loss; the text above is the corrected version.
+
 ## Tooling
 
 - **G-1. The parser-equivalence sweep reads what the commit and the run decide** (user,

@@ -260,19 +260,20 @@ struct MipLevel {
 // The full mip chain of an RGBA8 image, down to 1x1, optionally
 // premultiplying straight alpha into RGB first (see
 // Context.createRGBATexture for why premultiplication happens here rather
-// than in the image-decoding layer).
+// than in the image-decoding layer). Suspends the calling task for a large
+// image (see ffi/haze_mip_chain.c); `pixels` must not change until it
+// returns.
 fn buildMipChain(pixels: Bytes, width: int, height: int, premultiply: bool): []MipLevel {
     assert(pixels.length >= width * height * 4, "buildMipChain: fewer pixels than width x height");
+    let ctx = sys.contextPtr();
     let chain = none as cptr;
     __c__("""
-        haze_mip_chain_t *built = haze_mip_chain_new((const uint8_t *)pixels.basePtr + pixels.offset, width, height, premultiply);
-        haze_mip_chain_build(built);
-        chain = built;
+        chain = haze_mip_chain_make((hzstd_context_t *)ctx, (const uint8_t *)pixels.basePtr + pixels.offset, width, height, premultiply);
     """);
     return mipLevelsOf(chain);
 }
 
-// The levels of a haze_mip_chain_t that is done.
+// The levels of a built haze_mip_chain_t.
 fn mipLevelsOf(chain: cptr): []MipLevel {
     let count = 0;
     __c__("count = ((haze_mip_chain_t *)chain)->count;");
@@ -339,55 +340,6 @@ fn uploadMipChain(gfx: mut Context, levels: []MipLevel, width: int, height: int)
     }
 
     return Texture(gfx.allocTextureId(), texture, view, bindGroup, width, height, true, sampler);
-}
-
-// A texture whose mip chain is being built on a worker thread -- see
-// Context.createRGBATextureAsync.
-export opaque ref struct PendingTexture {
-    gfx: mut Context;
-    // The haze_mip_chain_t, until the texture is made from it.
-    chain: cptr;
-    // The pixels the worker reads.
-    source: Bytes;
-    width: int;
-    height: int;
-    texture?: Texture;
-
-    static fn start(gfx: mut Context, pixels: Bytes, width: int, height: int, premultiply: bool): mut PendingTexture {
-        let chain = none as cptr;
-        __c__("""
-            haze_mip_chain_t *started = haze_mip_chain_new((const uint8_t *)pixels.basePtr + pixels.offset, width, height, premultiply);
-            haze_mip_chain_start_async(started);
-            chain = started;
-        """);
-        return PendingTexture {
-            gfx: gfx,
-            chain: chain,
-            source: pixels,
-            width: width,
-            height: height,
-        };
-    }
-
-    // The texture, or none while its mip chain is still being built. The
-    // first call to find the chain done uploads it -- a copy, a few ms for a
-    // megapixel -- and lets go of the CPU-side pixels.
-    mut fn poll(): Texture | none {
-        if let texture = this.texture {
-            return texture;
-        }
-        let chain = this.chain;
-        let done = false;
-        __c__("done = haze_mip_chain_done((haze_mip_chain_t *)chain);");
-        if !done {
-            return none;
-        }
-        let texture = uploadMipChain(this.gfx, mipLevelsOf(chain), this.width, this.height);
-        this.texture = texture;
-        this.chain = none as cptr;
-        this.source = Bytes();
-        return texture;
-    }
 }
 
 const depthFormat = wgpu.TextureFormat.Depth32Float;
@@ -949,17 +901,23 @@ export opaque ref struct Context {
     // sampled from -- the shared default sampler intentionally leaves
     // those at their zero-mip-only defaults since every other texture in
     // this renderer (font atlas, tile composites) only ever has one level.
+    //
+    // Suspends the calling task: the premultiplying and mip filtering of an
+    // image above 64 x 64 pixels -- tens of ms for a megapixel in an
+    // unoptimized build -- run on a thread of their own, so other tasks run
+    // meanwhile; the upload is done on the calling task. `pixels` must not
+    // change until it returns. It is a suspension point whatever the size, so
+    // it panics inside a computed or a template, a canvas's draw function
+    // included. There, and in a frame loop that must keep drawing, spawn a
+    // task and ask it:
+    //
+    //     let uploading = task.spawn((): renderer.gfx.Texture => gfx.createRGBATexture(pixels, width, height, true));
+    //     // ... each frame:
+    //     if uploading.isDone() {
+    //         if let texture = uploading.join() { ... }
+    //     }
     mut fn createRGBATexture(pixels: Bytes, width: int, height: int, premultiply: bool = false): Texture {
         return uploadMipChain(this, buildMipChain(pixels, width, height, premultiply), width, height);
-    }
-
-    // createRGBATexture without the wait: the premultiplying and mip
-    // filtering -- tens of ms for a megapixel in an unoptimized build -- run
-    // on a worker thread, and PendingTexture.poll() hands out the texture once
-    // they are done. `pixels` must not change until then.
-    mut fn createRGBATextureAsync(pixels: Bytes, width: int, height: int, premultiply: bool = false): mut PendingTexture {
-        assert(pixels.length >= width * height * 4, "createRGBATextureAsync: fewer pixels than width x height");
-        return PendingTexture.start(this, pixels, width, height, premultiply);
     }
 
     // Re-uploads the font atlas to the GPU if any text was drawn (through any

@@ -1058,22 +1058,53 @@ namespace fmt {
 namespace json {
 
     export struct CacheFileArgs {
+        // Whether a failed write, or a changed file that cannot be read,
+        // panics.
         panicOnFailure: bool = true;
     }
 
+    // What a CacheFile changes about itself. Behind a reference of its own, so
+    // that flush() can be called on a CacheFile that is not `mut`.
+    export ref struct CacheFileState {
+        // Whether the content of `data` was written, or read back, once.
+        inSync: bool = false;
+        // The file as this cache's own last write left it. The watch polls the
+        // modification date, so it fires for that write too, and this is how
+        // the echo is told apart from another program's write without reading
+        // the file: see CacheFile._isOwnWrite.
+        writtenState: fs.FileState | none = none;
+        // The watch on the file, until close().
+        watch?: fs.WatchHandle;
+        closed: bool = false;
+    }
+
+    // A value kept in a JSON file: `data` is a deep reactive (rx.reactive) of
+    // T, flush() writes it when it changed, and what another program writes to
+    // the file is read back into `data` (by fs.pollEvents) and wins over
+    // changes not written yet. For a cache shared by several running instances
+    // that each keep their own changes, use binfile.CacheFile.
+    //
+    // A file that is missing or cannot be read when the CacheFile is made is
+    // replaced by T's defaults.
+    //
+    // The constructor, flush(), close() and the reload read or write the file,
+    // so they suspend and cannot run in a computed.
+    //
+    //     let cache = json.CacheFile<Settings>("settings.json");
+    //     cache.data.zoom := 1.5;
+    //     cache.flush();      // once per frame, or after changes
+    //     cache.close();      // when done with the file
     export ref struct CacheFile<T> {
         data: mut rx.Reactive<T>;
         _args: CacheFileArgs;
         _path: str;
-        _flushComputed: rx.Computed<none>;
-        _disableDiskWriteTemporarily: bool = false;
-        // The file as this cache's own last write left it. The watch below
-        // polls the modification date, so it fires for that write too, and
-        // this is how the echo is told apart from another program's write
-        // without reading the file: see _isOwnWrite.
-        _writtenState: fs.FileState | none = none;
-        // The watch on the file, until close().
-        _watch?: fs.WatchHandle;
+        // json.stringify of `data`. Dirty means `data` was written since the
+        // text was last taken. It only serializes: a computed cannot suspend.
+        _serialized: rx.Computed<str>;
+        // Held while the file is written or read back, so that a watch event
+        // during a write does not read half a file.
+        _mutex: sys.Mutex;
+        _state: mut CacheFileState;
 
         fn constructor(path: str, args: CacheFileArgs = {}) {
             let rawData = CacheFile<T>._read(path);
@@ -1089,81 +1120,113 @@ namespace json {
                 data: rx.reactive<T>(rawData),
                 _args: args,
                 _path: path,
-                _flushComputed: rx.computed(() => {}),
+                _serialized: rx.computed((): str => ""),
+                _mutex: sys.Mutex(),
+                _state: CacheFileState {},
             };
 
-            cache._flushComputed = rx.computed(() => {
-                rx.get(cache.data); // Read to trigger dependency
-                cache._writeToDisk();
-            });
+            // Reading every field, which stringify does, is what subscribes
+            // the computed to them.
+            cache._serialized = rx.computed((): str => json.stringify(cache.data));
 
-            cache._watch = fs.watch(path, (event: fs.FileChangeEvent): void => {
-                // Our own write coming back: the file holds exactly what
-                // `data` does, so there is nothing to read.
-                if cache._isOwnWrite() {
-                    return;
-                }
-
-                let rawData = CacheFile<T>._read(path);
-
-                if rawData {
-                    // Set this to avoid infinite recursion between loading and saving the file and trigger itself
-                    cache._disableDiskWriteTemporarily = true;
-                    // In place, never `cache.data := rx.reactive<T>(rawData)`:
-                    // that gives every field a new cell, and whatever held
-                    // the old one -- a computed subscribed to it, a component
-                    // given it as a prop -- would read a cell nothing writes
-                    // to again.
-                    rx.assign<T>(cache.data, rawData);
-                    cache.flush();
-                    cache._disableDiskWriteTemporarily = false;
-                }
-                else if args.panicOnFailure {
+            cache._state.watch = fs.watch(path, (event: fs.FileChangeEvent): void => {
+                let readable = cache._mutex.lock(() => cache._reload());
+                // Outside the lock region: a panic inside would poison the
+                // mutex, and nothing could be saved any more.
+                if !readable && args.panicOnFailure {
                     sys.panic(f"Cache file at '{path}' could not be read from after a detected change");
                 }
-            }, { 
-                immediate: false, 
+            }, {
+                immediate: false,
             });
 
             return cache;
         }
 
+        // Writes `data` to the file if it changed since it was last written or
+        // read, and on the first call. While nothing changed it returns at
+        // once, so it can be called every frame. It suspends while it writes,
+        // and waits for another task's flush, close or reload of this cache.
+        // A failed write panics if panicOnFailure, and is tried again only
+        // after the next change.
+        //
+        //     cache.data.zoom := 2.0;
+        //     cache.flush();
         fn flush() {
-            // Trigger reactive computation and disk writing if required.
-            rx.get(this._flushComputed);
+            if this._state.inSync && !rx.isDirty(this._serialized) {
+                return;
+            }
+            let written = this._mutex.lock(() => this._write());
+            this._checkWritten(written);
         }
 
         // Done with the file: what changed is written, and the file is no
         // longer watched, so another program's writes stop being read back
         // into `data`. A cache that is replaced (another vault opened) has to
         // be closed, or it watches its file for the life of the process.
+        // It waits for a write of another task, so the file holds what `data`
+        // held when it returns. A failed write panics as in flush().
+        //
+        //     cache.close();
         mut fn close() {
-            this.flush();
-            if let handle = this._watch {
-                fs.unwatch(handle);
-                this._watch = none;
-            }
+            let written = this._mutex.lock(() => {
+                let ok = this._write();
+                this._state.closed = true;
+                if let handle = this._state.watch {
+                    fs.unwatch(handle);
+                    this._state.watch = none;
+                }
+                return ok;
+            });
+            this._checkWritten(written);
         }
 
-        mut fn _writeToDisk() {
-            // Serialize FIRST, and unconditionally. This runs inside
-            // _flushComputed, and reading every field is the only thing that
-            // subscribes that computed to them. Returning before these reads
-            // -- which the reload path asks for -- re-runs the computed with
-            // no field reads at all, so it comes back subscribed to nothing
-            // but `data` itself and NO later write ever marks it dirty again.
-            // The file is then frozen for the life of the process. A reload
-            // only happens for another program's write, so this costs one
-            // serialization per external change.
-            let jsonData = json.stringify(this.data);
-            if (this._disableDiskWriteTemporarily) { return; }
-            if !fs.writeText(this._path, jsonData) {
-                if this._args.panicOnFailure {
-                    sys.panic(f"Cache file at '{this._path}' could not be written to");
-                }
-                return;
+        // In a lock region of _mutex. Writes `data` if the file does not hold
+        // it; false when that failed.
+        fn _write(): bool {
+            if this._state.inSync && !rx.isDirty(this._serialized) {
+                return true;
             }
-            this._writtenState = fs.statFile(this._path);
+            // Taken before the write suspends: what changes meanwhile makes
+            // _serialized dirty again and is written by the next flush.
+            let text = rx.get(this._serialized);
+            this._state.inSync = true;
+            if !fs.writeText(this._path, text) {
+                return false;
+            }
+            this._state.writtenState = fs.statFile(this._path);
+            return true;
+        }
+
+        // In a lock region of _mutex: takes another program's write into
+        // `data`. False when the changed file cannot be read.
+        fn _reload(): bool {
+            // A watch event that waited for close(), or this cache's own write
+            // coming back: the file holds exactly what `data` did.
+            if this._state.closed || this._isOwnWrite() {
+                return true;
+            }
+            let rawData = CacheFile<T>._read(this._path);
+            if !rawData {
+                return false;
+            }
+            // In place, never `data := rx.reactive<T>(rawData)`: that gives
+            // every field a new cell, and whatever held the old one (a
+            // computed subscribed to it, a component given it as a prop) would
+            // read a cell nothing writes to again.
+            rx.assign<T>(this.data, rawData);
+            // Taken, so that what was just read does not count as a change to
+            // write back.
+            rx.get(this._serialized);
+            this._state.inSync = true;
+            return true;
+        }
+
+        // Outside every lock region, for the reason given at the watch.
+        fn _checkWritten(written: bool) {
+            if !written && this._args.panicOnFailure {
+                sys.panic(f"Cache file at '{this._path}' could not be written to");
+            }
         }
 
         // Whether the file is still exactly as this cache's own last write
@@ -1172,7 +1235,7 @@ namespace json {
         // modification date has nanosecond resolution, and the watch this
         // serves cannot tell such writes apart any better.
         fn _isOwnWrite(): bool {
-            let written = this._writtenState;
+            let written = this._state.writtenState;
             if written is none {
                 return false;
             }

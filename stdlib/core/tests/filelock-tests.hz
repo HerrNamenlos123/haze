@@ -93,7 +93,7 @@ fn testInProcess(dir: str) {
 fn testChild(dir: str, how: str) {
     let path = f"{dir}/{how}.lock";
     let marker = f"{dir}/{how}.held";
-    let exe = (attempt { attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") }?! } else { sys.panic("The command line is not UTF-8 text") })[0];
+    let exe = (attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") })[0];
     if let child = process.spawn(exe, ["hold", path, marker, how]) {
         check(f"{how}: child took the lock", waitFor(marker, 10.0));
         let whileHeld = fs.tryLockFile(path);
@@ -121,7 +121,7 @@ fn testChild(dir: str, how: str) {
 fn testNotInherited(dir: str) {
     let path = f"{dir}/inherit.lock";
     if let lock = fs.tryLockFile(path) {
-        if let child = process.spawn((attempt { attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") }?! } else { sys.panic("The command line is not UTF-8 text") })[0], ["sleep"]) {
+        if let child = process.spawn((attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") })[0], ["sleep"]) {
             lock.unlock();
             let again = fs.tryLockFile(path);
             check("a child started while holding does not keep the lock", again ? true : false);

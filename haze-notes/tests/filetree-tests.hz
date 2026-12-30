@@ -66,7 +66,7 @@ fn rowsText(rows: []TreeRow): str {
 
 // Every entry whose folders are all open, looked at one by one.
 fn naiveRows(index: VaultIndex, expanded: LinearMap<str, bool>): []TreeRow {
-    let out: []TreeRow = [];
+    let out: mut []TreeRow = [];
     for (let i = 0; i < index.count; i++) {
         let e = index.entry(i);
         let path = index.path(e);
@@ -111,8 +111,8 @@ fn main(): int {
     fs.createDirectory(f"{root}/Empty");
 
     let index = indexNotes(root);
-    let all: []str = [];
-    let out: []TreeRow = [];
+    let all: mut []str = [];
+    let out: mut []TreeRow = [];
     let everything: []str = ["Week 2", "Week 2/Inner", "Week 10"];
     flattenTree(index, expandedSet(everything), out);
     // Notes are the files ending in ".hznote" (a dot-file note included; a
@@ -123,10 +123,10 @@ fn main(): int {
         "v Week 2\n  v Inner\n    - deep\nv Week 10\n  - x\n- .hidden\n- A note\n- b note\n");
 
     // ── Flattening ──────────────────────────────────────────────────
-    let closed: []TreeRow = [];
+    let closed: mut []TreeRow = [];
     flattenTree(index, expandedSet(all), closed);
     state.checkStr("nothing open: only the top level", rowsText(closed), "> Week 2\n> Week 10\n- .hidden\n- A note\n- b note\n");
-    let inner: []TreeRow = [];
+    let inner: mut []TreeRow = [];
     let onlyInner: []str = ["Week 2/Inner"];
     flattenTree(index, expandedSet(onlyInner), inner);
     state.checkStr("an open folder inside a closed one stays hidden", rowsText(inner),
@@ -135,26 +135,26 @@ fn main(): int {
     state.check("rowIndexOf misses", rowIndexOf(out, "nope.hznote") == -1);
 
     // ── The folders a note is in ────────────────────────────────────
-    let chain: []str = [];
+    let chain: mut []str = [];
     state.check("folderChainTo finds a nested note", folderChainTo(index, "Week 2/Inner/deep.hznote", chain));
     state.check("its chain is outermost first",
         chain.length == 2 && chain[0] == "Week 2" && chain[1] == "Week 2/Inner");
-    let topChain: []str = [];
+    let topChain: mut []str = [];
     state.check("a top-level note has no folders", folderChainTo(index, "A note.hznote", topChain) && topChain.length == 0);
-    let missChain: []str = ["kept"];
+    let missChain: mut []str = ["kept"];
     state.check("a missing note is not found, and out is left as it was",
         !folderChainTo(index, "Week 2/Inner/gone.hznote", missChain) && missChain.length == 1 && missChain[0] == "kept");
     // A path that only shares a name's beginning with a folder ("Week 2" in
     // "Week 20/...") is not in it.
-    let prefixChain: []str = [];
+    let prefixChain: mut []str = [];
     state.check("a folder name that is a prefix of another is not its parent",
         !folderChainTo(index, "Week 20/x.hznote", prefixChain) && prefixChain.length == 0);
     // A folder is found as well: the folders around it, not the folder itself.
-    let folderChain: []str = [];
+    let folderChain: mut []str = [];
     state.check("folderChainTo finds a nested folder", folderChainTo(index, "Week 2/Inner", folderChain));
     state.check("its chain is the folders around it",
         folderChain.length == 1 && folderChain[0] == "Week 2");
-    let topFolderChain: []str = [];
+    let topFolderChain: mut []str = [];
     state.check("a top-level folder has no folders around it",
         folderChainTo(index, "Week 10", topFolderChain) && topFolderChain.length == 0);
 
@@ -163,7 +163,7 @@ fn main(): int {
     // folders are all open, for every combination of open folders.
     let folders: []str = ["Week 2", "Week 2/Inner", "Week 10"];
     for (let mask = 0; mask < 8; mask++) {
-        let open: []str = [];
+        let open: mut []str = [];
         let bit = 1;
         for folder in folders {
             if (mask / bit) % 2 == 1 {
@@ -171,7 +171,7 @@ fn main(): int {
             }
             bit = bit * 2;
         }
-        let fast: []TreeRow = [];
+        let fast: mut []TreeRow = [];
         flattenTree(index, expandedSet(open), fast);
         state.checkStr(f"closed folders skipped (open set {mask})", rowsText(fast), rowsText(naiveRows(index, expandedSet(open))));
     }

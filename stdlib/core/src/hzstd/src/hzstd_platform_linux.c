@@ -21,11 +21,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <poll.h>
 #include <pthread.h>
-#include <spawn.h>
 #include <sys/syscall.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include "../include/hzstd_platform.h"
@@ -41,7 +38,6 @@
 #define GC_THREADS
 #include <gc/gc.h>
 
-extern char **environ;
 
 // ── Semaphore ────────────────────────────────────────────────────────────────
 //
@@ -627,6 +623,85 @@ bool hzstd_run_on_worker_thread(void (*fn)(void *arg), void *arg)
   }
   hzstd_destroy_semaphore(start.started);
   return ok;
+}
+
+// ── Signals (S6-7) ───────────────────────────────────────────────────────────
+//
+// SIGINT and SIGTERM are blocked in every thread of the process: the generated
+// `main` blocks them in the first thread, before any other exists, so every
+// thread created later inherits the mask (the collector's markers, libuv's
+// pool, C libraries' own threads). Otherwise the system hands the signal to a
+// thread that does not block it and its default action ends the process with
+// no cleanup. One hidden thread, not registered with the collector, waits for
+// them in sigwait and gives each to hzstd_signal_arrived. The runtime's own
+// signals (the collector's stop-the-world pair, the stall trace's, SIGSEGV,
+// SIGFPE, SIGBUS, SIGCHLD) are untouched.
+
+// The mask of the first thread before it blocked the two: the one a child
+// process starts with (it inherits the mask across exec).
+static sigset_t g_hzstd_startup_sigmask;
+
+void hzstd_signals_block(void)
+{
+  sigset_t block;
+  sigemptyset(&block);
+  sigaddset(&block, SIGINT);
+  sigaddset(&block, SIGTERM);
+  if (pthread_sigmask(SIG_BLOCK, &block, &g_hzstd_startup_sigmask) != 0) {
+    hzstd_trap_ccstr("Internal Runtime Error: could not block the signals Haze routes");
+  }
+}
+
+void hzstd_signals_restore_startup_mask(void)
+{
+  // sigprocmask is async-signal-safe and, in the single thread a fork leaves
+  // in the child, sets that thread's mask.
+  sigprocmask(SIG_SETMASK, &g_hzstd_startup_sigmask, NULL);
+}
+
+static void *hzstd_signal_thread(void *running)
+{
+  sigset_t wanted;
+  sigemptyset(&wanted);
+  sigaddset(&wanted, SIGINT);
+  sigaddset(&wanted, SIGTERM);
+  hzstd_trigger_semaphore((hzstd_semaphore_t *)running);
+  for (;;) {
+    int received = 0;
+    if (sigwait(&wanted, &received) != 0) {
+      hzstd_trap_ccstr("Internal Runtime Error: sigwait failed in the signal thread");
+    }
+    if (received != SIGINT && received != SIGTERM) {
+      hzstd_trap_ccstr("Internal Runtime Error: the signal thread took a signal it did not ask for");
+    }
+    hzstd_signal_arrived(received == SIGINT ? HZSTD_SIGNAL_INTERRUPT : HZSTD_SIGNAL_TERMINATE);
+  }
+  return NULL;
+}
+
+void hzstd_platform_signals_start(void)
+{
+  hzstd_semaphore_t *running = hzstd_create_semaphore();
+  if (running == NULL) {
+    hzstd_panic("Could not create the signal thread's start semaphore");
+  }
+  pthread_t thread;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  // The real pthread_create (not GC_pthread_create, which this file's
+  // GC_THREADS redirects it to): the thread runs no Haze code and touches no
+  // collected memory, so the collector must neither know it nor signal it.
+#pragma push_macro("pthread_create")
+#undef pthread_create
+  int rc = pthread_create(&thread, &attr, hzstd_signal_thread, running);
+#pragma pop_macro("pthread_create")
+  pthread_attr_destroy(&attr);
+  if (rc != 0) {
+    hzstd_panic("Could not start the signal thread");
+  }
+  hzstd_wait_for_semaphore(running);
+  hzstd_destroy_semaphore(running);
 }
 
 // ── Panic global state ────────────────────────────────────────────────────────
@@ -1516,592 +1591,3 @@ bool hzstd_get_cwd(char *buf, size_t buf_size)
   return getcwd(buf, buf_size) != NULL;
 }
 
-// ── Process spawn ─────────────────────────────────────────────────────────────
-
-// A NULL-terminated array of C strings for posix_spawn, in ONE malloc'd block:
-// the pointer array, then every string copied by its length and NUL-terminated.
-// (A str is pointer + length and is not NUL-terminated, so strdup() read past
-// it.) One allocation for the whole array instead of one per string plus the
-// array, released with a single free(). `first`, when given, becomes element 0
-// (the program, for argv).
-static inline char *process_copy_cstr(char **cursor, hzstd_str_t s)
-{
-  char *dst = *cursor;
-  if (s.length > 0) {
-    memcpy(dst, s.data, (size_t)s.length);
-  }
-  dst[s.length] = '\0';
-  *cursor = dst + s.length + 1;
-  return dst;
-}
-
-static char **process_cstr_block(const hzstd_str_t *first, hzstd_dynamic_array_t *arr)
-{
-  size_t count = hzstd_dynamic_array_size(arr);
-  hzstd_str_t *elems = (hzstd_str_t *)hzstd_dynamic_array_raw_buffer(arr);
-  size_t total = count + (first ? 1 : 0);
-  size_t bytes = sizeof(char *) * (total + 1);
-  if (first) {
-    bytes += (size_t)first->length + 1;
-  }
-  for (size_t i = 0; i < count; ++i) {
-    bytes += (size_t)elems[i].length + 1;
-  }
-  char **out = malloc(bytes);
-  if (!out) {
-    return NULL;
-  }
-  char *cursor = (char *)(out + total + 1);
-  size_t k = 0;
-  if (first) {
-    out[k++] = process_copy_cstr(&cursor, *first);
-  }
-  for (size_t i = 0; i < count; ++i) {
-    out[k++] = process_copy_cstr(&cursor, elems[i]);
-  }
-  out[k] = NULL;
-  return out;
-}
-
-// A child's whole output, read to the end into one GC block that the collector
-// does not scan (it is text), grown with GC_realloc -- which frees the old block
-// on the way, so a large output leaves no garbage behind. NUL-terminated,
-// because the Haze side reads it as a C string. A failed read keeps what was
-// read so far: NULL would be read as a C string and crash.
-typedef struct {
-  char *buf;
-  size_t len;
-  size_t cap;
-  bool open;
-} hzstd_output_t;
-
-static void hzstd_output_read(hzstd_output_t *o, int fd)
-{
-  if (o->len + 2048 > o->cap) {
-    o->cap *= 2;
-    o->buf = hzstd_heap_realloc(o->buf, o->cap + 1, "process output");
-  }
-  ssize_t r = read(fd, o->buf + o->len, o->cap - o->len);
-  if (r > 0) {
-    o->len += (size_t)r;
-  }
-  else if (r == 0 || errno != EINTR) {
-    o->open = false;
-  }
-}
-
-// Both of a child's streams, read while it runs, until both end: a pipe holds
-// 64 KiB, and a child with more to say on the stream read second blocked in
-// its write forever while the parent waited for its exit.
-static void read_both_fds_gc(int out_fd, int err_fd, char **out, hzstd_int_t *out_length, char **err, hzstd_int_t *err_length)
-{
-  hzstd_output_t o = { .buf = hzstd_heap_allocate_unscanned(4096 + 1, "process output"), .cap = 4096, .open = true };
-  hzstd_output_t e = { .buf = hzstd_heap_allocate_unscanned(4096 + 1, "process output"), .cap = 4096, .open = true };
-  while (o.open || e.open) {
-    struct pollfd fds[2] = {
-      { .fd = o.open ? out_fd : -1, .events = POLLIN },
-      { .fd = e.open ? err_fd : -1, .events = POLLIN },
-    };
-    if (poll(fds, 2, -1) < 0) {
-      if (errno == EINTR) {
-        continue;
-      }
-      break;
-    }
-    if (fds[0].revents != 0) {
-      hzstd_output_read(&o, out_fd);
-    }
-    if (fds[1].revents != 0) {
-      hzstd_output_read(&e, err_fd);
-    }
-  }
-  *out = o.buf;
-  *out_length = (hzstd_int_t)o.len;
-  *err = e.buf;
-  *err_length = (hzstd_int_t)e.len;
-}
-
-static inline char *process_build_error_message_gc(int err)
-{
-  char buf[256];
-  const char *msg = NULL;
-#if defined(__GLIBC__) && defined(_GNU_SOURCE)
-  msg = strerror_r(err, buf, sizeof(buf));
-#else
-  if (strerror_r(err, buf, sizeof(buf)) == 0) {
-    msg = buf;
-  }
-  else {
-    msg = "Unknown error";
-  }
-#endif
-  if (!msg) {
-    return NULL;
-  }
-  size_t len = strlen(msg);
-  char *gc = hzstd_allocate_unscanned(hzstd_make_heap_allocator(), len + 1, NULL);
-  if (gc) {
-    memcpy(gc, msg, len);
-    gc[len] = '\0';
-  }
-  return gc;
-}
-
-static inline void process_set_error_message(hzstd_process_result_t *out, int err)
-{
-  if (!out) {
-    return;
-  }
-  char *gc = process_build_error_message_gc(err);
-  if (gc) {
-    out->stderr_data = gc;
-    out->stderr_length = (hzstd_int_t)strlen(gc);
-  }
-}
-
-int hzstd_spawn_process(hzstd_str_t exe,
-                        hzstd_dynamic_array_t *argv,
-                        hzstd_dynamic_array_t *envp,
-                        hzstd_str_t cwd,
-                        bool inherit_stdio,
-                        hzstd_process_result_t *out)
-{
-  out->exit_code = -1;
-  // Empty: a spawn that fails leaves stdout untouched.
-  out->stdout_data = NULL;
-  out->stdout_length = 0;
-  out->stderr_data = NULL;
-  out->stderr_length = 0;
-
-  // The C strings posix_spawn needs, built before any pipe or spawn attribute
-  // exists so that running out of memory has nothing to clean up. argv and the
-  // environment are one malloc'd block each; the working directory is a
-  // scratch copy on the stack.
-  char **argv_c = process_cstr_block(&exe, argv);
-  char **envp_c = hzstd_dynamic_array_size(envp) > 0 ? process_cstr_block(NULL, envp) : NULL;
-  HZSTD_SCRATCH_CSTR(cwd_c, cwd);
-  if (!argv_c || (hzstd_dynamic_array_size(envp) > 0 && !envp_c) || !cwd_c) {
-    free(argv_c);
-    free(envp_c);
-    process_set_error_message(out, ENOMEM);
-    return ENOMEM;
-  }
-
-  posix_spawn_file_actions_t actions;
-  posix_spawnattr_t attrs;
-  posix_spawn_file_actions_init(&actions);
-  posix_spawnattr_init(&attrs);
-
-  int stdout_pipe[2] = { -1, -1 };
-  int stderr_pipe[2] = { -1, -1 };
-
-  if (!inherit_stdio) {
-    if (pipe(stdout_pipe) != 0) {
-      process_set_error_message(out, errno);
-      return errno;
-    }
-    if (pipe(stderr_pipe) != 0) {
-      close(stdout_pipe[0]);
-      close(stdout_pipe[1]);
-      process_set_error_message(out, errno);
-      return errno;
-    }
-    posix_spawn_file_actions_adddup2(&actions, stdout_pipe[1], STDOUT_FILENO);
-    posix_spawn_file_actions_adddup2(&actions, stderr_pipe[1], STDERR_FILENO);
-    posix_spawn_file_actions_addclose(&actions, stdout_pipe[0]);
-    posix_spawn_file_actions_addclose(&actions, stderr_pipe[0]);
-  }
-
-#ifdef __linux__
-  if (cwd.length > 0) {
-    posix_spawn_file_actions_addchdir_np(&actions, cwd_c);
-  }
-#endif
-
-  pid_t pid;
-  int rc = posix_spawnp(&pid, argv_c[0], &actions, &attrs, argv_c, envp_c ? envp_c : environ);
-
-  free(argv_c);
-  free(envp_c);
-  posix_spawn_file_actions_destroy(&actions);
-  posix_spawnattr_destroy(&attrs);
-
-  if (!inherit_stdio) {
-    close(stdout_pipe[1]);
-    close(stderr_pipe[1]);
-  }
-
-  if (rc != 0) {
-    process_set_error_message(out, rc);
-    return rc;
-  }
-
-  if (!inherit_stdio) {
-    read_both_fds_gc(stdout_pipe[0], stderr_pipe[0], &out->stdout_data, &out->stdout_length, &out->stderr_data, &out->stderr_length);
-    close(stdout_pipe[0]);
-    close(stderr_pipe[0]);
-  }
-
-  int status;
-  if (waitpid(pid, &status, 0) < 0) {
-    process_set_error_message(out, errno);
-    return errno;
-  }
-
-  out->exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-  return 0;
-}
-
-// ── Background process handle ────────────────────────────────────────────────
-
-typedef struct hzstd_process_t {
-  pid_t pid;
-  int stdin_fd; // write end, -1 once closed
-  int stdout_fd; // read end, non-blocking
-  int stderr_fd; // read end, non-blocking
-  bool exited;
-  int exit_code;
-} hzstd_process_t;
-
-static inline void process_set_nonblocking(int fd)
-{
-  int flags = fcntl(fd, F_GETFL, 0);
-  if (flags != -1) {
-    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-  }
-}
-
-static inline hzstd_process_output_t process_read_available_gc(int fd)
-{
-  hzstd_process_output_t output = { .data = NULL, .length = 0, .ended = false };
-  if (fd < 0) {
-    output.ended = true;
-    return output;
-  }
-
-  hzstd_allocator_t allocator = hzstd_make_heap_allocator();
-
-  char scratch[4096];
-  char *buf = NULL;
-  size_t cap = 0;
-  size_t len = 0;
-
-  for (;;) {
-    char *dst;
-    size_t avail;
-
-    if (buf) {
-      if (len == cap) {
-        cap *= 2;
-        buf = hzstd_heap_realloc(buf, cap, NULL);
-        if (!buf) {
-          hzstd_panic_fmt("realloc failed in process.read");
-        }
-      }
-
-      dst = buf + len;
-      avail = cap - len;
-    }
-    else {
-      dst = scratch + len;
-      avail = sizeof(scratch) - len;
-    }
-
-    ssize_t r = read(fd, dst, avail);
-
-    if (r > 0) {
-      len += (size_t)r;
-
-      // Overflowed the scratch buffer: allocate once and copy.
-      if (!buf && len == sizeof(scratch)) {
-        cap = sizeof(scratch) * 2;
-        buf = hzstd_allocate_unscanned(allocator, cap, NULL);
-        memcpy(buf, scratch, len);
-      }
-
-      continue;
-    }
-
-    if (r == 0) {
-      // The child closed its end: nothing more will come.
-      output.ended = true;
-      break;
-    }
-
-    if (errno == EAGAIN || errno == EWOULDBLOCK) {
-      break;
-    }
-
-    if (errno == EINTR) {
-      continue;
-    }
-
-    output.ended = true;
-    break;
-  }
-
-  if (!buf && len > 0) {
-    buf = hzstd_allocate_unscanned(allocator, len, NULL);
-    memcpy(buf, scratch, len);
-  }
-
-  output.data = buf;
-  output.length = (hzstd_int_t)len;
-  return output;
-}
-
-hzstd_process_spawn_result_t
-hzstd_process_spawn(hzstd_str_t exe, hzstd_dynamic_array_t *argv, hzstd_dynamic_array_t *envp, hzstd_str_t cwd)
-{
-  hzstd_process_spawn_result_t result = { .handle = NULL, .error_code = 0, .error_message = NULL };
-
-  // Built first, as in hzstd_spawn_process: one block each for argv and the
-  // environment, a scratch copy for the working directory.
-  char **argv_c = process_cstr_block(&exe, argv);
-  char **envp_c = hzstd_dynamic_array_size(envp) > 0 ? process_cstr_block(NULL, envp) : NULL;
-  HZSTD_SCRATCH_CSTR(cwd_c, cwd);
-  if (!argv_c || (hzstd_dynamic_array_size(envp) > 0 && !envp_c) || !cwd_c) {
-    free(argv_c);
-    free(envp_c);
-    result.error_code = ENOMEM;
-    result.error_message = process_build_error_message_gc(ENOMEM);
-    return result;
-  }
-
-  int stdin_pipe[2] = { -1, -1 };
-  int stdout_pipe[2] = { -1, -1 };
-  int stderr_pipe[2] = { -1, -1 };
-
-  if (pipe(stdin_pipe) != 0 || pipe(stdout_pipe) != 0 || pipe(stderr_pipe) != 0) {
-    free(argv_c);
-    free(envp_c);
-    result.error_code = errno;
-    result.error_message = process_build_error_message_gc(errno);
-    for (int i = 0; i < 2; ++i) {
-      if (stdin_pipe[i] >= 0) {
-        close(stdin_pipe[i]);
-      }
-      if (stdout_pipe[i] >= 0) {
-        close(stdout_pipe[i]);
-      }
-      if (stderr_pipe[i] >= 0) {
-        close(stderr_pipe[i]);
-      }
-    }
-    return result;
-  }
-
-  posix_spawn_file_actions_t actions;
-  posix_spawnattr_t attrs;
-  posix_spawn_file_actions_init(&actions);
-  posix_spawnattr_init(&attrs);
-
-  posix_spawn_file_actions_adddup2(&actions, stdin_pipe[0], STDIN_FILENO);
-  posix_spawn_file_actions_adddup2(&actions, stdout_pipe[1], STDOUT_FILENO);
-  posix_spawn_file_actions_adddup2(&actions, stderr_pipe[1], STDERR_FILENO);
-  posix_spawn_file_actions_addclose(&actions, stdin_pipe[1]);
-  posix_spawn_file_actions_addclose(&actions, stdout_pipe[0]);
-  posix_spawn_file_actions_addclose(&actions, stderr_pipe[0]);
-
-#ifdef __linux__
-  if (cwd.length > 0) {
-    posix_spawn_file_actions_addchdir_np(&actions, cwd_c);
-  }
-#endif
-
-  pid_t pid;
-  int rc = posix_spawnp(&pid, argv_c[0], &actions, &attrs, argv_c, envp_c ? envp_c : environ);
-
-  free(argv_c);
-  free(envp_c);
-  posix_spawn_file_actions_destroy(&actions);
-  posix_spawnattr_destroy(&attrs);
-
-  // The child ends are only needed by the child process.
-  close(stdin_pipe[0]);
-  close(stdout_pipe[1]);
-  close(stderr_pipe[1]);
-
-  if (rc != 0) {
-    close(stdin_pipe[1]);
-    close(stdout_pipe[0]);
-    close(stderr_pipe[0]);
-    result.error_code = rc;
-    result.error_message = process_build_error_message_gc(rc);
-    return result;
-  }
-
-  process_set_nonblocking(stdout_pipe[0]);
-  process_set_nonblocking(stderr_pipe[0]);
-
-  hzstd_process_t *proc = malloc(sizeof(hzstd_process_t));
-  proc->pid = pid;
-  proc->stdin_fd = stdin_pipe[1];
-  proc->stdout_fd = stdout_pipe[0];
-  proc->stderr_fd = stderr_pipe[0];
-  proc->exited = false;
-  proc->exit_code = -1;
-
-  result.handle = proc;
-  return result;
-}
-
-hzstd_process_output_t hzstd_process_read_stdout(void *proc)
-{
-  return process_read_available_gc(proc ? ((hzstd_process_t *)proc)->stdout_fd : -1);
-}
-
-hzstd_process_output_t hzstd_process_read_stderr(void *proc)
-{
-  return process_read_available_gc(proc ? ((hzstd_process_t *)proc)->stderr_fd : -1);
-}
-
-bool hzstd_process_write_stdin(void *proc_, const void *data, hzstd_int_t length)
-{
-  hzstd_process_t *proc = (hzstd_process_t *)proc_;
-  if (!proc || proc->stdin_fd < 0) {
-    return false;
-  }
-  size_t written = 0;
-  while (written < (size_t)length) {
-    ssize_t n = write(proc->stdin_fd, (const char *)data + written, (size_t)length - written);
-    if (n < 0) {
-      if (errno == EINTR) {
-        continue;
-      }
-      return false;
-    }
-    written += (size_t)n;
-  }
-  return true;
-}
-
-void hzstd_process_close_stdin(void *proc_)
-{
-  hzstd_process_t *proc = (hzstd_process_t *)proc_;
-  if (!proc || proc->stdin_fd < 0) {
-    return;
-  }
-  close(proc->stdin_fd);
-  proc->stdin_fd = -1;
-}
-
-bool hzstd_process_is_alive(void *proc_)
-{
-  hzstd_process_t *proc = (hzstd_process_t *)proc_;
-  if (!proc) {
-    return false;
-  }
-  if (proc->exited) {
-    return false;
-  }
-  int status;
-  pid_t r = waitpid(proc->pid, &status, WNOHANG);
-  if (r == 0) {
-    return true;
-  }
-  proc->exited = true;
-  if (r == proc->pid) {
-    proc->exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-  }
-  return false;
-}
-
-// Asks the child to stop (SIGTERM) and returns at once; reap it with
-// is_alive()/join() as usual. A child that already exited is left alone, so
-// a recycled pid is never signalled.
-void hzstd_process_kill(void *proc_)
-{
-  hzstd_process_t *proc = (hzstd_process_t *)proc_;
-  if (!proc || proc->exited || !hzstd_process_is_alive(proc_)) {
-    return;
-  }
-  kill(proc->pid, SIGTERM);
-}
-
-int hzstd_process_join(void *proc_)
-{
-  hzstd_process_t *proc = (hzstd_process_t *)proc_;
-  if (!proc) {
-    return -1;
-  }
-  if (!proc->exited) {
-    int status;
-    pid_t r = waitpid(proc->pid, &status, 0);
-    proc->exited = true;
-    proc->exit_code = (r == proc->pid && WIFEXITED(status)) ? WEXITSTATUS(status) : -1;
-  }
-  return proc->exit_code;
-}
-
-void hzstd_process_release(void *proc_)
-{
-  hzstd_process_t *proc = (hzstd_process_t *)proc_;
-  if (!proc) {
-    return;
-  }
-  if (proc->stdin_fd >= 0) {
-    close(proc->stdin_fd);
-  }
-  if (proc->stdout_fd >= 0) {
-    close(proc->stdout_fd);
-  }
-  if (proc->stderr_fd >= 0) {
-    close(proc->stderr_fd);
-  }
-  free(proc);
-}
-
-bool hzstd_process_get_memory_info(void *proc_, hzstd_process_memory_info_t *out)
-{
-  if (!proc_ || !out) {
-    return false;
-  }
-
-  hzstd_process_t *proc = proc_;
-
-  char path[64];
-  snprintf(path, sizeof(path), "/proc/%d/status", proc->pid);
-
-  FILE *f = fopen(path, "r");
-  if (!f) {
-    return false;
-  }
-
-  out->resident = INT64_MAX;
-  out->peak_resident = INT64_MAX;
-  out->committed = INT64_MAX;
-
-  int64_t resident = -1;
-  int64_t swap = -1;
-  bool got_peak = false;
-
-  char line[256];
-
-  while (fgets(line, sizeof(line), f)) {
-
-    if (resident < 0 && strncmp(line, "VmRSS:", 6) == 0) {
-      resident = strtoll(line + 6, NULL, 10) * 1024LL;
-      out->resident = resident;
-    }
-    else if (swap < 0 && strncmp(line, "VmSwap:", 7) == 0) {
-      swap = strtoll(line + 7, NULL, 10) * 1024LL;
-    }
-    else if (!got_peak && strncmp(line, "VmHWM:", 6) == 0) {
-      out->peak_resident = strtoll(line + 6, NULL, 10) * 1024LL;
-      got_peak = true;
-    }
-
-    if (resident >= 0 && swap >= 0 && got_peak) {
-      break;
-    }
-  }
-
-  fclose(f);
-
-  if (resident >= 0 && swap >= 0) {
-    out->committed = resident + swap;
-  }
-
-  return true;
-}

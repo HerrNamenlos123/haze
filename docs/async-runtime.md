@@ -195,10 +195,16 @@ hover shows (user, 2026-11-23).
   2026-11-17); plus `x.lock(() => { ... })`, `x.lockWhen(...)` and `x.waitUntil(...)` exactly as
   on a Mutex (C180, C182). Every container is waited on through those. The waiting operations of
   their own are the queue's only:
-* `Queue<T>` (stage 6), plain and atomic; `Queue<T>({ capacity })` is the ring buffer (a plain
-  `push` on a full queue panics). The atomic form adds `popFrontOrWait()` (the element, or `none`
-  once the queue is closed and empty; an optional, so it cannot be ignored, C419), `pushOrWait(x)`
-  (bounded: waits for room), `close()` and `isClosed()`. `close()` replaces `releaseWaiters()`
+* `Queue<T>` and `AtomicQueue<T>` (stage 6, `stdlib/core/src/queue.hz`; the names follow `Arena`
+  and `AtomicArena`): a first-in, first-out ring. Both have `push`, `popFront()` (the element, or
+  `none`; an element type that includes `none` is a compile error), `clear`, `length`, `isEmpty`
+  and `capacity`; `Queue<T>({ capacity })` is the ring buffer (a `push` on a full queue panics),
+  without a capacity it grows. `AtomicQueue<T>` crosses threads exactly when `T` does and adds
+  `popFrontOrWait()` (the element, or `none` once the queue is closed and empty; an optional, so it
+  cannot be ignored, C419), `pushOrWait(x)` (bounded: waits for room), `close()`, `isClosed()`,
+  `lock`, `lockWhen` and `waitUntil`; `length`, `isEmpty` and `isClosed` never suspend. A misuse
+  panic leaves the queue usable. `popFrontOrWait` and a bounded `pushOrWait` cannot wait inside the
+  queue's own lock regions (they panic, as `lockWhen` does). `close()` replaces `releaseWaiters()`
   (user, 2026-11-23, as Go, Rust, C#, Kotlin and Python 3.13 do it): no more elements will come;
   waiters get the rest, then `none`; a `push` after it panics, as does a task in `pushOrWait`;
   closing twice is harmless; a closed queue never opens again. Why: `releaseWaiters()` released
@@ -206,12 +212,12 @@ hover shows (user, 2026-11-23).
   them waited forever afterwards: a pool could not be ended without a sentinel per worker.
 
   ```haze
-  let jobs = atomic Queue<Job>();
+  let jobs = AtomicQueue<Job>();
   while let job = jobs.popFrontOrWait() { job.run(); }    // worker
   jobs.push(job);                                        // producer
   jobs.close();                     // workers drain, then get none
 
-  let frames = atomic Queue<Frame>({ capacity: 8 });
+  let frames = AtomicQueue<Frame>({ capacity: 8 });
   frames.pushOrWait(frame);         // waits while 8 are queued
   ```
 * Declarations: `atomic` structs and arrays (C170, C189), `unsafe` members (C172), `private` members
@@ -444,8 +450,8 @@ modules loaded with dlopen (hot reload) pay a call per variable.
   Windows uses a VEH with `SetThreadStackGuarantee` and `_resetstkoflw`
   (`hzstd_platform_win32.c` ~line 395).
 * **Background work today**: `hzstd_run_on_worker_thread` starts one new OS thread per job
-  (`hzstd_platform_linux.c` ~line 231). Users (image, base64, clipboard, filedialog, mip chains) set
-  an atomic `done` flag that Haze code polls once a frame (`image.decodeAsync().done()`).
+  (`hzstd_platform_linux.c` ~line 231). Users (image, base64, clipboard, filedialog, mip chains) go
+  through `hzstd_worker_job.h`, which suspends the calling task until the job is done (stage 6).
 * **App loop**: `stdlib/app/src/app.hz` `idle()` calls `sdl.waitEventTimeout(12 ms)`; the 12 ms
   ceiling exists only so non-SDL work (file watchers, timers) is noticed.
 * **Generated `main`**: `src/Codegen/CodeGenerator.ts` (~line 178) emits

@@ -8,7 +8,10 @@ from binfile import CacheFile, CacheFileOptions
 // written once they settle; a busy lock postpones the write without losing
 // it; a damaged file reads as defaults and is replaced by the next write; a
 // CacheFile's own write is not read back into it; and all of it across
-// processes too (this program again, started with "child").
+// processes too (this program again, started with "child"). The file calls
+// suspend: what changes while a write or a read is under way is kept, close()
+// waits for a write of another task, a failed write stays to be written, and
+// flush() with nothing to write takes no lock and allocates nothing.
 //
 // Run: scripts/run-stdlib-test.sh stdlib/binfile/tests/cachefile-tests.hz binfile crc32c
 
@@ -186,13 +189,14 @@ fn testOwnWriteNotReadBack(dir: str) {
     let path = f"{dir}/own.hzcache";
     let cache = CacheFile<State>(path, now());
     let fired: mut ref Box<int> = { value: 0 };
-    let watcher = rx.watch(() => rx.get(cache.data.blob), (value, old) => {
+    let queue: mut rx.WatchQueue<int> = rx.WatchQueue<int> {};
+    let watcher = rx.watchByQueue(queue, 0, () => rx.get(cache.data.blob), (value, old) => {
         fired.value = fired.value + 1;
-    }, { scheduler: (job: mut rx.WatchJob) => { job.run(); } });
+    });
     cache.data.count := 5;
     cache.flush();
     letWatchesSee();
-    check("its own write is not read back into it", fired.value == 0);
+    check("its own write is not read back into it", queue.isEmpty() && fired.value == 0);
     watcher.stop();
     cache.close();
 }
@@ -268,7 +272,7 @@ fn testOtherProcess(dir: str) {
     let path = f"{dir}/process.hzcache";
     let cache = CacheFile<State>(path, CacheFileOptions { settleSeconds: 10.0, maxDelaySeconds: 10.0 });
     cache.data.count := 42;
-    if let p = process.spawn((attempt { attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") }?! } else { sys.panic("The command line is not UTF-8 text") })[0], ["child", path, "from the child"]) {
+    if let p = process.spawn((attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") })[0], ["child", path, "from the child"]) {
         check("the child ended well", p.join() == 0);
     } else {
         check("child started", false);
@@ -282,8 +286,182 @@ fn testOtherProcess(dir: str) {
     back.close();
 }
 
+struct Large {
+    count: int = 0;
+    label: str = "";
+    payload: str = "";
+}
+
+fn filled(count: int): str {
+    let buffer = ByteBuffer(count);
+    for (let i = 0; i < count; i++) {
+        buffer.push("p");
+    }
+    buffer.commit();
+    return attempt { buffer.bytes().decodeText()?! } else { sys.panic("not text") };
+}
+
+// What the file holds as "<count> <label>".
+fn holds(path: str): str {
+    if let data = fs.readBinary(path) {
+        let file = binfile.read<binfile.CacheRecord<Large>, binfile.NoChunks>(binfile.cacheFormat(), data);
+        if file is binfile.File<binfile.CacheRecord<Large>, binfile.NoChunks> {
+            return f"{file.root.value.count} {file.root.value.label}";
+        }
+    }
+    return "<unreadable>";
+}
+
+// Written only by flushNow and close: flush() merely notices changes.
+fn byHand(): CacheFileOptions {
+    return CacheFileOptions { settleSeconds: 60.0, maxDelaySeconds: 60.0 };
+}
+
+fn writeInTask(cache: mut binfile.CacheFile<Large>, done: mut ref Box<bool>): Future<int> {
+    done.value = false;
+    return task.spawn(() => {
+        let ok = cache.flushNow();
+        done.value = true;
+        return ok ? 1 : 0;
+    });
+}
+
+fn testEditsDuringWrite(dir: str) {
+    let path = f"{dir}/during-write.hzcache";
+    let cache = CacheFile<Large>(path, byHand());
+    cache.data.payload := filled(4000000);
+    check("written", cache.flushNow());
+    let done: mut ref Box<bool> = { value: false };
+    let edits = 0;
+    let overlapped = 0;
+    let lost = 0;
+    for (let round = 0; round < 10; round++) {
+        cache.data.label := f"round {round}";
+        let writer = writeInTask(cache, done);
+        let during = 0;
+        while !done.value {
+            sys.yield();
+            if !done.value {
+                cache.data.count := rx.get(cache.data.count) + 1;
+                // Notices the change while the write is suspended.
+                cache.flush();
+                during = during + 1;
+            }
+        }
+        let joined = writer.join();
+        edits = edits + during;
+        if during > 0 { overlapped = overlapped + 1; }
+        cache.flushNow();
+        if holds(path) != f"{edits} round {round}" { lost = lost + 1; }
+    }
+    check("edits were made while every write was under way", overlapped == 10);
+    check("an edit noticed during a write reaches the file", lost == 0);
+    check("and none is overwritten here", rx.get(cache.data.count) == edits);
+    cache.close();
+}
+
+fn testEditsDuringReload(dir: str) {
+    let path = f"{dir}/during-reload.hzcache";
+    let cache = CacheFile<Large>(path, byHand());
+    cache.data.payload := filled(32000000);
+    check("written", cache.flushNow());
+    // Another writer of the file.
+    let other = CacheFile<Large>(path, byHand());
+    let overlapped = 0;
+    let lost = 0;
+    let taken = 0;
+    for (let round = 0; round < 6; round++) {
+        cache.flushNow();
+        other.data.label := f"other {round}";
+        other.flushNow();
+        time.sleep(0.15);
+        let before = rx.get(cache.data.count);
+        let poller = task.spawn(() => { fs.pollEvents(); return 0; });
+        // Past the stat: the read of the large file is under way, and what
+        // changed here before it has been collected.
+        time.sleep(0.001 * (1 + round % 3) as real);
+        let during = 0;
+        while !poller.isDone() {
+            if rx.get(cache.data.label) != f"other {round}" {
+                cache.data.count := rx.get(cache.data.count) + 1;
+                during = during + 1;
+            }
+            sys.yield();
+        }
+        let joined = poller.join();
+        if during > 0 { overlapped = overlapped + 1; }
+        if rx.get(cache.data.count) != before + during { lost = lost + 1; }
+        if rx.get(cache.data.label) == f"other {round}" { taken = taken + 1; }
+        cache.flushNow();
+        if holds(path) != f"{before + during} other {round}" { lost = lost + 1; }
+    }
+    check("edits were made while every read was under way", overlapped == 6);
+    check("the other writer's change was read every time", taken == 6);
+    check("an edit made during the read is not overwritten", lost == 0);
+    other.close();
+    cache.close();
+}
+
+fn testFailedWrite(dir: str) {
+    let path = f"{dir}/failed.hzcache";
+    let cache = CacheFile<Large>(path, byHand());
+    cache.data.count := 1;
+    check("written", cache.flushNow());
+    // A directory where the new content would be written.
+    fs.createDirectory(f"{path}.saving");
+    cache.data.count := 7;
+    check("a failed write says so", !cache.flushNow());
+    fs.removeEmptyDirectory(f"{path}.saving");
+    let other = CacheFile<Large>(path, byHand());
+    other.data.label := "between";
+    check("another writer in between", other.flushNow());
+    check("the next write succeeds", cache.flushNow());
+    check("and still has the change that failed", holds(path) == "7 between");
+    other.close();
+    cache.close();
+}
+
+fn testCloseDuringWrite(dir: str) {
+    let path = f"{dir}/close.hzcache";
+    let cache = CacheFile<Large>(path, byHand());
+    cache.data.payload := filled(4000000);
+    check("written", cache.flushNow());
+    let done: mut ref Box<bool> = { value: false };
+
+    cache.data.count := 1;
+    let writer = writeInTask(cache, done);
+    sys.yield();
+    check("the write is under way", !done.value);
+    // Nothing to write: no lock, no allocation, while another task writes.
+    check("an idle flush waits for nothing", sys.traceSuspensions(() => { cache.flush(); }).count == 0);
+    cache.close();
+    check("close returns after the write under way", done.value && holds(path) == "1 ");
+    let first = writer.join();
+
+    let again = CacheFile<Large>(path, byHand());
+    again.data.count := 2;
+    let second = writeInTask(again, done);
+    sys.yield();
+    again.data.count := 3;
+    again.close();
+    check("close writes what changed during the write under way", done.value && holds(path) == "3 ");
+    let joined = second.join();
+}
+
+fn testIdle(dir: str) {
+    let path = f"{dir}/idle.hzcache";
+    let cache = CacheFile<State>(path, now());
+    cache.data.count := 1;
+    cache.flush();
+    let points = sys.traceSuspensions(() => { cache.flush(); }).count;
+    let allocations = sys.traceAllocations(() => { cache.flush(); }).count;
+    check("an idle flush takes no lock", points == 0);
+    check("an idle flush allocates nothing", allocations == 0);
+    cache.close();
+}
+
 fn cleanUp(dir: str) {
-    let names: mut []str = ["deep", "merge", "own", "settle", "busy", "damaged", "process"];
+    let names: mut []str = ["deep", "merge", "own", "settle", "busy", "damaged", "process", "during-write", "during-reload", "failed", "close", "idle"];
     for name in names {
         fs.removeFile(f"{dir}/{name}.hzcache");
         fs.removeFile(f"{dir}/{name}.hzcache.lock");
@@ -306,6 +484,11 @@ fn main(): int {
     testBusyLock(dir);
     testDamaged(dir);
     testOtherProcess(dir);
+    testEditsDuringWrite(dir);
+    testEditsDuringReload(dir);
+    testFailedWrite(dir);
+    testCloseDuringWrite(dir);
+    testIdle(dir);
     cleanUp(dir);
     fmt.println(f"{checks} checks, {failures} failed");
     return failures > 0 ? 1 : 0;

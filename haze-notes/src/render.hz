@@ -123,10 +123,13 @@ ref struct ImageTextureCache {
 
     // Frees every texture -- the document they came from is gone. Nothing
     // drawn with one may still be waiting for its commit(). Loads still
-    // running are dropped; their workers finish and are never read.
+    // running are dropped; their workers finish, and what they make is let go.
     fn releaseAll() {
         for texture in this.textures.values {
             texture.release();
+        }
+        for load in this.loads.values {
+            load.drop();
         }
         this.textures.clear();
         this.failed.clear();
@@ -134,23 +137,69 @@ ref struct ImageTextureCache {
     }
 }
 
+// A decode on a task of its own. The frame code asks `decoded`, which the task
+// sets: joining a future suspends, and the canvas's draw function, where the
+// loads are asked after, cannot.
+ref struct ImageDecoding {
+    decoded: Result<image.Image, image.Error> | none = none;
+}
+
+fn startDecode(data: Bytes): mut ImageDecoding {
+    let decoding = ImageDecoding {};
+    task.spawn(() => {
+        decoding.decoded = image.decode(data);
+    }, { background: true });
+    return decoding;
+}
+
+// A texture made on a task of its own (the upload is done on that task, on this
+// thread).
+ref struct TextureUpload {
+    texture?: renderer.gfx.Texture;
+    // Nothing wants the texture any more.
+    dropped: bool = false;
+
+    mut fn drop() {
+        this.dropped = true;
+        if let texture = this.texture {
+            texture.release();
+            this.texture = none;
+        }
+    }
+}
+
+fn startUpload(gfx: mut renderer.gfx.Context, img: image.Image): mut TextureUpload {
+    let upload = TextureUpload {};
+    task.spawn(() => {
+        // stb_image returns straight alpha; premultiply=true converts it to
+        // the premultiplied form this renderer's textured-quad shader assumes.
+        let texture = gfx.createRGBATexture(img.pixels, img.width, img.height, true);
+        if upload.dropped {
+            texture.release();
+        } else {
+            upload.texture = texture;
+        }
+    }, { background: true });
+    return upload;
+}
+
 // One image on its way to the GPU: its PNG decoded, then its mip chain
 // built -- each on a worker thread, as each takes tens of ms per megapixel.
 // A step only ever starts one of them, or collects one that is done.
 ref struct ImageLoad {
-    decoding?: image.ImageDecode;
-    uploading?: mut renderer.gfx.PendingTexture;
+    decoding?: mut ImageDecoding;
+    uploading?: mut TextureUpload;
     texture?: renderer.gfx.Texture;
     failed: bool = false;
 
     fn constructor(png: Bytes): mut ImageLoad {
-        return ImageLoad { decoding: image.decodeAsync(png) };
+        return ImageLoad { decoding: startDecode(png) };
     }
 
     // Moves the load along. True once it has its texture, or has failed.
     mut fn step(gfx: mut renderer.gfx.Context): bool {
         if let pending = this.uploading {
-            if let texture = pending.poll() {
+            if let texture = pending.texture {
                 this.texture = texture;
                 this.uploading = none;
                 return true;
@@ -158,15 +207,13 @@ ref struct ImageLoad {
             return false;
         }
         if let decode = this.decoding {
-            if !decode.done() {
+            let decoded = decode.decoded;
+            if decoded is none {
                 return false;
             }
             this.decoding = none;
-            if let img = decode.result() {
-                // stb_image returns straight alpha; premultiply=true converts
-                // it to the premultiplied form this renderer's textured-quad
-                // shader assumes.
-                this.uploading = gfx.createRGBATextureAsync(img.pixels, img.width, img.height, true);
+            if let img = decoded {
+                this.uploading = startUpload(gfx, img);
                 return false;
             }
             this.failed = true;
@@ -174,23 +221,33 @@ ref struct ImageLoad {
         }
         return true;
     }
+
+    // Lets go of a load whose result is not wanted any more.
+    mut fn drop() {
+        if let pending = this.uploading {
+            pending.drop();
+        }
+    }
 }
 
 // The paper's JPEG, decoding since startPaperDecode (main(), before the
 // window and the GPU exist) until the first PaperTexture takes it.
-let earlyPaperDecode: image.ImageDecode | none = none;
+let earlyPaperDecode: mut ImageDecoding | none = none;
 
 // Starts decoding the paper on worker threads, so the first page is drawn on
 // it as soon as there is a GPU to upload it to, not ~150 ms after.
 fn startPaperDecode() {
-    earlyPaperDecode = image.decodeAsync(embed.binary("resources/paper-texture.jpg"));
+    earlyPaperDecode = startDecode(embed.binary("resources/paper-texture.jpg"));
+    // The task runs up to its wait for the worker: the decode is under way
+    // before the window and the GPU come up.
+    sys.yield();
 }
 
 // The web app's paper texture, which every page is drawn on.
 ref struct PaperTexture {
     texture?: renderer.gfx.Texture;
-    decoding?: image.ImageDecode;
-    uploading?: mut renderer.gfx.PendingTexture;
+    decoding?: mut ImageDecoding;
+    uploading?: mut TextureUpload;
     // It did not decode: pages are plain white instead.
     failed: bool = false;
 
@@ -210,7 +267,7 @@ ref struct PaperTexture {
             return;
         }
         if let pending = this.uploading {
-            if let texture = pending.poll() {
+            if let texture = pending.texture {
                 this.texture = texture;
                 this.uploading = none;
             }
@@ -222,17 +279,18 @@ ref struct PaperTexture {
                 this.decoding = early;
                 earlyPaperDecode = none;
             } else {
-                this.decoding = image.decodeAsync(embed.binary("resources/paper-texture.jpg"));
+                this.decoding = startDecode(embed.binary("resources/paper-texture.jpg"));
                 return;
             }
         }
         if let decode = this.decoding {
-            if !decode.done() {
+            let decoded = decode.decoded;
+            if decoded is none {
                 return;
             }
             this.decoding = none;
-            if let img = decode.result() {
-                this.uploading = gfx.createRGBATextureAsync(img.pixels, img.width, img.height, true);
+            if let img = decoded {
+                this.uploading = startUpload(gfx, img);
             } else {
                 fmt.println("Paper texture: failed to decode");
                 this.failed = true;

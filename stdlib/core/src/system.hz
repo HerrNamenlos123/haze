@@ -17,7 +17,7 @@ namespace ffi {
         got: int;
         status: int;
     };
-    extern C noemit fn hzstd_stdin_read(dest: cptr, count: int): int :: final;
+    extern C noemit fn hzstd_stdin_read(dest: cptr, count: int): int :: final, context;
 
     extern C noemit struct hzstd_alloc_stats_t {
         count: int;
@@ -35,7 +35,7 @@ namespace ffi {
     // Exported: sys.Mutex's generic methods close condition windows with it.
     export extern C noemit fn hzstd_suspension_window_close(ctx: cptr, window: int): hzstd_suspension_stats_t :: final;
     extern C noemit fn hzstd_stdin_position(): int :: final;
-    extern C noemit fn hzstd_stdin_read_line_part(dest: cptr, room: int): hzstd_stdin_line_part_t :: final;
+    extern C noemit fn hzstd_stdin_read_line_part(dest: cptr, room: int): hzstd_stdin_line_part_t :: final, context;
 }
 
 namespace sys {
@@ -410,10 +410,14 @@ namespace sys {
         return Result<str | none, TextError>.Ok(none);
     }
 
-    // The process's standard input. Reads block until the data is there.
-    // All reads share one buffer, so they can be mixed (a line telling how
-    // many bytes follow, then exactly those bytes). Bytes come as they are;
-    // a text read decodes them like Bytes.decodeText().
+    // The process's standard input. A read suspends the calling task until the
+    // data is there, other tasks of the thread run meanwhile; what a read
+    // had already taken when its task is killed is lost, the rest stays for
+    // the next read. On a pipe, a socket or a terminal one task of the process
+    // reads at a time, the others in the order they asked. All reads share one
+    // buffer, so they can be mixed (a line telling how many bytes follow, then
+    // exactly those bytes). Bytes come as they are; a text read decodes them
+    // like Bytes.decodeText().
     export struct InputPipe {
         fn constructor() {
             return InputPipe {};

@@ -221,12 +221,14 @@ namespace traverse {
     // named struct (a union written out, an array) gets its pretty name.
     export fn typeName<T>(): str {
         let pretty = T.prettyName;
-        let start = 0;
-        if pretty.startsWith("ref ") {
-            start = 4;
+        // `mut` is the right to change the value, not part of the type's name:
+        // files written with and without it name the same types.
+        let start = pretty.startsWith("mut ") ? 4 : 0;
+        if pretty.startsWith("mut ref ") || pretty.startsWith("ref ") {
+            start += 4;
         }
-        else if pretty.startsWith("stackref ") {
-            start = 9;
+        else if pretty.startsWith("mut stackref ") || pretty.startsWith("stackref ") {
+            start += 9;
         }
         let depth = 0;
         let lastDot = -1;

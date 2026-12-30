@@ -40,10 +40,10 @@ fn fixtureDir(): str {
 }
 
 fn sampleDocument(): DocumentFile {
-    let points: []Point = [Point { x: 10.0, y: 10.0, pressure: 0.5 }, Point { x: 20.0, y: 15.0, pressure: 0.5 }, Point { x: 30.0, y: 12.0, pressure: 0.5 }];
-    let first: []Shape = [LineShape { variant: "Line", points: points, penColor: "#000000", penThickness: 1.0 }];
-    let second: []Shape = [];
-    let pages: []Page = [Page { shapes: first }, Page { shapes: second }];
+    let points: mut []Point = [Point { x: 10.0, y: 10.0, pressure: 0.5 }, Point { x: 20.0, y: 15.0, pressure: 0.5 }, Point { x: 30.0, y: 12.0, pressure: 0.5 }];
+    let first: mut []mut Shape = [LineShape { variant: "Line", points: points, penColor: "#000000", penThickness: 1.0 }];
+    let second: mut []mut Shape = [];
+    let pages: mut []mut Page = [Page { shapes: first }, Page { shapes: second }];
     return DocumentFile {
         data: DocumentBody {
             pageColor: "#ffffff",
@@ -59,7 +59,7 @@ fn sampleDocument(): DocumentFile {
 
 // Loads `path` the way the editor does; "note", "not a note" (the file is
 // not one at all) or "damaged" (it is a note, but one that cannot be read).
-fn outcomeOf(load: DocumentLoad): str {
+fn outcomeOf(load: mut DocumentLoad): str {
     load.step(time.now() + 10.0);
     if !load.failed && load.doc {
         return "note";

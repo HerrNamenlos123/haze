@@ -101,6 +101,16 @@ namespace shapes2 {
     export ref struct Root { title: str; }
 }
 
+namespace changeable {
+    // shapes1 with shapes that may be changed: the right to change a value is
+    // no part of its name in a file.
+    export ref struct Circle { r: real; }
+    export ref struct Square { side: real; }
+    export type Shape = Circle | Square;
+    export ref struct Item { shape: mut Shape; }
+    export ref struct Root { title: str; }
+}
+
 fn v1Items(): []v1.Item {
     let dots: mut []v1.Dot = [];
     for (let i = 0; i < 100; i++) {
@@ -192,6 +202,32 @@ fn testVersions() {
     }
 }
 
+// `mut` changes neither what a file says nor what can read it: files written
+// before a type's fields became `mut` stay readable, and the other way round.
+fn testMutability() {
+    check("the name of a type", traverse.typeName<shapes1.Circle>() == "Circle");
+    check("the name of a type that may be changed", traverse.typeName<mut shapes1.Circle>() == "Circle");
+
+    let fixedItems: []shapes1.Item = [shapes1.Item { shape: shapes1.Circle { r: 2.5 } }];
+    let fixedFile = binfile.write<shapes1.Root, shapes1.Item>(testFormat(), shapes1.Root { title: "t" }, fixedItems);
+    let mutItems: []changeable.Item = [changeable.Item { shape: changeable.Circle { r: 2.5 } }];
+    let mutFile = binfile.write<changeable.Root, changeable.Item>(testFormat(), changeable.Root { title: "t" }, mutItems);
+    check("the same file with and without mut", fixedFile == mutFile);
+
+    let asMut = binfile.read<changeable.Root, changeable.Item>(testFormat(), fixedFile);
+    if asMut is binfile.Error {
+        check(f"a file without mut reads into mut: {asMut.describe()}", false);
+    } else {
+        check("a file without mut reads into mut", asMut.chunks[0].shape is mut changeable.Circle);
+    }
+    let asFixed = binfile.read<shapes1.Root, shapes1.Item>(testFormat(), mutFile);
+    if asFixed is binfile.Error {
+        check(f"a file with mut reads without it: {asFixed.describe()}", false);
+    } else {
+        check("a file with mut reads without it", asFixed.chunks[0].shape is shapes1.Circle);
+    }
+}
+
 // How many plain copies reading `data` as R and C takes.
 fn plainCopiesReading<R, C>(data: Bytes): int {
     binfile.resetPlainCopies();
@@ -214,6 +250,7 @@ fn testFormatsAndViews() {
 fn main(): int {
     testVersions();
     testFormatsAndViews();
+    testMutability();
     fmt.println(f"{checks} checks, {failures} failed");
     return failures > 0 ? 1 : 0;
 }

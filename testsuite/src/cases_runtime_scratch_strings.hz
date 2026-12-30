@@ -21,12 +21,12 @@ namespace cases_runtime_scratch_strings {
     export fn register(s: mut testsuite.Suite) {
 
         // Upper bounds, so that removing more allocations later does not fail
-        // the test. What is left is the data a call returns. Copy options are
+        // the test. What is left is the record of the suspended call and the data a call returns. Copy options are
         // plain values (they used to be heap objects, twice: the caller's
         // CopyOptions and the wrapper's ffi struct), so the literal a caller
         // writes inline allocates nothing either.
         s.runExitCode(
-            "runtime strings: filesystem calls do not copy their path to the GC heap",
+            "runtime strings: a filesystem call allocates its record and nothing for its path",
             """
 fn workDir(): str {
     let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
@@ -46,10 +46,11 @@ fn main(): int {
     let reads = sys.traceAllocations(() => { let t = fs.readText(path); }).count;
     let fails = sys.traceAllocations(() => { let m = fs.readText(missing); }).count;
     let copies = sys.traceAllocations(() => { let c = fs.copyFile(path, copyTo, { overwrite: true }); }).count;
-    assert(writes == 0, f"writeText allocated {writes}");
-    assert(reads <= 1, f"readText allocated {reads} (only the contents may be)");
-    assert(fails == 0, f"a failing readText allocated {fails}");
-    assert(copies == 0, f"copyFile allocated {copies}");
+    // The record is freed when the call returns.
+    assert(writes <= 1, f"writeText allocated {writes}");
+    assert(reads <= 2, f"readText allocated {reads} (the record and the contents)");
+    assert(fails <= 1, f"a failing readText allocated {fails}");
+    assert(copies <= 1, f"copyFile allocated {copies}");
     if let text = fs.readText(copyTo) {
         assert(text == "hello", "copied contents");
     }

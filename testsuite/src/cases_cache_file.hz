@@ -50,6 +50,34 @@ fn cachePath(name: str): str {
     return f"/tmp/{name}";
 }
 
+fn textOf(path: str): str {
+    if let text = fs.readText(path) {
+        return text;
+    }
+    return "<unreadable>";
+}
+
+fn filled(byte: str, count: int): str {
+    let buffer = ByteBuffer(count);
+    for (let i = 0; i < count; i++) {
+        buffer.push(byte);
+    }
+    buffer.commit();
+    return attempt { buffer.bytes().decodeText()?! } else { sys.panic("not text") };
+}
+
+// What the file at `path` holds: "n <n>, <entries> list entries, <bytes of
+// the first> bytes", or why it cannot be read.
+fn holds(path: str): str {
+    let parsed = json.parse<Cache>(textOf(path));
+    if !parsed {
+        return "<not a Cache>";
+    }
+    let cache: Cache = parsed;
+    let first = cache.list.length > 0 ? cache.list[0].length : 0;
+    return f"n {cache.n}, {cache.list.length} list entries, {first} bytes";
+}
+
 // What an app.App host does every frame, spread out enough that the watch's
 // 0.1s poll interval has passed.
 fn nextFrame(cache: json.CacheFile<Cache>) {
@@ -57,6 +85,34 @@ fn nextFrame(cache: json.CacheFile<Cache>) {
     time.sleep(0.15);
     fs.pollEvents();
 }
+""";
+    }
+
+    // C helpers. A named pipe in place of a file: whoever writes it waits until
+    // a plain C thread opens the other end 200 ms later, so that write is
+    // certainly still suspended when the test acts.
+    fn cPrelude(): str {
+        return """
+__c__("#include <pthread.h>");
+__c__("#include <fcntl.h>");
+__c__("#include <unistd.h>");
+__c__("#include <stdio.h>");
+__c__("#include <sys/stat.h>");
+__c__("static char fifo_path[1024]; static pthread_t fifo_thread; static void c_name(hzstd_str_t p, char *out) { memcpy(out, p.data, (size_t)p.length); out[p.length] = 0; }");
+__c__("static void *fifo_reader(void *u) { usleep(200000); int fd = open(fifo_path, O_RDONLY); static char b[65536]; while (read(fd, b, sizeof(b)) > 0) {} close(fd); return u; }");
+__c__("static void make_fifo(hzstd_str_t p) { c_name(p, fifo_path); unlink(fifo_path); mkfifo(fifo_path, 0600); }");
+__c__("static void start_reader(void) { pthread_create(&fifo_thread, 0, fifo_reader, 0); }");
+__c__("static void join_fifo(void) { pthread_join(fifo_thread, 0); }");
+__c__("static void replace_now(hzstd_str_t p, hzstd_str_t text) { char n[1024]; c_name(p, n); unlink(n); FILE *f = fopen(n, \\"w\\"); fwrite(text.data, 1, (size_t)text.length, f); fclose(f); }");
+extern C fn make_fifo(path: str): void :: final;
+extern C fn start_reader(): void :: final;
+extern C fn join_fifo(): void :: final;
+__c__("static void grow(hzstd_str_t p, hzstd_int_t size) { char n[1024]; c_name(p, n); if (truncate(n, size) != 0) { _exit(3); } }");
+// Makes the file `size` bytes long.
+extern C fn grow(path: str, size: int): void :: final;
+// Replaces the file without suspending, as another program does between two
+// steps of this one.
+extern C fn replace_now(path: str, text: str): void :: final;
 """;
     }
 
@@ -148,6 +204,247 @@ before: 0 0 0
 after: 2 7 5
 untouched: true
 {"list":["x","y","z"],"n":5,"inner":{"k":8}}
+""");
+
+        s.run(
+            "CacheFile: flush writes outside the computed; idle it takes no lock and allocates nothing; failed writes",
+            cachePrelude() + """
+fn main(): int {
+    let path = cachePath("cachefile_flush.json");
+    fs.writeText(path, \"\"\"{ "list": [], "n": 0, "inner": { "k": 0 } }\"\"\");
+    let cache = json.CacheFile<Cache>(path);
+    cache.flush();
+    fmt.println(f"the first flush writes: {textOf(path)}");
+    // A lock region is a suspension point, so none counted is none taken.
+    let points = sys.traceSuspensions(() => { cache.flush(); }).count;
+    let allocations = sys.traceAllocations(() => { cache.flush(); }).count;
+    fmt.println(f"idle: {points} suspensions, {allocations} allocations");
+    cache.data.n := 1;
+    cache.flush();
+    fmt.println(f"changed: {textOf(path)}");
+
+    // Another program's write, read back, is no change of this process's.
+    fs.writeText(path, \"\"\"{"list":["x"],"n":5,"inner":{"k":7}}\"\"\");
+    time.sleep(0.15);
+    fs.pollEvents();
+    fmt.println(f"reloaded: {cache.data.n}, then {sys.traceSuspensions(() => { cache.flush(); }).count} suspensions in flush");
+
+    // A directory where the file was: writing fails.
+    fs.removeFile(path);
+    fs.createDirectory(path);
+    cache.data.n := 6;
+    let message = attempt { cache.flush(); "no panic" } recover e { e.message };
+    fmt.println(f"panic text: {message == f\"Cache file at '{path}' could not be written to\"}");
+    fmt.println(f"not tried again while unchanged: {sys.traceSuspensions(() => { cache.flush(); }).count}");
+    fs.removeEmptyDirectory(path);
+    cache.data.n := 7;
+    cache.flush();
+    fmt.println(f"and the lock still works: {textOf(path)}");
+    cache.close();
+    cache.close();
+
+    let quietPath = cachePath("cachefile_flush_quiet.json");
+    fs.writeText(quietPath, "{}");
+    let quiet = json.CacheFile<Cache>(quietPath, { panicOnFailure: false });
+    quiet.flush();
+    fs.removeFile(quietPath);
+    fs.createDirectory(quietPath);
+    quiet.data.n := 1;
+    quiet.flush();
+    fmt.println(f"quiet: not tried again while unchanged: {sys.traceSuspensions(() => { quiet.flush(); }).count}");
+    fs.removeEmptyDirectory(quietPath);
+    quiet.data.n := 2;
+    quiet.close();
+    fmt.println(f"quiet: close writes the next change: {textOf(quietPath)}");
+    return 0;
+}
+""",
+            """
+the first flush writes: {"list":[],"n":0,"inner":{"k":0}}
+idle: 0 suspensions, 0 allocations
+changed: {"list":[],"n":1,"inner":{"k":0}}
+reloaded: 5, then 0 suspensions in flush
+panic text: true
+not tried again while unchanged: 0
+and the lock still works: {"list":["x"],"n":7,"inner":{"k":7}}
+quiet: not tried again while unchanged: 0
+quiet: close writes the next change: {"list":[],"n":2,"inner":{"k":0}}
+""");
+
+        s.run(
+            "CacheFile: writes and close overlapping a flush, and pollEvents while a large file is written",
+            cachePrelude() + """
+fn flushInTask(cache: json.CacheFile<Cache>, done: mut ref Box<bool>): Future<int> {
+    done.value = false;
+    return task.spawn(() => {
+        cache.flush();
+        done.value = true;
+        return 0;
+    });
+}
+
+fn main(): int {
+    let path = cachePath("cachefile_overlap.json");
+    fs.writeText(path, "{}");
+    let cache = json.CacheFile<Cache>(path);
+    cache.data.list.push(filled("x", 4000000));
+    cache.flush();
+    let done: mut ref Box<bool> = { value: false };
+
+    cache.data.n := 1;
+    let first = flushInTask(cache, done);
+    sys.yield();
+    fmt.println(f"flush in flight: {!done.value}");
+    cache.data.n := 2;
+    let r1 = first.join();
+    fmt.println(f"after that flush: {holds(path)}");
+    cache.flush();
+    fmt.println(f"after the next: {holds(path)}");
+
+    // close() with nothing new to write still waits for the write in flight.
+    cache.data.n := 3;
+    let second = flushInTask(cache, done);
+    sys.yield();
+    fmt.println(f"flush in flight: {!done.value}");
+    cache.close();
+    fmt.println(f"close returned after it: {done.value}, {holds(path)}");
+    let r2 = second.join();
+
+    // And with a change made meanwhile it writes that one too.
+    cache.data.n := 4;
+    let third = flushInTask(cache, done);
+    sys.yield();
+    cache.data.n := 5;
+    cache.close();
+    fmt.println(f"close with a change during the flush: {done.value}, {holds(path)}");
+    let r3 = third.join();
+
+    // One task writes the large file over and over while this one delivers
+    // the watch events: a reload never sees half a file.
+    let big = cachePath("cachefile_overlap_poll.json");
+    fs.writeText(big, "{}");
+    let polled = json.CacheFile<Cache>(big);
+    polled.data.list.push(filled("y", 4000000));
+    let writer = task.spawn(() => {
+        let start = time.now();
+        let i = 0;
+        while time.now() - start < 1.5 {
+            i = i + 1;
+            polled.data.n := i;
+            polled.flush();
+        }
+        return i;
+    });
+    while !writer.isDone() {
+        fs.pollEvents();
+        sys.yield();
+    }
+    let joined = writer.join();
+    if joined is TaskError {
+        return 1;
+    }
+    let writes: int = joined;
+    fmt.println(f"unchanged: {polled.data.n == writes}, file complete: {holds(big) == f\"n {writes}, 1 list entries, 4000000 bytes\"}");
+    polled.close();
+    return 0;
+}
+""",
+            """
+flush in flight: true
+after that flush: n 1, 1 list entries, 4000000 bytes
+after the next: n 2, 1 list entries, 4000000 bytes
+flush in flight: true
+close returned after it: true, n 3, 1 list entries, 4000000 bytes
+close with a change during the flush: true, n 5, 1 list entries, 4000000 bytes
+unchanged: true, file complete: true
+""");
+
+        s.run(
+            "CacheFile: a watch event that gets the lock after close does nothing",
+            cachePrelude() + cPrelude() + """
+fn main(): int {
+    let path = cachePath("cachefile_late_event.json");
+    // A run killed halfway leaves its pipe here, and opening that waits forever.
+    fs.removeFile(path);
+    fs.writeText(path, "{}");
+    let cache = json.CacheFile<Cache>(path);
+    cache.data.n := 1;
+    cache.flush();
+    time.sleep(0.15);
+    fs.pollEvents();
+
+    cache.data.n := 2;
+    make_fifo(path);
+    start_reader();
+    let writer = task.spawn(() => { cache.flush(); return 0; });
+    // The watch is due again and the write still waits for the reader.
+    time.sleep(0.15);
+    // Runs once close() waits for the lock, so its event queues behind it.
+    let poller = task.spawn(() => { fs.pollEvents(); return 0; });
+    cache.close();
+    replace_now(path, \"\"\"{"list":["external"],"n":99,"inner":{"k":0}}\"\"\");
+    let p = poller.join();
+    let w = writer.join();
+    join_fifo();
+    fmt.println(f"after close: n {cache.data.n}, {cache.data.list.length} list entries");
+    return 0;
+}
+""",
+            "after close: n 2, 0 list entries");
+
+        s.run(
+            "fs.pollEvents: a watch removed while its file is being looked at does not call back",
+            cachePrelude() + cPrelude() + """
+// Changes the watched file, lets a task poll it and removes the watch while
+// that poll is suspended in the stat.
+fn duringStat(remove: bool): int {
+    let path = cachePath(f"poll_stat_{remove}.txt");
+    fs.writeText(path, "a");
+    let calls: mut ref Box<int> = { value: 0 };
+    let handle = fs.watch(path, (event: fs.FileChangeEvent): void => { calls.value = calls.value + 1; }, { interval: 0.01 });
+    fs.writeText(path, "bb");
+    time.sleep(0.05);
+    let poller = task.spawn(() => { fs.pollEvents(); return 0; });
+    sys.yield();
+    if remove {
+        fs.unwatch(handle);
+    }
+    let p = poller.join();
+    fs.unwatch(handle);
+    return calls.value;
+}
+
+// The same while the poll is suspended reading the changed content: the stat
+// takes microseconds, reading 64 MB many milliseconds.
+fn duringRead(remove: bool): int {
+    let path = cachePath(f"poll_read_{remove}.bin");
+    fs.writeText(path, "a");
+    let calls: mut ref Box<int> = { value: 0 };
+    let handle = fs.watch(path, (event: fs.FileChangeEvent): void => { calls.value = calls.value + 1; }, { interval: 0.01, strategy: fs.WatchStrategy.DiffContent });
+    grow(path, 64000000);
+    time.sleep(0.05);
+    let poller = task.spawn(() => { fs.pollEvents(); return 0; });
+    time.sleep(0.003);
+    if poller.isDone() {
+        fmt.println("the poll was over already");
+    }
+    if remove {
+        fs.unwatch(handle);
+    }
+    let p = poller.join();
+    fs.unwatch(handle);
+    return calls.value;
+}
+
+fn main(): int {
+    fmt.println(f"during the stat: kept {duringStat(false)}, removed {duringStat(true)}");
+    fmt.println(f"during the read: kept {duringRead(false)}, removed {duringRead(true)}");
+    return 0;
+}
+""",
+            """
+during the stat: kept 1, removed 0
+during the read: kept 1, removed 0
 """);
 
         s.run(

@@ -1,13 +1,11 @@
 // Regression coverage for the reactive core under a recovered panic
 // (hzstd_reactive_state_t, hzstd_reactive_restore_state).
 //
-// A panic longjmps out of every computed being evaluated and every write
-// being delivered between the panic site and the `attempt` that recovers it,
-// skipping the code that would have put the core's evaluation state back.
-// Before every recovery frame saved and restored that state, a recovered
-// panic left the cut-short computed "current" (every later read became its
-// dependency), clean with its stale value, and -- from a sync watcher -- the
-// delivery flag set, so no watcher anywhere was notified again. The nested
+// A panic longjmps out of every computed being evaluated between the panic
+// site and the `attempt` that recovers it, skipping the code that would have
+// put the core's evaluation state back. Before every recovery frame saved and
+// restored that state, a recovered panic left the cut-short computed "current"
+// (every later read became its dependency), clean with its stale value. The nested
 // case pins down that restoring does not break propagation instead: a
 // computed marked dirty without its dependents would stop every later write
 // from reaching them.
@@ -21,7 +19,7 @@ namespace cases_panic_recovery_reactive {
     export fn register(s: mut testsuite.Suite) {
 
         s.run(
-            "a recovered panic restores the reactive core: cut-short computeds, tracking, write delivery",
+            "a recovered panic restores the reactive core: cut-short computeds, tracking, watchers",
             """ref struct Checks {
     checks: int = 0;
     failures: int = 0;
@@ -37,8 +35,15 @@ namespace cases_panic_recovery_reactive {
 
 fn main(): int {
     let state = Checks {};
-    let sync: (job: mut rx.WatchJob) => none = (job: mut rx.WatchJob): none => {
-        job.run();
+    let queue: mut rx.WatchQueue<int> = rx.WatchQueue<int> {};
+    let runJobs = () => {
+        while true {
+            let next = queue.pop();
+            if next is none {
+                return;
+            }
+            next.job.run();
+        }
     };
 
     // ── a computed cut short by a panic, caught outside any computed ────
@@ -95,33 +100,90 @@ fn main(): int {
     p := 3;
     state.check("nested: a write to the inner's source reaches the outer", rx.get(outer) == 203);
 
-    // ── a sync watcher panicking inside the write that triggered it ─────
+    // ── a watcher's callback panicking, recovered by the queue's owner ──
     let s = rx.reactive<int>(0);
     let sCalls: mut ref Box<int> = { value: 0 };
-    let ws = rx.watch(() => s, (v, old) => {
+    let ws = rx.watchByQueue(queue, 0, () => s, (v, old) => {
         sCalls.value++;
         if v == 1 {
             sys.panic("boom in watcher");
         }
-    }, { scheduler: sync });
+    });
     let t = rx.reactive<int>(0);
     let tCalls: mut ref Box<int> = { value: 0 };
-    let wt = rx.watch(() => t, (v, old) => {
+    let wt = rx.watchByQueue(queue, 0, () => t, (v, old) => {
         tCalls.value++;
-    }, { scheduler: sync });
+    });
     let caughtWatcher: mut ref Box<bool> = { value: false };
+    s := 1;
     attempt {
-        s := 1;
+        runJobs();
     } recover e {
         caughtWatcher.value = true;
     };
     state.check("watcher: the panic was caught", caughtWatcher.value);
-    // The write it interrupted must not leave every later write unable to
-    // notify anyone.
+    // The job it cut short must not leave later writes unable to reach anyone.
     t := 1;
-    state.check("watcher: a later write still notifies its watcher", tCalls.value == 1);
+    runJobs();
+    state.check("watcher: a later write still queues its watcher", tCalls.value == 1);
     s := 2;
+    runJobs();
     state.check("watcher: the watcher that panicked fires again", sCalls.value == 2);
+
+    // ── the panic restore marks a watcher while its own getter runs ─────
+    // The getter recovers the panic of a computed, so the restore marks the
+    // watcher that is evaluating. It must not be queued at once (it would
+    // recover the same panic again, forever), and must run at the next write.
+    let g = rx.reactive<int>(0);
+    let bad = rx.computed((): int => {
+        let v = rx.get(g);
+        if v == 1 {
+            sys.panic("boom under a watcher's getter");
+        }
+        return v;
+    });
+    let gRuns: mut ref Box<int> = { value: 0 };
+    let gSeen: mut ref Box<int> = { value: 0 };
+    let wg = rx.watchByQueue(queue, 0, (): int => {
+        gRuns.value++;
+        return attempt { rx.get(bad) } recover e { -1 };
+    }, (v, old) => {
+        gSeen.value = v;
+    });
+    g := 1;
+    state.check("restore: the write queued the watcher", !queue.isEmpty());
+    runJobs();
+    state.check("restore: the watcher ran once and is not queued again", gRuns.value == 2 && gSeen.value == -1 && queue.isEmpty());
+    t := 2;
+    state.check("restore: the next write queues it", !queue.isEmpty());
+    runJobs();
+    state.check("restore: once per write", gRuns.value == 3 && queue.isEmpty());
+
+    // ── the same with a spawn watcher: one task per write, no loop ──────
+    let h = rx.reactive<int>(0);
+    let bad2 = rx.computed((): int => {
+        let v = rx.get(h);
+        if v == 1 {
+            sys.panic("boom under a spawn watcher's getter");
+        }
+        return v;
+    });
+    let hRuns: mut ref Box<int> = { value: 0 };
+    let wh = rx.watchBySpawn((): int => {
+        hRuns.value++;
+        return attempt { rx.get(bad2) } recover e { -1 };
+    }, (v, old) => {});
+    h := 1;
+    sys.yield();
+    sys.yield();
+    sys.yield();
+    state.check("restore: a spawn watcher ran once for the write", hRuns.value == 2);
+    t := 3;
+    sys.yield();
+    sys.yield();
+    state.check("restore: and once for the next write", hRuns.value == 3);
+    wg.stop();
+    wh.stop();
 
     if state.failures > 0 {
         fmt.println(f"{state.failures} of {state.checks} checks FAILED");
@@ -131,7 +193,7 @@ fn main(): int {
     return 0;
 }
 """,
-            "all 11 checks passed"
+            "all 17 checks passed"
         );
     }
 }

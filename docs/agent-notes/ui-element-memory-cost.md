@@ -14,7 +14,7 @@ Exact allocations and requested bytes for one more element of a kind, mount and 
 | `div` with one handler | 6 | 899 | 976 | same as a plain div |
 | `text` | 4 | 331 | 384 | 10 / 1457 / 1584 |
 | `canvas` (no drawFn) | 4 | 891 | 944 | 10 / 1873 / 2000 |
-| trivial component (template returns `{ id: 0 }`) | 18 | 1436 | 1680 | 28 / 2658 / 3024 |
+| trivial component (template returns `{ id: 0 }`) | 18 | 1428 | 1680 | 28 / 2658 / 3024 |
 | `div` with one `text` child (the parent's cost of holding a child) | 10 | 1272 | 1408 | 12 / 1424 / 1584 |
 
 Idle frames, frames that run with nothing changed, and a template re-run declaring the same elements with the same handlers allocate 0 (same test).
@@ -25,7 +25,7 @@ Idle frames, frames that run with nothing changed, and a template re-run declari
 - Runtime data, one type per kind in `_runtimeData` (ui_components.hz `DivRuntime`, `TextRuntime`, `CanvasRuntime`): 160 / 96 / 240 B, plus the 8 B `Box` of the `TypeErasedBox`. Owner, layout box (`LayoutBox`, a value) and the hover/hit/press flags are inline; the reactive cells behind `ui_size`/`ui_position`, `ui_hover`/`ui_hit`/`ui_active` and `ui_focused`/`ui_focusVisible` are made by their first reader, so an element nobody reads reactively has none. Optional fields are 16 B each (a `?:` reference or array is pointer plus tag).
 - Handlers: `DivRuntime.handlerMask` (8 B, one bit per kind) plus `DivRuntime.handlers`, an array of `AnyHandler` in kind order (24 B each), made by `applyDivProps` with exactly the room the first handlers need: 48 B header plus 24 B per handler. A div without handlers has no array (see ui-event-dispatch for the lookup).
 - Arrays made by their first element: `DivElement.children`, `ComponentInstance.childComponents` / `newChildComponents` / `watchers`. There is no per-parent child cache any more (it was 48 B plus 24 B per child, never pruned): see [[ui-child-identity]]. An empty `[]` is its own object and always allocates (user decision 2026-11-13), so a field that is usually empty is optional instead.
-- A component adds `ComponentInstance` (336 B), its props-version cell, a computed node (104 B), closure envs, the `InstanceData` and props boxes, and two dependency edges.
+- A component adds `ComponentInstance` (336 B), its props-version cell, a computed node (96 B, measured 2026-12-29), closure envs, the `InstanceData` and props boxes, and two dependency edges.
 
 ## GC rounding
 

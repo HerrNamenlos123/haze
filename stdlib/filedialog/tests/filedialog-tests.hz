@@ -1,0 +1,199 @@
+// The dialogs suspend the calling task while they are open. No dialog is ever
+// shown: the program runs without a display and with a `zenity` of its own
+// first on PATH (Linux), which answers as the test tells it.
+//
+//   scripts/run-stdlib-test.sh stdlib/filedialog/tests/filedialog-tests.hz filedialog
+
+import filedialog
+
+__c__("#include <stdio.h>\n#include <stdlib.h>\n#include <sys/stat.h>");
+
+ref struct State {
+    checks: int = 0;
+    failures: int = 0;
+
+    mut fn check(name: str, ok: bool) {
+        this.checks = this.checks + 1;
+        if !ok {
+            this.failures = this.failures + 1;
+            fmt.println(f"FAIL: {name}");
+        }
+    }
+}
+
+// Puts a `zenity` that runs `script` first on PATH.
+fn answerWith(directory: str, script: str) {
+    fs.writeText(f"{directory}/zenity", f"#!/bin/sh\n{script}\n");
+    let path = f"{directory}/zenity";
+    __c__("""
+        char cpath[4096];
+        snprintf(cpath, sizeof(cpath), "%.*s", (int)path.length, path.data);
+        chmod(cpath, 0755);
+    """);
+}
+
+// What a dialog ended with, as one line.
+fn shown(result: filedialog.DialogResult): str {
+    if result is filedialog.DialogSuccess {
+        return f"success {result.path}";
+    }
+    if result is filedialog.DialogError {
+        return f"error {result.error}";
+    }
+    return "cancel";
+}
+
+fn shownMultiple(result: filedialog.DialogMultipleResult): str {
+    if result is filedialog.DialogMultipleSuccess {
+        return f"success {result.paths.length} {result.paths[0]} {result.paths[result.paths.length - 1]}";
+    }
+    if result is filedialog.DialogError {
+        return f"error {result.error}";
+    }
+    return "cancel";
+}
+
+ref struct Ticker {
+    stop: bool = false;
+    longest: real = 0.0;
+    ticks: int = 0;
+}
+
+// Ticks every millisecond and keeps the longest time it was held up.
+fn startTicker(ticker: mut Ticker): Future<none> {
+    let running = task.spawn(() => {
+        let last = time.now();
+        while !ticker.stop {
+            time.sleep(0.001);
+            let now = time.now();
+            if now - last > ticker.longest {
+                ticker.longest = now - last;
+            }
+            last = now;
+            ticker.ticks = ticker.ticks + 1;
+        }
+    });
+    // It takes its first timestamp before the caller goes on.
+    sys.yield();
+    return running;
+}
+
+fn testResults(state: mut State, directory: str) {
+    answerWith(directory, "echo /tmp/chosen.txt");
+    state.check("pickFile", shown(filedialog.pickFile()) == "success /tmp/chosen.txt");
+    state.check("pickFile with filters", shown(filedialog.pickFile({ filters: "png,jpg;txt", defaultPath: "/tmp" })) == "success /tmp/chosen.txt");
+    state.check("saveFile", shown(filedialog.saveFile({ filters: "pdf" })) == "success /tmp/chosen.txt");
+    state.check("pickFolder", shown(filedialog.pickFolder()) == "success /tmp/chosen.txt");
+    answerWith(directory, "echo '/tmp/a|/tmp/b|/tmp/c'");
+    state.check("pickFilesMultiple", shownMultiple(filedialog.pickFilesMultiple()) == "success 3 /tmp/a /tmp/c");
+    answerWith(directory, "exit 1");
+    state.check("cancelled pickFile", shown(filedialog.pickFile()) == "cancel");
+    state.check("cancelled saveFile", shown(filedialog.saveFile()) == "cancel");
+    state.check("cancelled pickFolder", shown(filedialog.pickFolder()) == "cancel");
+    state.check("cancelled pickFilesMultiple", shownMultiple(filedialog.pickFilesMultiple()) == "cancel");
+    answerWith(directory, "printf '\\377\\n'");
+    state.check("a path that is not text", shown(filedialog.pickFile()) == "error the chosen path is not UTF-8 text");
+    state.check("a path among several that is not text", shownMultiple(filedialog.pickFilesMultiple()) == "error a chosen path is not UTF-8 text");
+}
+
+fn testOthersRun(state: mut State, directory: str) {
+    answerWith(directory, "sleep 0.5; echo /tmp/chosen.txt");
+    let ticker = Ticker {};
+    let ticking = startTicker(ticker);
+    let jobs: mut []Future<str> = [];
+    for (let i = 0; i < 10; i++) {
+        jobs.push(task.spawn((): str => shown(filedialog.pickFile())));
+    }
+    let start = time.now();
+    let results = sys.joinAll(jobs);
+    let took = time.now() - start;
+    ticker.stop = true;
+    ticking.join();
+    for result in results {
+        state.check("a concurrent dialog", result == "success /tmp/chosen.txt");
+    }
+    state.check(f"ten dialogs are open at once ({took} s)", took < 3.0);
+    state.check("the ticker ran", ticker.ticks > 100);
+    state.check(f"the ticker was held up {ticker.longest * 1000.0} ms, less than 100", ticker.longest < 0.1);
+}
+
+fn testKilled(state: mut State, directory: str) {
+    answerWith(directory, "sleep 0.1; echo /tmp/chosen.txt");
+    for (let round = 0; round < 20; round++) {
+        let ended = thread.spawn((): int => {
+            task.spawn(() => {
+                let again = filedialog.pickFile({ filters: "png", defaultPath: "/tmp" });
+                fmt.println("FAIL: a killed task went on");
+            }, { background: true });
+            task.spawn(() => {
+                let again = filedialog.pickFilesMultiple();
+                fmt.println("FAIL: a killed task went on");
+            }, { background: true });
+            sys.yield();
+            return 1;
+        });
+        let value = ended.join();
+        state.check("the thread ended", value as bool);
+        sys.forceGc();
+    }
+    // The dialogs of the killed tasks close meanwhile.
+    time.sleep(0.5);
+    sys.forceGc();
+    state.check("a dialog still works", shown(filedialog.pickFile()) == "success /tmp/chosen.txt");
+}
+
+// The panic message of `body`, "" when it returns.
+fn panicOf(body: () => int): str {
+    let message = attempt {
+        body();
+        ""
+    } recover e { e.message };
+    return message;
+}
+
+fn testComputed(state: mut State, directory: str) {
+    let marker = f"{directory}/shown";
+    answerWith(directory, f"echo x >> {marker}; echo /tmp/chosen.txt");
+    let cases: [](() => int) = [
+        (): int => shown(filedialog.pickFile()).length,
+        (): int => shown(filedialog.saveFile()).length,
+        (): int => shown(filedialog.pickFolder()).length,
+        (): int => shownMultiple(filedialog.pickFilesMultiple()).length,
+    ];
+    for body in cases {
+        let call = body;
+        let value = rx.computed<int>(() => call());
+        let message = panicOf((): int => rx.get(value));
+        state.check(f"a computed cannot: '{message}'", message.contains("a computed cannot"));
+    }
+    time.sleep(0.2);
+    if let shownOne = fs.exists(marker) {
+        state.check("and no dialog was shown", !shownOne);
+    }
+    else {
+        state.check("the marker can be looked for", false);
+    }
+}
+
+fn main(): int {
+    let state = State {};
+    let directory = f"/tmp/haze-filedialog-tests-{sys.processId()}-{time.wallClockMs()}";
+    fs.createDirectory(directory);
+    __c__("""
+        char cdirectory[2048];
+        snprintf(cdirectory, sizeof(cdirectory), "%.*s", (int)directory.length, directory.data);
+        char path[8192];
+        snprintf(path, sizeof(path), "%s:%s", cdirectory, getenv("PATH"));
+        setenv("PATH", path, 1);
+        unsetenv("DISPLAY");
+        unsetenv("WAYLAND_DISPLAY");
+    """);
+    testResults(state, directory);
+    testComputed(state, directory);
+    testOthersRun(state, directory);
+    testKilled(state, directory);
+    fs.removeFile(f"{directory}/zenity");
+    fs.removeEmptyDirectory(directory);
+    fmt.println(f"{state.checks} checks, {state.failures} failed");
+    return state.failures == 0 ? 0 : 1;
+}

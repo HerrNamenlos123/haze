@@ -1,0 +1,156 @@
+// Context.createRGBATexture suspends the calling task: the mip chain of a
+// large image is built on a thread of its own (ffi/haze_mip_chain.c). Runs on
+// a GPU without a window: the textures' sizes, other tasks running meanwhile,
+// and calls that must not suspend.
+//
+//   scripts/run-stdlib-test.sh stdlib/renderer/tests/texture-suspension-tests.hz renderer wgpu
+
+import renderer
+import wgpu
+
+ref struct State {
+    checks: int = 0;
+    failures: int = 0;
+
+    mut fn check(name: str, ok: bool) {
+        this.checks = this.checks + 1;
+        if !ok {
+            this.failures = this.failures + 1;
+            fmt.println(f"FAIL: {name}");
+        }
+    }
+}
+
+// `value` as one byte; it is one.
+fn byteOf(value: int): u8 {
+    if value < 0 || value > 255 {
+        sys.panic(f"not a byte: {value}");
+    }
+    return value as u8;
+}
+
+fn pixels(width: int, height: int): Bytes {
+    let buffer = ByteBuffer();
+    for (let i = 0; i < width * height; i++) {
+        buffer.push(Bytes(byteOf(i % 251)));
+        buffer.push(Bytes(byteOf(i % 241)));
+        buffer.push(Bytes(byteOf(i % 239)));
+        buffer.push(Bytes(byteOf(i % 256)));
+    }
+    buffer.commit();
+    return buffer.bytes();
+}
+
+ref struct Ticker {
+    stop: bool = false;
+    longest: real = 0.0;
+    ticks: int = 0;
+}
+
+// Ticks every millisecond and keeps the longest time it was held up.
+fn startTicker(ticker: mut Ticker): Future<none> {
+    let running = task.spawn(() => {
+        let last = time.now();
+        while !ticker.stop {
+            time.sleep(0.001);
+            let now = time.now();
+            if now - last > ticker.longest {
+                ticker.longest = now - last;
+            }
+            last = now;
+            ticker.ticks = ticker.ticks + 1;
+        }
+    });
+    // It takes its first timestamp before the caller goes on.
+    sys.yield();
+    return running;
+}
+
+// The panic message of `body`, "" when it returns.
+fn panicOf(body: () => int): str {
+    let message = attempt {
+        body();
+        ""
+    } recover e { e.message };
+    return message;
+}
+
+fn run(state: mut State, gfx: mut renderer.gfx.Context) {
+    // Around the 64 x 64 threshold, and odd shapes.
+    let shapes: [][]int = [[1, 1], [1, 7], [64, 64], [65, 64], [64, 65], [300, 200], [1024, 1024]];
+    for shape in shapes {
+        let texture = gfx.createRGBATexture(pixels(shape[0], shape[1]), shape[0], shape[1], true);
+        state.check(f"a {shape[0]}x{shape[1]} texture", texture.width == shape[0] && texture.height == shape[1]);
+        texture.release();
+    }
+
+    let small = pixels(8, 8);
+    let large = pixels(128, 128);
+    let cases: [](() => int) = [
+        (): int => gfx.createRGBATexture(small, 8, 8, true).width,
+        (): int => gfx.createRGBATexture(large, 128, 128, true).width,
+    ];
+    for body in cases {
+        let call = body;
+        let value = rx.computed<int>(() => call());
+        let message = panicOf((): int => rx.get(value));
+        state.check(f"a computed cannot: '{message}'", message.contains("a computed cannot"));
+    }
+    let counts: []int = [
+        sys.traceSuspensions(() => { gfx.createRGBATexture(small, 8, 8, true).release(); }).count,
+        sys.traceSuspensions(() => { gfx.createRGBATexture(large, 128, 128, true).release(); }).count,
+    ];
+    for count in counts {
+        state.check(f"one suspension point, not {count}", count == 1);
+    }
+
+    // Large enough that building them one after another on this thread would
+    // take several hundred milliseconds. The uploads run on it either way.
+    let images: mut []Bytes = [];
+    for (let i = 0; i < 10; i++) {
+        images.push(pixels(1024, 1024));
+    }
+    let ticker = Ticker {};
+    let ticking = startTicker(ticker);
+    let jobs: mut []Future<int> = [];
+    for image in images {
+        let data = image;
+        jobs.push(task.spawn((): int => {
+            let texture = gfx.createRGBATexture(data, 1024, 1024, true);
+            let width = texture.width;
+            texture.release();
+            return width;
+        }));
+    }
+    let results = sys.joinAll(jobs);
+    ticker.stop = true;
+    ticking.join();
+    for width in results {
+        state.check("a concurrent texture", width == 1024);
+    }
+    state.check("the ticker ran", ticker.ticks > 5);
+    state.check(f"the ticker was held up {ticker.longest * 1000.0} ms, less than 100", ticker.longest < 0.1);
+}
+
+fn main(): int {
+    let state = State {};
+    let instance = wgpu.createInstance(wgpu.primaryBackends());
+    if !instance {
+        fmt.println("FAIL: no WGPU instance");
+        return 1;
+    }
+    let adapter = instance.requestAdapterSync({});
+    if !adapter {
+        fmt.println(f"FAIL: no graphics adapter: {adapter}");
+        return 1;
+    }
+    let device = adapter.requestDeviceSync({});
+    if !device {
+        fmt.println(f"FAIL: no device: {device}");
+        return 1;
+    }
+    let gfx = renderer.gfx.Context({ device: device, targetFormat: wgpu.TextureFormat.BGRA8Unorm });
+    run(state, gfx);
+    fmt.println(f"{state.checks} checks, {state.failures} failed");
+    return state.failures == 0 ? 0 : 1;
+}

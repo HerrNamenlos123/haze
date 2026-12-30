@@ -1,0 +1,568 @@
+// ============================================================================
+// The fs calls suspend (docs/async-decisions.md S6-9): each runs on libuv's
+// thread pool while the calling task is suspended, so the other tasks of the
+// thread run meanwhile. A slow call is made with a named pipe whose other end
+// a plain C thread opens late, which also shows a thread that stayed blocked:
+// its ticker counted nothing.
+// ============================================================================
+
+namespace cases_fs_suspend {
+
+    fn prelude(): str {
+        return """
+__c__("#include <pthread.h>");
+__c__("#include <fcntl.h>");
+__c__("#include <unistd.h>");
+__c__("#include <sys/stat.h>");
+__c__("static char fifo_path[1024]; static long fifo_total; static pthread_t fifo_thread; static void fifo_name(hzstd_str_t p) { memcpy(fifo_path, p.data, (size_t)p.length); fifo_path[p.length] = 0; }");
+__c__("static void *fifo_reader(void *u) { usleep(200000); int fd = open(fifo_path, O_RDONLY); static char b[65536]; long n; while ((n = read(fd, b, sizeof(b))) > 0) { fifo_total += n; usleep(1000); } close(fd); return u; }");
+__c__("static void *fifo_writer(void *u) { usleep(200000); int fd = open(fifo_path, O_WRONLY); static const char hello[13] = {'f','r','o','m',' ','t','h','e',' ','p','i','p','e'}; ssize_t w = write(fd, hello, 13); (void)w; close(fd); return u; }");
+__c__("static void make_fifo(hzstd_str_t p) { fifo_name(p); unlink(fifo_path); mkfifo(fifo_path, 0600); }");
+__c__("static void start_reader(void) { fifo_total = 0; pthread_create(&fifo_thread, 0, fifo_reader, 0); }");
+__c__("static void start_writer(void) { pthread_create(&fifo_thread, 0, fifo_writer, 0); }");
+__c__("static hzstd_int_t join_fifo(void) { pthread_join(fifo_thread, 0); return fifo_total; }");
+extern C fn make_fifo(path: str): void :: final;
+extern C fn start_reader(): void :: final;
+extern C fn start_writer(): void :: final;
+extern C fn join_fifo(): int :: final;
+
+fn workPath(name: str): str {
+    let dir = attempt { env.get("HAZE_TEST_WORKDIR")?! } else { sys.panic("HAZE_TEST_WORKDIR is not UTF-8 text") };
+    if dir is str {
+        return f"{dir}/{name}";
+    }
+    return f"/tmp/{name}";
+}
+
+fn ticker(ticks: mut []int, stop: sys.Flag): Future<int> {
+    return task.spawn(() => {
+        while !stop.isSet() {
+            ticks.push(1);
+            sys.yield();
+        }
+        return 0;
+    });
+}
+
+fn filled(byte: str, count: int): str {
+    let buffer = ByteBuffer(count);
+    for (let i = 0; i < count; i++) {
+        buffer.push(byte);
+    }
+    buffer.commit();
+    return attempt { buffer.bytes().decodeText()?! } else { sys.panic("not text") };
+}
+
+fn textOf(path: str): str {
+    if let text = fs.readText(path) {
+        return text;
+    }
+    return "<unreadable>";
+}
+
+fn openDescriptors(): int {
+    if let entries = fs.listDir("/proc/self/fd") {
+        return entries.length;
+    }
+    return -1;
+}
+
+// Whether the process gets back to `count` open descriptors. A joined thread
+// may still be ending: what its loop holds, and what the jobs of its killed
+// tasks opened, is closed after the join returned.
+fn descriptorsSettleAt(count: int): bool {
+    let deadline = time.now() + 10.0;
+    while openDescriptors() != count {
+        if time.now() > deadline {
+            return false;
+        }
+        time.sleep(0.01);
+    }
+    return true;
+}
+""";
+    }
+
+    export fn register(s: mut testsuite.Suite) {
+
+        s.run(
+            "fs suspend: every fs call that touches the disk is exactly one suspension point",
+            prelude() + """
+fn points(body: () => void): int {
+    return sys.traceSuspensions(body).count;
+}
+
+fn main(): int {
+    let dir = workPath("fs_points");
+    let made = fs.createDirectory(dir);
+    let file = f"{dir}/file";
+    let other = f"{dir}/other";
+    let folder = f"{dir}/folder";
+    let big = filled("x", 300000);
+    let data = Bytes("abc");
+
+    fmt.println(f"write {points(() => { let r = fs.writeText(file, big); })} {points(() => { let r = fs.writeBinary(file, data); })}");
+    fmt.println(f"replace {points(() => { let r = fs.replaceText(file, big); })} {points(() => { let r = fs.replacePrivateText(file, \"p\"); })} {points(() => { let r = fs.replaceBinary(file, data); })}");
+    fmt.println(f"create {points(() => { let r = fs.createText(other, \"x\"); })} {points(() => { let r = fs.createBinary(other, data); })}");
+    let big2 = fs.writeText(f"{dir}/big", big);
+    fmt.println(f"read {points(() => { let r = fs.readText(file); })} {points(() => { let r = fs.readBinary(f\"{dir}/big\"); })} {points(() => { let r = fs.readText(Alloc.heap(), file); })} {points(() => { let r = fs.readBinary(Alloc.heap(), file); })} {points(() => { let r = fs.readHead(file, 2); })} missing {points(() => { let r = fs.readText(f\"{dir}/none\"); })}");
+    fmt.println(f"ask {points(() => { let r = fs.exists(file); })} {points(() => { let r = fs.realPath(file); })} {points(() => { let r = fs.statFile(file); })}");
+    fmt.println(f"directory {points(() => { let r = fs.createDirectory(folder); })} {points(() => { let r = fs.createPrivateDirectory(folder); })} {points(() => { let r = fs.createDirectoryExclusive(f\"{dir}/excl\"); })} {points(() => { let r = fs.removeEmptyDirectory(f\"{dir}/excl\"); })} {points(() => { let r = fs.listDir(dir); })} {points(() => { let r = fs.listDir(Alloc.heap(), dir); })}");
+    fmt.println(f"copy {points(() => { let r = fs.copyFile(file, f\"{dir}/c1\", { overwrite: true }); })} {points(() => { let r = fs.copy(file, f\"{dir}/c2\", { overwrite: true }); })} {points(() => { let r = fs.copyDirectory(folder, f\"{dir}/c3\", { overwrite: true }); })} {points(() => { let r = fs.move(f\"{dir}/c2\", f\"{dir}/c4\", { overwrite: true }); })}");
+    fmt.println(f"gone {points(() => { let r = fs.removeFile(f\"{dir}/c4\"); })} {points(() => { let r = fs.moveToTrash(f\"{dir}/none\"); })}");
+
+    let opened = 0;
+    opened = points(() => { let r = fs.openRead(file); });
+    let reader = fs.openRead(file);
+    if reader is fs.Error { return 1; }
+    let input = reader;
+    let some = points(() => { let r = input.readSome(1); });
+    let all = points(() => { let r = input.readAll(); });
+    let taken = points(() => { let r = input.bytes(); });
+    let closed = points(() => { let r = input.close(); });
+    fmt.println(f"reader {opened} {some} {all} {taken} {closed}");
+
+    opened = points(() => { let r = fs.openWrite(other); });
+    let writer = fs.openWrite(other);
+    if writer is fs.Error { return 1; }
+    let output = writer;
+    let small = points(() => { let r = output.write("a"); });
+    let large = points(() => { let r = output.write(big); });
+    let flushed = points(() => { let r = output.flush(); });
+    closed = points(() => { let r = output.close(); });
+    fmt.println(f"writer {opened} {small} {large} {flushed} {closed}");
+
+    let lockPath = f"{dir}/lock";
+    let first = points(() => { let r = fs.tryLockFile(lockPath); });
+    let held = fs.tryLockFile(f"{dir}/lock2");
+    if !held { return 1; }
+    let busy = points(() => { let r = fs.tryLockFile(f\"{dir}/lock2\"); });
+    let waited = points(() => { let r = fs.lockFile(f\"{dir}/lock2\", 0.05); });
+    fmt.println(f"lock {first} {busy} {waited}");
+    return 0;
+}
+""",
+            "write 1 1\nreplace 1 1 1\ncreate 1 1\nread 1 1 1 1 1 missing 1\nask 1 1 1\ndirectory 1 1 1 1 1 1\ncopy 1 1 1 1\ngone 1 1\nreader 1 1 1 1 1\nwriter 1 1 1 1 1\nlock 1 1 1");
+        s.onlyOn(sys.Platform.Linux, "the shared prelude uses POSIX pipes");
+
+        s.run(
+            "fs suspend: an fs call panics in a waitUntil condition and in a computed",
+            prelude() + """
+fn main(): int {
+    let m = sys.Mutex();
+    let inCondition = "no panic";
+    let r = attempt {
+        m.waitUntil(() => {
+            let there = fs.exists("/");
+            return true;
+        });
+        0
+    } recover e {
+        inCondition = e.message;
+        1
+    };
+    let inComputed = "no panic";
+    let seen = rx.computed(() => {
+        let there = fs.statFile("/");
+        return 1;
+    });
+    let c = attempt {
+        let value = seen + 0;
+        value
+    } recover e {
+        inComputed = e.message;
+        1
+    };
+    fmt.println(inCondition);
+    fmt.println(inComputed);
+    return 0;
+}
+""",
+            "This call can suspend, and a lockWhen or waitUntil condition cannot: a condition only looks at the data its lock guards\nThis call can suspend, and a computed cannot: it derives its value at once. Read shared state in a watcher and copy it into a cell");
+        s.onlyOn(sys.Platform.Linux, "the shared prelude uses POSIX pipes");
+
+        s.run(
+            "fs suspend: other tasks run while a write to a slow pipe and a read from one are pending",
+            prelude() + """
+fn main(): int {
+    let pipe = workPath("fs_slow_pipe");
+    let out = workPath("fs_slow_copy");
+    let ticks: mut []int = [];
+    let stop = sys.Flag();
+    let t = ticker(ticks, stop);
+
+    make_fifo(pipe);
+    start_reader();
+    let before = ticks.length;
+    let written = fs.writeText(pipe, filled("w", 1000000));
+    let during = ticks.length - before;
+    let received = join_fifo();
+    let ok = false;
+    if written { ok = true; }
+    fmt.println(f"write {ok} {received} ticked {during > 50}");
+
+    make_fifo(pipe);
+    start_writer();
+    before = ticks.length;
+    let copied = fs.copyFile(pipe, out, { overwrite: true });
+    during = ticks.length - before;
+    let n = join_fifo();
+    ok = false;
+    if copied { ok = true; }
+    let text = textOf(out);
+    fmt.println(f"copy {ok} {text == \"from the pipe\"} ticked {during > 50}");
+    stop.set();
+    let joined = t.join();
+    return 0;
+}
+""",
+            "write true 1000000 ticked true\ncopy true true ticked true");
+        s.onlyOn(sys.Platform.Linux, "a named pipe");
+
+        s.run(
+            "fs suspend: 200 reads are pending at once and every one gets its own file",
+            prelude() + """
+fn main(): int {
+    let dir = workPath("fs_concurrent");
+    let made = fs.createDirectory(dir);
+    for (let i = 0; i < 200; i++) {
+        let r = fs.writeText(f"{dir}/{i}", f"content of {i} {filled(\"y\", i * 700)}");
+    }
+    let state: mut []int = [0, 0, 0];
+    let futures: mut []Future<int> = [];
+    for (let i = 0; i < 200; i++) {
+        let index = i;
+        futures.push(task.spawn(() => {
+            state[0] += 1;
+            if state[0] > state[1] { state[1] = state[0]; }
+            let text = textOf(f"{dir}/{index}");
+            state[0] -= 1;
+            if text == f"content of {index} {filled(\"y\", index * 700)}" { state[2] += 1; }
+            return 0;
+        }));
+    }
+    for f in futures {
+        let r = f.join();
+    }
+    fmt.println(f"{state[2]} correct, overlapped {state[1] > 1}");
+    return 0;
+}
+""",
+            "200 correct, overlapped true");
+        s.onlyOn(sys.Platform.Linux, "the shared prelude uses POSIX pipes");
+
+        s.run(
+            "fs suspend: a FileWriter or FileReader used while its call is suspended panics",
+            prelude() + """
+fn message(body: () => void): str {
+    let text = "no panic";
+    let r = attempt {
+        body();
+        0
+    } recover e {
+        text = e.message;
+        1
+    };
+    return text;
+}
+
+fn main(): int {
+    let pipe = workPath("fs_busy_pipe");
+    make_fifo(pipe);
+    start_reader();
+    let writer = fs.openWrite(pipe);
+    if writer is fs.Error { return 1; }
+    let output = writer;
+    let other = task.spawn(() => {
+        fmt.println(message(() => { let r = output.write("x"); }));
+        fmt.println(message(() => { let r = output.flush(); }));
+        fmt.println(message(() => { let r = output.close(); }));
+        return 0;
+    });
+    let wrote = output.write(filled("w", 4000000));
+    let joined = other.join();
+    let closed = output.close();
+    let received = join_fifo();
+    fmt.println(f"{wrote == fs.Error.None} {closed == fs.Error.None} {received}");
+
+    let file = workPath("fs_busy_file");
+    let made = fs.writeText(file, filled("r", 1000000));
+    let reader = fs.openRead(file);
+    if reader is fs.Error { return 1; }
+    let input = reader;
+    let meddler = task.spawn(() => {
+        fmt.println(message(() => { let r = input.readSome(1); }));
+        fmt.println(message(() => { let r = input.readAll(); }));
+        fmt.println(f"{input.length()} {input.done()}");
+        fmt.println(message(() => { let r = input.close(); }));
+        return 0;
+    });
+    let first = input.readSome(2000000);
+    let joined2 = meddler.join();
+    fmt.println(f"{first == fs.Error.None} {input.length()}");
+    let rest = input.close();
+    return 0;
+}
+""",
+            "A fs.FileWriter was used while one of its calls is suspended: one task at a time may use it\nA fs.FileWriter was used while one of its calls is suspended: one task at a time may use it\nA fs.FileWriter was used while one of its calls is suspended: one task at a time may use it\ntrue true 4000000\nA fs.FileReader was used while one of its calls is suspended: one task at a time may use it\nA fs.FileReader was used while one of its calls is suspended: one task at a time may use it\n0 false\nA fs.FileReader was used while one of its calls is suspended: one task at a time may use it\ntrue 1000000");
+        s.onlyOn(sys.Platform.Linux, "a named pipe");
+
+        // Threads end while their background tasks are inside reads, replaces,
+        // streams and lock waits, and inside a write to a pipe nobody has
+        // opened yet: no descriptor stays open and a replaced file is whole.
+        s.run(
+            "fs suspend: tasks killed inside fs calls leak no descriptor and tear no file",
+            prelude() + """
+fn churn() {
+    for (let i = 0; i < 200; i++) {
+        let junk = ByteBuffer(5000);
+        junk.push("j");
+    }
+}
+
+fn round(dir: str, a: str, b: str, pause: real) {
+    let t = thread.spawn(() => {
+        let reads = task.spawn(() => {
+            for (let i = 0; i < 6; i++) {
+                let text = fs.readText(f"{dir}/big");
+                let head = fs.readHead(f"{dir}/big", 10);
+                churn();
+            }
+            return 0;
+        }, { background: true });
+        let replaces = task.spawn(() => {
+            for (let i = 0; i < 6; i++) {
+                let r = fs.replaceText(f"{dir}/replaced", i % 2 == 0 ? a : b);
+                let w = fs.writeText(f"{dir}/written", a);
+            }
+            return 0;
+        }, { background: true });
+        let streams = task.spawn(() => {
+            for (let i = 0; i < 6; i++) {
+                let reader = fs.openRead(f"{dir}/big");
+                if reader is fs.Error { return 1; }
+                while !reader.done() {
+                    let e = reader.readSome(65536);
+                }
+                let closed = reader.close();
+                let writer = fs.openWrite(f"{dir}/streamed");
+                if writer is fs.Error { return 1; }
+                let w = writer.write(a);
+                let c = writer.close();
+                // Unlocked before the next call: a killed task never
+                // unlocks what it holds.
+                let lock = fs.lockFile(f"{dir}/lock", 1.0);
+                if lock {
+                    lock.unlock();
+                }
+                let listed = fs.listDir(dir);
+            }
+            return 0;
+        }, { background: true });
+        time.sleep(pause);
+        return 0;
+    });
+    let r = t.join();
+}
+
+fn main(): int {
+    let dir = workPath("fs_kill");
+    let made = fs.createDirectory(dir);
+    let a = filled("a", 300000);
+    let b = filled("b", 200000);
+    let w1 = fs.writeText(f"{dir}/big", a);
+    let w2 = fs.writeText(f"{dir}/replaced", a);
+    // Before any other thread exists.
+    let before = openDescriptors();
+    round(dir, a, b, 0.01);
+    let intact = true;
+    for (let i = 0; i < 12; i++) {
+        round(dir, a, b, 0.001 * ((i % 7) as real));
+        let now = textOf(f"{dir}/replaced");
+        if now != a && now != b { intact = false; }
+    }
+
+    let pipe = workPath("fs_kill_pipe");
+    make_fifo(pipe);
+    start_reader();
+    let t = thread.spawn(() => {
+        let writes = task.spawn(() => {
+            let writer = fs.openWrite(pipe);
+            fmt.println("never");
+            if writer is fs.Error { return 1; }
+            let opened = writer;
+            let closed = opened.close();
+            return 0;
+        }, { background: true });
+        time.sleep(0.02);
+        return 0;
+    });
+    let r = t.join();
+    let received = join_fifo();
+    churn();
+    let unchanged = descriptorsSettleAt(before);
+    fmt.println(f"descriptors unchanged {unchanged}, replaced file whole {intact}, pipe got {received}");
+    return 0;
+}
+""",
+            "descriptors unchanged true, replaced file whole true, pipe got 0");
+        s.onlyOn(sys.Platform.Linux, "a named pipe and /proc/self/fd");
+
+        s.run(
+            "fs suspend: lockFile waits while other tasks do file work, and gives up at its timeout",
+            prelude() + """
+fn main(): int {
+    let dir = workPath("fs_lock_wait");
+    let made = fs.createDirectory(dir);
+    let path = f"{dir}/lock";
+    let held = fs.tryLockFile(path);
+    if !held { return 1; }
+    let order: mut []str = [];
+    let waiter = task.spawn(() => {
+        let got = fs.lockFile(path, 5.0);
+        if got {
+            order.push("waiter has it");
+            got.unlock();
+        }
+        return 0;
+    });
+    let late = fs.lockFile(path, 0.05);
+    if !late {
+        fmt.println(f"timed out busy {late == fs.Error.Busy}");
+    }
+    let same = 0;
+    for (let i = 0; i < 50; i++) {
+        let w = fs.writeText(f"{dir}/work", f"{i}");
+        if textOf(f"{dir}/work") == f"{i}" { same += 1; }
+    }
+    order.push(f"work done {same}");
+    held.unlock();
+    let r = waiter.join();
+    for line in order {
+        fmt.println(line);
+    }
+    return 0;
+}
+""",
+            "timed out busy true\nwork done 50\nwaiter has it");
+        s.onlyOn(sys.Platform.Linux, "the shared prelude uses POSIX pipes");
+
+        // The exact error of each function: what the direct system calls give.
+        s.run(
+            "fs suspend: every function reports the same errors",
+            prelude() + """
+fn show(r: Result<none, fs.Error>): str {
+    if r {
+        return "ok";
+    }
+    return f"{r as fs.Error}";
+}
+fn show(r: Result<str, fs.Error>): str {
+    if r {
+        return "ok";
+    }
+    return f"{r as fs.Error}";
+}
+fn show(r: Result<Bytes, fs.Error>): str {
+    if r {
+        return "ok";
+    }
+    return f"{r as fs.Error}";
+}
+fn show(r: Result<bool, fs.Error>): str {
+    if r {
+        return "ok";
+    }
+    return f"{r as fs.Error}";
+}
+fn show(r: Result<[]fs.DirEntry, fs.Error>): str {
+    if r {
+        return "ok";
+    }
+    return f"{r as fs.Error}";
+}
+fn show(r: Result<mut fs.FileLock, fs.Error>): str {
+    if r {
+        return "ok";
+    }
+    return f"{r as fs.Error}";
+}
+
+fn main(): int {
+    let dir = workPath("fs_errors");
+    let made = fs.createDirectory(dir);
+    let file = f"{dir}/file";
+    let w = fs.writeText(file, "content");
+    let missing = f"{dir}/none/x";
+    let under = f"{file}/x";
+    let nul = f"{dir}/a\\x00b";
+    fmt.println(f"write {show(fs.writeText(under, \"x\"))} {show(fs.writeText(dir, \"x\"))} {show(fs.replaceText(dir, \"x\"))} {show(fs.replaceText(under, \"x\"))}");
+    fmt.println(f"create {show(fs.createText(file, \"x\"))} {show(fs.createText(under, \"x\"))} {show(fs.createText(nul, \"x\"))}");
+    fmt.println(f"read {show(fs.readText(missing))} {show(fs.readText(dir))} {show(fs.readBinary(under))} {show(fs.readHead(missing, 4))} {show(fs.readText(nul))} {show(fs.readText(\"\"))}");
+    fmt.println(f"ask {show(fs.exists(missing))} {show(fs.exists(under))} {show(fs.exists(\"\"))} {show(fs.realPath(missing))} {show(fs.realPath(\"\"))}");
+    fmt.println(f"directory {show(fs.createDirectory(under))} {show(fs.createDirectory(\"\"))} {show(fs.createDirectoryExclusive(dir))} {show(fs.createDirectoryExclusive(missing))} {show(fs.removeEmptyDirectory(dir))} {show(fs.removeEmptyDirectory(file))} {show(fs.listDir(file))} {show(fs.listDir(missing))} {show(fs.listDir(\"\"))}");
+    fmt.println(f"remove {show(fs.removeFile(dir))} {show(fs.removeFile(missing))} {show(fs.removeFile(nul))} {show(fs.moveToTrash(missing))} {show(fs.moveToTrash(nul))}");
+    fmt.println(f"copy {show(fs.copy(missing, file, {}))} {show(fs.copyFile(missing, file, {}))} {show(fs.copyFile(file, file, {}))} {show(fs.copyDirectory(missing, f\"{dir}/d\", {}))} {show(fs.move(missing, f\"{dir}/m\", {}))} {show(fs.move(file, file, {}))}");
+    fmt.println(f"lock {show(fs.tryLockFile(\"\"))} {show(fs.tryLockFile(dir))} {show(fs.lockFile(under, 0.01))}");
+    let r = fs.openRead(missing);
+    let d = fs.openRead(dir);
+    let o = fs.openWrite(dir);
+    let u = fs.openWrite(under);
+    if r is fs.Error && d is fs.Error && o is fs.Error && u is fs.Error {
+        fmt.println(f"open {r} {d} {o} {u}");
+    }
+    let writer = fs.openWrite(f"{dir}/closed");
+    if writer is fs.Error { return 1; }
+    let c1 = writer.close();
+    let c2 = writer.close();
+    let after = writer.write("x");
+    let flushed = writer.flush();
+    let reader = fs.openRead(file);
+    if reader is fs.Error { return 1; }
+    let c3 = reader.close();
+    let readAfter = reader.readSome(1);
+    fmt.println(f"closed {c1} {c2} {after} {flushed} {c3} {readAfter}");
+    return 0;
+}
+""",
+            "write 3 8 8 3\ncreate 5 3 6\nread 1 2 3 1 6 1\nask ok 3 6 1 6\ndirectory 2 6 5 1 10 3 3 1 6\nremove 2 1 6 1 6\ncopy 1 1 5 1 1 5\nlock 6 8 3\nopen 1 2 8 3\nclosed 0 0 8 0 0 8");
+        s.onlyOn(sys.Platform.Linux, "the errors of the Linux system calls");
+
+        // The read's buffer is its second allocation, after the job record: a
+        // limit there panics between the job that opened the file and the job
+        // that reads it. The recovery gives the record back, which closes the
+        // file, so the next fs call runs.
+        s.run(
+            "fs suspend: a panic recovered between the two jobs of a read gives the record and the file back",
+            prelude() + """
+fn limitedRead(path: str, count: int): str {
+    let text = "no panic";
+    let r = attempt {
+        sys.limitAllocations({ count: count }, () => { let read = fs.readText(path); });
+        0
+    } recover e {
+        text = e.message;
+        1
+    };
+    return text;
+}
+
+fn main(): int {
+    let dir = workPath("fs_recover");
+    let made = fs.createDirectory(dir);
+    let file = f"{dir}/big";
+    let written = fs.writeText(file, filled("r", 200000));
+    let before = openDescriptors();
+    let atRecord = limitedRead(file, 0);
+    let atBuffer = limitedRead(file, 1);
+    fmt.println(f"record {atRecord.contains(\"makes 1 allocations\")} {atRecord.contains(\"200001\")}");
+    fmt.println(f"buffer {atBuffer.contains(\"this allocation of 200001 bytes makes 2 allocations\")}");
+    fmt.println(f"descriptors {openDescriptors() - before}");
+    fmt.println(f"after {textOf(file).length}");
+    return 0;
+}
+""",
+            "record true false\nbuffer true\ndescriptors 0\nafter 200000");
+        s.onlyOn(sys.Platform.Linux, "counts the descriptors in /proc/self/fd");
+    }
+}

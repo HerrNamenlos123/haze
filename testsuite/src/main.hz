@@ -43,6 +43,7 @@ fn main(): int {
     cases_threads.register(suite);
     cases_crossing.register(suite);
     cases_atomic.register(suite);
+    cases_queue.register(suite);
     cases_deferred_method_crash.register(suite);
     cases_reactive.register(suite);
     cases_foreach_reactive.register(suite);
@@ -82,6 +83,7 @@ fn main(): int {
     cases_optional_chaining.register(suite);
     cases_overload_aggregate_literal.register(suite);
     cases_watch.register(suite);
+    cases_watch_modes.register(suite);
     cases_panic_recovery_reactive.register(suite);
     cases_multimodule_smoke.register(suite);
     cases_exported_constants.register(suite);
@@ -147,6 +149,10 @@ fn main(): int {
     cases_signal_stack.register(suite);
     cases_tasklocal.register(suite);
     cases_tasks.register(suite);
+    cases_task_priority.register(suite);
+    cases_signals.register(suite);
+    cases_blocking.register(suite);
+    cases_fs_suspend.register(suite);
     cases_task_state.register(suite);
     cases_private_members.register(suite);
     cases_storage_keywords.register(suite);

@@ -240,7 +240,7 @@ ref struct PdfExport {
     // Images that could not be embedded, which are left out.
     skipped: mut LinearMap<Bytes, bool> = {};
     // The image being embedded, which the page waits for.
-    decoding: image.ImageDecode | none = none;
+    decoding: Future<Result<image.Image, image.Error>> | none = none;
     encoder?: mut pdf.ImageEncoder;
     imageKey: Bytes;
 
@@ -413,7 +413,12 @@ ref struct PdfExport {
 
     // Exports the rest now, however long it takes -- when the app is closing.
     mut fn finish() {
-        while !this.step(time.now() + 1000000.0) {}
+        while !this.step(time.now() + 1000000.0) {
+            // Waits for the image being decoded, which the next step takes.
+            if let decoding = this.decoding {
+                let decoded = decoding.join();
+            }
+        }
     }
 
     // The texture and the ruled lines, as pdf-lib drew them.
@@ -499,11 +504,15 @@ ref struct PdfExport {
             return true;
         }
         if let decoding = this.decoding {
-            if !decoding.done() {
+            if !decoding.isDone() {
                 return false;
             }
             this.decoding = none;
-            let decoded = decoding.result();
+            let joined = decoding.join();
+            if joined is TaskError {
+                sys.panic("The image decode task of a PDF export was killed");
+            }
+            let decoded: Result<image.Image, image.Error> = joined;
             if !decoded {
                 fmt.println(f"PDF export: an image did not decode: {decoded.message}");
                 this.skipImage(key);
@@ -525,7 +534,7 @@ ref struct PdfExport {
                 return true;
             }
         }
-        this.decoding = image.decodeAsync(bytes, 4);
+        this.decoding = task.spawn((): Result<image.Image, image.Error> => image.decode(bytes, 4), { background: true });
         return false;
     }
 

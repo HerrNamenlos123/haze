@@ -27,6 +27,12 @@
 // every frame -- a scroll position while scrolling -- is written once,
 // a moment after it stops, not once per frame. flush() does it, and has to
 // be called regularly (once per frame); close() writes what is left.
+//
+// The file calls suspend, so other tasks change `data` while a write or a read
+// is under way. Writing and reading the file back are lock regions of one
+// sys.Mutex per CacheFile, and what changes meanwhile is kept: a change made
+// during a write is written by the next one, and one made during a read is not
+// overwritten by what was read.
 
 export struct CacheFileOptions {
     // How long the value must stay unchanged before it is written.
@@ -34,8 +40,8 @@ export struct CacheFileOptions {
     // Never later than this after the first unwritten change, even while it
     // keeps changing.
     maxDelaySeconds: real = 2.0;
-    // How long close() waits for another process's write to finish. flush()
-    // never waits: a busy lock is tried again at the next one.
+    // How long flushNow() and close() wait for another process's write to
+    // finish. flush() does not: a busy lock is tried again at the next one.
     lockWaitSeconds: real = 2.0;
 }
 
@@ -103,7 +109,7 @@ export ref struct CacheFile<T> {
     // Per top-level field of T, in T.fields order: a computed reading all of
     // it (trackField). Dirty means changed since it was last read here.
     _trackers: mut []rx.Computed<none> = [];
-    // Per top-level field: changed here and not written yet.
+    // Per top-level field: changed here and in no write yet.
     _pending: mut []bool = [];
     // When the first and the last change not written yet were noticed, or -1.
     _firstChange: real = -1.0;
@@ -113,6 +119,8 @@ export ref struct CacheFile<T> {
     _writtenState: fs.FileState | none = none;
     _watch?: fs.WatchHandle;
     _closed: bool = false;
+    // Held while the file is written or read back.
+    _mutex: sys.Mutex;
 
     // The cache at `path`: what the file holds, or T's defaults when there is
     // no file, or one that cannot be read (damaged, or holding what T cannot
@@ -134,6 +142,7 @@ export ref struct CacheFile<T> {
             _started: time.wallClockMs(),
             _instance: nextCacheInstance(),
             _generation: generation,
+            _mutex: sys.Mutex(),
         };
         for comptime field in T.fields {
             cache._trackers.push(trackField(cache.data.[field.name]));
@@ -149,49 +158,79 @@ export ref struct CacheFile<T> {
     }
 
     // Writes what changed, once it has settled. Call it once per frame (or
-    // as often as the program can); it costs nothing while nothing changed.
+    // as often as the program can): while nothing is due it returns at once,
+    // without a lock or an allocation. It suspends while it writes, and then
+    // also waits for another task's write or reload of this cache; it does not
+    // wait for another process's write.
     mut fn flush() {
         if this._closed {
             return;
         }
         this._collectChanges();
-        if this._firstChange < 0.0 {
+        if !this._isDue() {
             return;
         }
-        let now = time.now();
-        if now - this._lastChange < this._options.settleSeconds && now - this._firstChange < this._options.maxDelaySeconds {
-            return;
-        }
-        this._write(false);
+        this._mutex.lock(() => {
+            // Another task may have written or closed while this one waited.
+            if !this._closed && this._isDue() {
+                this._write(false);
+            }
+        });
     }
 
-    // Writes what changed now, settled or not, waiting for the lock up to
-    // lockWaitSeconds. False when it could not be written.
+    // Writes what changed now, settled or not, after a write or reload of
+    // another task, waiting for another process's lock up to lockWaitSeconds.
+    // False when it could not be written, or the cache is closed.
+    //
+    //     if !cache.flushNow() { fmt.println("not saved yet"); }
     mut fn flushNow(): bool {
         if this._closed {
             return false;
         }
+        return this._mutex.lock(() => !this._closed && this._writeChanges());
+    }
+
+    // Done with the file: what changed is written (as by flushNow, so it
+    // returns after a write of another task), and the file is no longer
+    // watched, so other processes' writes stop being read into `data`. A cache
+    // that is replaced (another vault opened) has to be closed, or it watches
+    // its file for the life of the process. What changes while close() itself
+    // writes is not written.
+    mut fn close() {
+        if this._closed {
+            return;
+        }
+        this._mutex.lock(() => {
+            if this._closed {
+                return;
+            }
+            this._writeChanges();
+            if let handle = this._watch {
+                fs.unwatch(handle);
+                this._watch = none;
+            }
+            this._closed = true;
+        });
+    }
+
+    // Whether there are unwritten changes that have settled, or have waited
+    // long enough.
+    fn _isDue(): bool {
+        if this._firstChange < 0.0 {
+            return false;
+        }
+        let now = time.now();
+        return now - this._lastChange >= this._options.settleSeconds || now - this._firstChange >= this._options.maxDelaySeconds;
+    }
+
+    // In a lock region of _mutex. False when there were changes and they could
+    // not be written.
+    mut fn _writeChanges(): bool {
         this._collectChanges();
         if this._firstChange < 0.0 {
             return true;
         }
         return this._write(true);
-    }
-
-    // Done with the file: what changed is written (flushNow), and the file is
-    // no longer watched, so other processes' writes stop being read into
-    // `data`. A cache that is replaced (another vault opened) has to be
-    // closed, or it watches its file for the life of the process.
-    mut fn close() {
-        if this._closed {
-            return;
-        }
-        this.flushNow();
-        if let handle = this._watch {
-            fs.unwatch(handle);
-            this._watch = none;
-        }
-        this._closed = true;
     }
 
     // Marks every field changed since its tracker last ran, and reads the
@@ -239,22 +278,36 @@ export ref struct CacheFile<T> {
         this._generation = record.generation;
     }
 
+    // The watch's event.
     mut fn _fileChanged() {
-        if this._closed || this._isOwnWriteOnDisk() {
+        if this._closed {
             return;
         }
-        // First what changed here, so none of it is overwritten.
-        this._collectChanges();
-        if let record = CacheFile<T>._read(this._path) {
-            if !this._isOwn(record) {
-                this._takeOthers(record);
+        this._mutex.lock(() => {
+            if !this._closed && !this._isOwnWriteOnDisk() {
+                this._readOthers();
             }
+        });
+    }
+
+    // Reads the file and takes in what another writer put there; the file's
+    // record, if it could be read. In a lock region of _mutex.
+    mut fn _readOthers(): CacheRecord<T> | none {
+        let record = CacheFile<T>._read(this._path);
+        if record is none {
+            return none;
         }
+        // The read suspended: what changed here meanwhile is not overwritten.
+        this._collectChanges();
+        if !this._isOwn(record) {
+            this._takeOthers(record);
+        }
+        return record;
     }
 
     // Writes the value, merged with the file (see the top). False when it
     // was not written: the lock was busy, or the write failed; what changed
-    // stays to be written later.
+    // stays to be written later. In a lock region of _mutex.
     mut fn _write(wait: bool): bool {
         let locked = wait ? fs.lockFile(this._lockPath, this._options.lockWaitSeconds) : fs.tryLockFile(this._lockPath);
         if !locked {
@@ -268,15 +321,15 @@ export ref struct CacheFile<T> {
             return false;
         }
         let lock: mut fs.FileLock = locked;
-        if let record = CacheFile<T>._read(this._path) {
-            if !this._isOwn(record) {
-                this._takeOthers(record);
-            }
+        if let record = this._readOthers() {
             if record.generation > this._generation {
                 this._generation = record.generation;
             }
         }
         let generation = this._generation + 1;
+        // The pending changes are taken with the copy of the value: what
+        // changes from here on (the write suspends) is pending anew.
+        this._collectChanges();
         let record = CacheRecord<T> {
             writerProcess: this._process,
             writerStarted: this._started,
@@ -284,19 +337,27 @@ export ref struct CacheFile<T> {
             generation: generation,
             value: rx.toPlain<T, rx.Reactive<T>>(this.data),
         };
+        let taken: mut []bool = [];
+        for (let i = 0; i < this._pending.length; i++) {
+            taken.push(this._pending[i]);
+            this._pending[i] = false;
+        }
+        this._firstChange = -1.0;
+        this._lastChange = -1.0;
         let noChunks: []NoChunks = [];
         let written = fs.replaceBinary(this._path, write<CacheRecord<T>, NoChunks>(cacheFormat(), record, noChunks));
         let ok = written ? true : false;
         if ok {
             this._generation = generation;
             this._writtenState = fs.statFile(this._path);
-            for (let i = 0; i < this._pending.length; i++) {
-                this._pending[i] = false;
-            }
-            this._firstChange = -1.0;
-            this._lastChange = -1.0;
         } else {
             fmt.println(f"Cache {this._path} could not be written: {written}");
+            // The file does not hold them: pending again.
+            for (let i = 0; i < taken.length; i++) {
+                if taken[i] {
+                    this._pending[i] = true;
+                }
+            }
             this._lastChange = time.now();
             this._firstChange = this._lastChange;
         }

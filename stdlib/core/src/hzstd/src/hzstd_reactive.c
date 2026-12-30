@@ -1,6 +1,7 @@
 
 #include "../include/hzstd_reactive.h"
 #include "../include/hzstd_memory.h"
+#include "../include/hzstd_runtime.h"
 #include "../hzstd_types.h"
 
 #include <stddef.h>
@@ -10,14 +11,99 @@
 // a recovered panic restores it (hzstd_reactive_restore_state), and two tasks on
 // one thread never see each other's. `evaluating` is the computed whose body is
 // running, innermost first along eval_parent; unlike `current_computed`,
-// pausing tracking does not hide it. Effects whose scheduler is owed a call are
-// collected while a write marks the graph dirty and delivered once it is done
-// (see hzstd_computed_set_scheduler in the header for why they are not called
-// from inside the marking walk). `write_depth` is > 0 while a write is
-// marking; nested writes (a scheduler writing a cell) only ever happen with the
-// depth back at 0, so they deliver their own notifications right away, in
-// order, like any other write.
+// pausing tracking does not hide it.
 static inline hzstd_reactive_task_state_t* tracking(hzstd_context_t* ctx) { return &ctx->task->reactive; }
+
+struct hzstd_watch_t {
+  hzstd_computed_node_t* node;
+  // The list this watcher is linked into, NULL while in none: its queue, or one
+  // of its thread's two (watch_spawn, watch_deferred).
+  hzstd_watch_list_t* linked;
+  hzstd_watch_t* prev;
+  hzstd_watch_t* next;
+  // Its queue; NULL for a spawn watcher.
+  hzstd_watch_list_t* queue;
+  // The thread it belongs to, and what a spawn watcher's job task starts with.
+  hzstd_event_registration_t registration;
+  // A spawn watcher's job; NULL for a queue watcher.
+  hzstd_computed_entry_t job;
+  void* thunk;
+  // What hzstd_watch_queue_pop returns for a queue watcher.
+  void* item;
+  // A job is owed to a trigger and has not begun.
+  bool owed;
+  // A spawn watcher's job is running: the next one waits for its end.
+  bool running;
+  bool paused;
+};
+
+static void hzstd_watch_link(hzstd_watch_list_t* list, hzstd_watch_t* w)
+{
+  if (w->linked != NULL) {
+    hzstd_trap_ccstr("Internal Runtime Error: a watcher was added to a list while it is in one");
+  }
+  w->linked = list;
+  w->prev = list->tail;
+  w->next = NULL;
+  if (list->tail != NULL) {
+    list->tail->next = w;
+  }
+  else {
+    list->head = w;
+  }
+  list->tail = w;
+}
+
+static void hzstd_watch_unlink(hzstd_watch_t* w)
+{
+  hzstd_watch_list_t* list = w->linked;
+  if (w->prev != NULL) {
+    w->prev->next = w->next;
+  }
+  else {
+    list->head = w->next;
+  }
+  if (w->next != NULL) {
+    w->next->prev = w->prev;
+  }
+  else {
+    list->tail = w->prev;
+  }
+  w->linked = NULL;
+  w->prev = NULL;
+  w->next = NULL;
+}
+
+// Whether a trigger of this watcher would give it a job it does not have yet.
+static bool hzstd_watch_takes_trigger(hzstd_thread_t* thread, const hzstd_computed_node_t* node)
+{
+  const hzstd_watch_t* w = node->watch;
+  if (w->owed || w->paused || node->stopped) {
+    return false;
+  }
+  if (w->registration.thread != thread) {
+    hzstd_trap_ccstr("Internal Runtime Error: a watcher was triggered on a thread other than its own");
+  }
+  return true;
+}
+
+// Gives a watcher its job: the one step of a marking walk, a resume and a
+// deferred trigger. Runs inside the walk, so it allocates nothing and never
+// panics.
+static void hzstd_watch_trigger(hzstd_thread_t* thread, hzstd_computed_node_t* node)
+{
+  if (!hzstd_watch_takes_trigger(thread, node)) {
+    return;
+  }
+  hzstd_watch_t* w = node->watch;
+  w->owed = true;
+  if (w->queue != NULL) {
+    hzstd_watch_link(w->queue, w);
+  }
+  else if (!w->running) {
+    hzstd_watch_link(&thread->watch_spawn, w);
+  }
+}
 
 // TODO: The dirty marking system is deeply recursive.
 // On very large reactive graphs, marking dirty may lead to a stack overflow
@@ -73,8 +159,7 @@ hzstd_computed_node_t* hzstd_computed_create(hzstd_computed_entry_t entry, void*
   c->cached_size = 0;
   c->entry = entry;
   c->thunk = thunk;
-  c->scheduler = NULL;
-  c->scheduler_thunk = NULL;
+  c->watch = NULL;
   c->stopped = 0;
   c->eval_parent = NULL;
   c->deps = NULL;
@@ -185,45 +270,24 @@ hzstd_reactive_cell_t* hzstd_reactive_cell_create(const void* initial, size_t si
   return cell;
 }
 
-static void queue_effect(hzstd_reactive_task_state_t* rs, hzstd_computed_node_t* comp)
+// Whether `node` is one of the computeds whose bodies run right now, from the
+// innermost one `evaluating` outwards.
+static bool is_evaluating(const hzstd_computed_node_t* evaluating, const hzstd_computed_node_t* node)
 {
-  if (rs->pending_effects_len == rs->pending_effects_cap) {
-    size_t cap = rs->pending_effects_cap ? rs->pending_effects_cap * 2 : 16;
-    rs->pending_effects = hzstd_heap_realloc(rs->pending_effects, cap * sizeof(*rs->pending_effects), "hzstd_pending_effects");
-    rs->pending_effects_cap = cap;
-  }
-  rs->pending_effects[rs->pending_effects_len++] = comp;
-}
-
-// Delivers every queued scheduler call in the order the nodes went dirty.
-// A scheduler may write cells, and those writes queue and deliver their
-// own notifications while this loop is still running -- the guard keeps
-// the nested delivery from draining the list out from under the outer
-// one; the outer loop reaches the appended entries itself.
-//
-// A delivery a recovered panic cut short leaves its delivered entries NULL
-// and the rest pending; the next delivery skips the one and makes the other.
-//
-// Every scheduler runs under the context of the write that delivers it, passed on as the pointer the write received.
-static void deliver_effects(hzstd_context_t *ctx)
-{
-  hzstd_reactive_task_state_t* rs = tracking(ctx);
-  if (rs->delivering_effects) {
-    return;
-  }
-  rs->delivering_effects = 1;
-  for (size_t i = 0; i < rs->pending_effects_len; i++) {
-    hzstd_computed_node_t* comp = rs->pending_effects[i];
-    rs->pending_effects[i] = NULL;
-    if (comp && comp->scheduler && !comp->stopped) {
-      comp->scheduler(ctx, comp->scheduler_thunk);
+  while (evaluating != NULL) {
+    if (evaluating == node) {
+      return true;
     }
+    evaluating = evaluating->eval_parent;
   }
-  rs->pending_effects_len = 0;
-  rs->delivering_effects = 0;
+  return false;
 }
 
-static void mark_dirty(hzstd_reactive_task_state_t* rs, hzstd_node_t* node)
+// Marks everything that depends on `node` and triggers the watchers among it.
+// A write passes no `evaluating`; a panic restore passes the chain of running
+// evaluations, whose watchers wait for the next write (see
+// hzstd_reactive_restore_state in the header).
+static void mark_dirty(hzstd_thread_t* thread, hzstd_node_t* node, const hzstd_computed_node_t* evaluating)
 {
   hzstd_dep_edge_t* edge = node->dependents;
 
@@ -232,14 +296,142 @@ static void mark_dirty(hzstd_reactive_task_state_t* rs, hzstd_node_t* node)
 
     if (!comp->dirty) {
       comp->dirty = 1;
-      if (comp->scheduler) {
-        queue_effect(rs, comp);
+      if (comp->watch) {
+        if (!is_evaluating(evaluating, comp)) {
+          hzstd_watch_trigger(thread, comp);
+        }
+        else if (hzstd_watch_takes_trigger(thread, comp)) {
+          comp->watch->owed = true;
+          hzstd_watch_link(&thread->watch_deferred, comp->watch);
+        }
       }
-      mark_dirty(rs, &comp->base);
+      mark_dirty(thread, &comp->base, evaluating);
     }
 
     edge = edge->next;
   }
+}
+
+static hzstd_none_t hzstd_watch_job(hzstd_context_t* ctx, void* arg)
+{
+  hzstd_computed_node_t* node = arg;
+  hzstd_watch_t* w = node->watch;
+  w->owed = false;
+  hzstd_watch_run_begin(node);
+  w->job(ctx, w->thunk);
+  hzstd_watch_run_end(ctx, node);
+  return (hzstd_none_t) { 0 };
+}
+
+void hzstd_watch_spawn_pending(hzstd_thread_t* thread)
+{
+  while (thread->watch_spawn.head != NULL) {
+    hzstd_watch_t* w = thread->watch_spawn.head;
+    // Unlinked only once the task exists: an allocation limit panics in here,
+    // and the watcher is then still pending.
+    hzstd_event_spawn(&w->registration, hzstd_watch_job, w->node, false);
+    hzstd_watch_unlink(w);
+  }
+}
+
+static void hzstd_watch_drop(hzstd_watch_list_t* list)
+{
+  while (list->head != NULL) {
+    hzstd_watch_t* w = list->head;
+    hzstd_watch_unlink(w);
+    w->owed = false;
+  }
+}
+
+void hzstd_watch_drop_pending(hzstd_thread_t* thread)
+{
+  hzstd_watch_drop(&thread->watch_spawn);
+  hzstd_watch_drop(&thread->watch_deferred);
+}
+
+static hzstd_watch_t* hzstd_watch_new(hzstd_context_t* ctx, hzstd_computed_node_t* node)
+{
+  if (node->watch != NULL) {
+    hzstd_panic("Internal Runtime Error: a computed was made a watcher twice");
+  }
+  hzstd_watch_t* w = hzstd_heap_allocate(sizeof(*w), "hzstd_watch_t");
+  w->node = node;
+  hzstd_event_registration_init(&w->registration, ctx, hzstd_task_priority(ctx));
+  node->watch = w;
+  return w;
+}
+
+void hzstd_watch_by_spawn(hzstd_context_t* ctx, hzstd_computed_node_t* node, hzstd_computed_entry_t job, void* thunk)
+{
+  hzstd_watch_t* w = hzstd_watch_new(ctx, node);
+  w->job = job;
+  w->thunk = thunk;
+}
+
+hzstd_watch_list_t* hzstd_watch_queue_new(void)
+{
+  return hzstd_heap_allocate(sizeof(hzstd_watch_list_t), "hzstd_watch_list_t");
+}
+
+void hzstd_watch_by_queue(hzstd_context_t* ctx, hzstd_computed_node_t* node, hzstd_watch_list_t* queue, void* item)
+{
+  hzstd_watch_t* w = hzstd_watch_new(ctx, node);
+  w->queue = queue;
+  w->item = item;
+}
+
+void* hzstd_watch_queue_pop(hzstd_watch_list_t* queue)
+{
+  hzstd_watch_t* w = queue->head;
+  if (w == NULL) {
+    return NULL;
+  }
+  hzstd_watch_unlink(w);
+  w->owed = false;
+  return w->item;
+}
+
+void hzstd_watch_pause(hzstd_computed_node_t* node)
+{
+  hzstd_watch_t* w = node->watch;
+  w->paused = true;
+  if (w->linked != NULL) {
+    hzstd_watch_unlink(w);
+    w->owed = false;
+  }
+}
+
+void hzstd_watch_resume(hzstd_context_t* ctx, hzstd_computed_node_t* node)
+{
+  hzstd_watch_t* w = node->watch;
+  if (!w->paused) {
+    return;
+  }
+  w->paused = false;
+  if (node->dirty) {
+    hzstd_watch_trigger(ctx->thread, node);
+    hzstd_watch_spawn_pending(ctx->thread);
+  }
+}
+
+int hzstd_watch_is_paused(hzstd_computed_node_t* node) { return node->watch->paused; }
+
+void hzstd_watch_run_begin(hzstd_computed_node_t* node) { node->watch->running = true; }
+
+void hzstd_watch_run_end(hzstd_context_t* ctx, hzstd_computed_node_t* node)
+{
+  hzstd_watch_t* w = node->watch;
+  w->running = false;
+  // Owed and in no list: a write reached it while the job ran.
+  if (!w->owed || w->linked != NULL) {
+    return;
+  }
+  if (w->paused || node->stopped) {
+    w->owed = false;
+    return;
+  }
+  hzstd_watch_link(&ctx->thread->watch_spawn, w);
+  hzstd_watch_spawn_pending(ctx->thread);
 }
 
 void* hzstd_reactive_cell_read(hzstd_context_t* ctx, hzstd_reactive_cell_t* cell)
@@ -253,19 +445,15 @@ void* hzstd_reactive_cell_read(hzstd_context_t* ctx, hzstd_reactive_cell_t* cell
 
 void hzstd_reactive_cell_write(hzstd_context_t *ctx, hzstd_reactive_cell_t* cell)
 {
-  hzstd_reactive_task_state_t* rs = tracking(ctx);
-  rs->write_depth++;
-  mark_dirty(rs, &cell->base);
-  rs->write_depth--;
-  if (rs->write_depth == 0) {
-    deliver_effects(ctx);
+  hzstd_thread_t* thread = ctx->thread;
+  while (thread->watch_deferred.head != NULL) {
+    hzstd_watch_t* w = thread->watch_deferred.head;
+    hzstd_watch_unlink(w);
+    w->owed = false;
+    hzstd_watch_trigger(thread, w->node);
   }
-}
-
-void hzstd_computed_set_scheduler(hzstd_computed_node_t* c, hzstd_computed_entry_t entry, void* thunk)
-{
-  c->scheduler = entry;
-  c->scheduler_thunk = thunk;
+  mark_dirty(thread, &cell->base, NULL);
+  hzstd_watch_spawn_pending(thread);
 }
 
 int hzstd_computed_is_dirty(hzstd_computed_node_t* c) { return c->dirty; }
@@ -274,8 +462,12 @@ void hzstd_computed_stop(hzstd_computed_node_t* c)
 {
   clear_dependencies(c);
   c->stopped = 1;
-  c->scheduler = NULL;
-  c->scheduler_thunk = NULL;
+  if (c->watch != NULL) {
+    if (c->watch->linked != NULL) {
+      hzstd_watch_unlink(c->watch);
+    }
+    c->watch->owed = false;
+  }
 }
 
 hzstd_computed_node_t* hzstd_reactive_pause_tracking(hzstd_context_t* ctx)
@@ -303,8 +495,6 @@ void hzstd_reactive_save_state(hzstd_context_t* ctx, hzstd_reactive_state_t* sta
   hzstd_reactive_task_state_t* rs = tracking(ctx);
   state->current = rs->current_computed;
   state->evaluating = rs->evaluating;
-  state->write_depth = rs->write_depth;
-  state->delivering = rs->delivering_effects;
   state->active_watcher = rs->active_watcher;
 }
 
@@ -315,17 +505,15 @@ void hzstd_reactive_restore_state(hzstd_context_t* ctx, const hzstd_reactive_sta
   // dependencies only half recorded, so it is dirty again. Its dependents
   // are marked too, as if it had been written -- a dirty node with a clean
   // dependent would stop every later write from reaching that dependent.
-  // What the marking owes a scheduler is delivered by the next write.
-  hzstd_computed_node_t* comp = rs->evaluating;
+  hzstd_computed_node_t* running = rs->evaluating;
+  hzstd_computed_node_t* comp = running;
   while (comp && comp != state->evaluating) {
     comp->dirty = 1;
-    mark_dirty(rs, &comp->base);
+    mark_dirty(ctx->thread, &comp->base, running);
     comp = comp->eval_parent;
   }
   rs->evaluating = state->evaluating;
   rs->current_computed = state->current;
-  rs->write_depth = state->write_depth;
-  rs->delivering_effects = state->delivering;
   // A panic out of a watcher's callback skipped putting the previous active
   // watcher back.
   rs->active_watcher = state->active_watcher;

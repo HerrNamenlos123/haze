@@ -2,19 +2,12 @@ __c__("#include \"ffi/haze_image.c\"");
 export __c__("#include \"ffi/public/haze_image.h\"");
 
 namespace ffi {
-    export extern C fn haze_image_load_memory(data: cptr, length: int, desiredChannels: int): haze_image_result_t :: final;
-    export extern C fn haze_image_failure_reason(): str :: final;
-    export extern C fn haze_image_encode_png(pixels: cptr, width: int, height: int, channels: int): haze_image_png_result_t :: final;
-    export extern C fn haze_image_decode_start(data: cptr, length: int, desiredChannels: int): cptr :: final;
-    export extern C fn haze_image_decode_done(job: cptr): bool :: final;
-    export extern C fn haze_image_decode_result(job: cptr): haze_image_result_t :: final;
-    export extern C fn haze_image_decode_failure(job: cptr): str :: final;
-    export extern C fn haze_image_info(data: cptr, length: int): haze_image_info_t :: final;
-    export extern C fn haze_image_resize(pixels: cptr, width: int, height: int, channels: int, newWidth: int, newHeight: int): cptr :: final;
-    export extern C fn haze_image_png_start(data: cptr, length: int, pixels: cptr, width: int, height: int, channels: int): cptr :: final;
-    export extern C fn haze_image_png_done(job: cptr): bool :: final;
-    export extern C fn haze_image_png_result(job: cptr): haze_image_png_result_t :: final;
-    export extern C fn haze_image_png_failure(job: cptr): str :: final;
+    export extern C noemit fn haze_image_load_memory(data: cptr, length: int, desiredChannels: int): haze_image_result_t :: final, context;
+    export extern C noemit fn haze_image_failure_reason(): str :: final;
+    export extern C noemit fn haze_image_encode_png(pixels: cptr, width: int, height: int, channels: int): haze_image_png_result_t :: final, context;
+    export extern C noemit fn haze_image_convert_png(data: cptr, length: int): haze_image_png_result_t :: final, context;
+    export extern C noemit fn haze_image_info(data: cptr, length: int): haze_image_info_t :: final;
+    export extern C noemit fn haze_image_resize(pixels: cptr, width: int, height: int, channels: int, newWidth: int, newHeight: int): cptr :: final;
 
     export extern C noemit struct haze_image_result_t {
         pixels: cptr;
@@ -22,11 +15,13 @@ namespace ffi {
         height: int;
         channels: int;
         sourceChannels: int;
+        error: str;
     }
 
     export extern C noemit struct haze_image_png_result_t {
         data: cptr;
         length: int;
+        error: str;
     }
 
     export extern C noemit struct haze_image_info_t {
@@ -59,7 +54,8 @@ export opaque ref struct Image {
     //
     // Both constructors panic on a file that doesn't decode, which suits
     // assets shipped with the program. For data from outside -- a download,
-    // a paste -- use decode(), which reports it instead.
+    // a paste -- use decode(), which reports it instead. Both suspend like
+    // decode().
     fn constructor(path: str, desiredChannels: int = 4) {
         if let d = fs.readBinary(path) {
             return Image.fromMemory(path, d, desiredChannels);
@@ -104,7 +100,7 @@ export opaque ref struct Image {
         let valid = false;
         __c__("valid = result.pixels != NULL;");
         if !valid {
-            return Error { message: ffi.haze_image_failure_reason() };
+            return Error { message: result.error };
         }
         return Image.fromDecoded(result);
     }
@@ -153,64 +149,22 @@ export opaque ref struct Image {
     }
 }
 
-// An image being decoded on a worker thread -- see decodeAsync.
-export opaque ref struct ImageDecode {
-    job: cptr;
-    // The encoded image, which the worker reads until it is done.
-    data: Bytes;
-
-    static fn start(data: Bytes, desiredChannels: int): ImageDecode {
-        // A one-byte Bytes holds its byte inline (see Image.decode), where
-        // the worker could not read it once this returns -- and one byte is
-        // no image anyway, so the worker is given none, and says so.
-        let ptr = none as cptr;
-        let length = data.length;
-        if length == 1 {
-            length = 0;
-        }
-        else {
-            __c__("ptr = data.basePtr + data.offset;");
-        }
-        return ImageDecode {
-            job: ffi.haze_image_decode_start(ptr, length, desiredChannels),
-            data: data,
-        };
-    }
-
-    fn done(): bool {
-        return ffi.haze_image_decode_done(this.job);
-    }
-
-    // What decode() would have returned. Panics before done().
-    fn result(): Result<Image, Error> {
-        if !this.done() {
-            sys.panic("ImageDecode.result() before the image is decoded -- check done() first");
-        }
-        let result = ffi.haze_image_decode_result(this.job);
-        let valid = false;
-        __c__("valid = result.pixels != NULL;");
-        if !valid {
-            return Error { message: ffi.haze_image_decode_failure(this.job) };
-        }
-        return Image.fromDecoded(result);
-    }
-}
-
 // Decodes an image file held in memory: PNG, JPEG, BMP, GIF (first frame),
 // TGA, PSD, PNM. desiredChannels works as in the Image constructors.
+//
+// Suspends the calling task: an image of more than 4 KiB of pixels is decoded
+// on a thread of its own (a megapixel takes tens of milliseconds), so other
+// tasks run meanwhile. `data` must not change until it returns. It is a
+// suspension point whatever the size, so it panics inside a computed or a
+// template. To go on while it decodes, spawn a task:
+//
+//     let decoding = task.spawn((): Result<image.Image, image.Error> => image.decode(data));
+//     // ... each frame:
+//     if decoding.isDone() {
+//         if let decoded = decoding.join() { ... }
+//     }
 export fn decode(data: Bytes, desiredChannels: int = 4): Result<Image, Error> {
     return Image.decode(data, desiredChannels);
-}
-
-// decode() on a worker thread, for a caller that must not wait for it: a
-// megapixel takes tens of milliseconds. Poll done() (once a frame, say),
-// then take the result(). The work goes on even if the ImageDecode is
-// dropped; it is simply never read.
-export fn decodeAsync(data: Bytes, desiredChannels: int = 4): ImageDecode {
-    if desiredChannels < 0 || desiredChannels > 4 {
-        sys.panic(f"decodeAsync: desiredChannels must be 0 to 4, not {desiredChannels}");
-    }
-    return ImageDecode.start(data, desiredChannels);
 }
 
 // What an image file's header says about the image in it.
@@ -255,8 +209,13 @@ fn pngObstacle(img: Image): str {
     return "";
 }
 
-// Wraps the PNG haze_image_encode_png wrote, which has data.
+// What haze_image_encode_png or haze_image_convert_png made.
 fn pngOf(result: ffi.haze_image_png_result_t): Result<Bytes, Error> {
+    let valid = false;
+    __c__("valid = result.data != NULL;");
+    if !valid {
+        return Error { message: result.error };
+    }
     do unsafe {
         let png = Bytes();
         __c__("png.basePtr = result.data;");
@@ -308,6 +267,14 @@ export fn resize(img: Image, width: int, height: int): Image {
 
 // Encodes an image as a PNG file, keeping its channel count (grey, grey with
 // alpha, RGB or RGBA).
+//
+// Suspends the calling task: more than 4 KiB of pixels are encoded on a
+// thread of its own (a megapixel takes a hundred milliseconds and more), so
+// other tasks run meanwhile. The pixels must not change until it returns. It
+// is a suspension point whatever the size, so it panics inside a computed or a
+// template:
+//
+//     if let png = image.encodePng(picture) { fs.writeBinary("out.png", png); }
 export fn encodePng(img: Image): Result<Bytes, Error> {
     let obstacle = pngObstacle(img);
     if obstacle.length > 0 {
@@ -318,7 +285,8 @@ export fn encodePng(img: Image): Result<Bytes, Error> {
     let single: u8 = 0;
     let ptr = none as cptr;
     if pixels.length == 1 {
-        // A 1x1 grey image: the byte may be held inline (see decode).
+        // A 1x1 grey image: the byte may be held inline (see decode). So small
+        // an image is encoded on this task, while `single` is there.
         single = pixels[0];
         __c__("ptr = &single;");
     }
@@ -326,100 +294,27 @@ export fn encodePng(img: Image): Result<Bytes, Error> {
         __c__("ptr = pixels.basePtr + pixels.offset;");
     }
 
-    let result = ffi.haze_image_encode_png(ptr, img.width, img.height, img.channels);
-
-    let valid = false;
-    __c__("valid = result.data != NULL;");
-    if !valid {
-        return Error { message: "PNG encoding failed" };
-    }
-    return pngOf(result);
-}
-
-// A PNG being made on a worker thread -- see encodePngAsync and
-// convertToPngAsync.
-export opaque ref struct PngEncode {
-    job: cptr;
-    // The pixels or the image file, which the worker reads until it is done.
-    source: Bytes;
-    // Why there is nothing to encode -- then there is no job either.
-    obstacle: str = "";
-
-    static fn ofPixels(img: Image): PngEncode {
-        let obstacle = pngObstacle(img);
-        if obstacle.length > 0 {
-            return PngEncode { job: none as cptr, source: img.pixels, obstacle: obstacle };
-        }
-        // A 1x1 grey image: the byte may be held inline (see decode). The
-        // worker could not read a local once this returns, but so small an
-        // image is encoded before haze_image_png_start does.
-        let pixels = img.pixels;
-        let single: u8 = 0;
-        let ptr = none as cptr;
-        if pixels.length == 1 {
-            single = pixels[0];
-            __c__("ptr = &single;");
-        }
-        else {
-            __c__("ptr = pixels.basePtr + pixels.offset;");
-        }
-        return PngEncode {
-            job: ffi.haze_image_png_start(none as cptr, 0, ptr, img.width, img.height, img.channels),
-            source: pixels,
-        };
-    }
-
-    static fn ofFile(data: Bytes): PngEncode {
-        // No image fits in one byte -- and that byte may be held inline,
-        // where there is nothing to point at.
-        if data.length <= 1 {
-            return PngEncode { job: none as cptr, source: data, obstacle: "not an image" };
-        }
-        let ptr = none as cptr;
-        __c__("ptr = data.basePtr + data.offset;");
-        return PngEncode {
-            job: ffi.haze_image_png_start(ptr, data.length, none as cptr, 0, 0, 0),
-            source: data,
-        };
-    }
-
-    fn done(): bool {
-        if this.obstacle.length > 0 {
-            return true;
-        }
-        return ffi.haze_image_png_done(this.job);
-    }
-
-    // The PNG file. Panics before done().
-    fn result(): Result<Bytes, Error> {
-        if this.obstacle.length > 0 {
-            return Error { message: this.obstacle };
-        }
-        if !this.done() {
-            sys.panic("PngEncode.result() before the PNG is encoded -- check done() first");
-        }
-        let result = ffi.haze_image_png_result(this.job);
-        let valid = false;
-        __c__("valid = result.data != NULL;");
-        if !valid {
-            let failure = ffi.haze_image_png_failure(this.job);
-            return Error { message: failure.length > 0 ? failure : "PNG encoding failed" };
-        }
-        return pngOf(result);
-    }
-}
-
-// encodePng() on a worker thread, for a caller that must not wait for it: a
-// megapixel takes a hundred milliseconds and more. Poll done() (once a
-// frame, say), then take the result(). The work goes on even if the
-// PngEncode is dropped; it is simply never read.
-export fn encodePngAsync(img: Image): PngEncode {
-    return PngEncode.ofPixels(img);
+    return pngOf(ffi.haze_image_encode_png(ptr, img.width, img.height, img.channels));
 }
 
 // Turns any image file decode() reads -- a JPEG, a BMP, ... -- into a PNG
-// file, on a worker thread like encodePngAsync. The PNG keeps the file's
-// channel count.
-export fn convertToPngAsync(data: Bytes): PngEncode {
-    return PngEncode.ofFile(data);
+// file with the file's channel count. Fails where decode() would.
+//
+// Suspends the calling task like decode() and encodePng(), and panics inside a
+// computed or a template like them. `data` must not change until it returns.
+//
+//     if let png = image.convertToPng(bmp) { fs.writeBinary("out.png", png); }
+export fn convertToPng(data: Bytes): Result<Bytes, Error> {
+    // A one-byte Bytes holds its byte inline (see Image.decode).
+    let single: u8 = 0;
+    let ptr = none as cptr;
+    let length = data.length;
+    if length == 1 {
+        single = data[0];
+        __c__("ptr = &single;");
+    }
+    else {
+        __c__("ptr = data.basePtr + data.offset;");
+    }
+    return pngOf(ffi.haze_image_convert_png(ptr, length));
 }

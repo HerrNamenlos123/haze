@@ -468,31 +468,22 @@ typedef struct {
 
 // The reactive core's evaluation state (see hzstd_reactive.c) at the time a
 // recovery frame was pushed. A panic longjmps out of every computed being
-// evaluated and every write being delivered between the panic site and the
-// frame, skipping the code that would have put this state back, so the
-// recovery path restores it -- see hzstd_reactive_restore_state.
+// evaluated between the panic site and the frame, skipping the code that would
+// have put this state back, so the recovery path restores it -- see
+// hzstd_reactive_restore_state.
 typedef struct {
   struct hzstd_computed_node_t *current;
   struct hzstd_computed_node_t *evaluating;
-  int write_depth;
-  int delivering;
   void *active_watcher;
 } hzstd_reactive_state_t;
 
 // The reactive core's tracking state (hzstd_reactive.c). It follows the call
-// stack of the task that runs (a computed being evaluated, a write delivering
-// its effects), so it is the task's, never the thread's (C377, C598): two tasks
-// interleaving on one thread must not see each other's.
+// stack of the task that runs (a computed being evaluated, a watcher's callback),
+// so it is the task's, never the thread's (C377, C598): two tasks interleaving
+// on one thread must not see each other's.
 typedef struct {
   struct hzstd_computed_node_t *current_computed; // the computed whose reads are tracked, or NULL
   struct hzstd_computed_node_t *evaluating;       // the computed whose body runs (tracking paused or not)
-  int write_depth;                                // > 0 while a write marks the graph dirty
-  int delivering_effects;
-  // Effects owed a scheduler call, collected while a write marks and
-  // delivered once it is done.
-  struct hzstd_computed_node_t **pending_effects;
-  size_t pending_effects_len;
-  size_t pending_effects_cap;
   // rx's active watcher (a Haze rx.WatchHandle, or NULL), never inherited by
   // a new task (TL-7).
   void *active_watcher;
@@ -680,6 +671,17 @@ typedef struct {
 
 // How many mutex holds a task keeps inline before it needs an overflow array.
 #define HZSTD_HELD_LOCKS_INLINE 8
+
+// A watcher of the reactive core (hzstd_reactive.c), and a list of watchers
+// that wait for something: a queue's, or one of a thread's two below. The list
+// is linked through the watchers themselves, so adding one allocates nothing,
+// and a watcher is in at most one list at a time.
+typedef struct hzstd_watch_t hzstd_watch_t;
+typedef struct {
+  hzstd_watch_t *head;
+  hzstd_watch_t *tail;
+} hzstd_watch_list_t;
+
 struct hzstd_thread_t {
   // The two fields generated code reads (S5-12, as hzstd_task_t's TL-4 pair):
   // they stay first, in this order. global_blocks[i] is the per-thread block
@@ -701,6 +703,13 @@ struct hzstd_thread_t {
   // while the running task has a suspension window open, so that every call
   // takes the slow path and counts as a suspension point (hzstd_sched.c).
   _Atomic double yield_gate;
+  // Spawn watchers a write (or a recovered panic) triggered whose job tasks are
+  // not made yet: a write makes them once it has marked the graph, and so does
+  // the top of the scheduler's next turn (hzstd_watch_spawn_pending).
+  hzstd_watch_list_t watch_spawn;
+  // Watchers a recovered panic marked while their own getter was running: the
+  // thread's next write triggers them.
+  hzstd_watch_list_t watch_deferred;
 };
 
 // What a task runs: an `extern C` function defined in Haze (so it returns
@@ -739,7 +748,10 @@ struct hzstd_task_t {
   fiber_stack stack;  // all zero until the task first runs (it gets one then)
   hzstd_task_state_t state;
   bool background;    // does not keep its thread alive (C304, C435)
-  hzstd_task_t *next_ready;  // the ready queue, or the wait queue it is in
+  // 0 to 255, higher runs first (S6-1): the level of the ready queue it joins
+  // whenever it is readied. Set when the task is made, never changes.
+  uint8_t priority;
+  hzstd_task_t *next_ready;  // the ready queue (its level's), or the wait queue it is in
   hzstd_task_t *prev_live;   // the scheduler's registry of unfinished tasks
   hzstd_task_t *next_live;
   hzstd_task_entry_t entry;
@@ -760,6 +772,19 @@ struct hzstd_task_t {
   bool in_queue;
   _Atomic uint32_t wait_reason;
   void *sleep_timer;                 // its uv_timer_t, if suspended in time.sleep
+  // Its record of a blocking call on the thread pool (hzstd_task_run_blocking,
+  // S6-9) from the call until hzstd_blocking_finish, or the completion it
+  // waits for (hzstd_completion_wait); the kill releases what is still set.
+  struct hzstd_blocking_t *blocking;
+  struct hzstd_completion_t *completion;
+  // Waits on the thread's loop (hzstd_streams.c), the kill gives back what is
+  // still set: the record of the child process it waits for (run, runCaptured,
+  // join), its pending write to a child's stdin, whether it waits for stdin to
+  // bring bytes, and whether it holds the turn to read stdin.
+  struct hzstd_process_t *process;
+  struct hzstd_process_write_t *process_write;
+  bool stdin_reading;
+  bool stdin_held;
   // Identity, for the profiler (docs/profiler-timelines.md): process-unique,
   // never reused, the main task 1; the task that spawned it (0: the runtime)
   // and where task.spawn was called.
@@ -893,6 +918,31 @@ typedef struct {
   hzstd_fs_error_t error;
 } hzstd_fs_path_result_t;
 
+// What hzstd_file_open_read and hzstd_file_open_write give when error.code is
+// none: the file of a FileReader or FileWriter (GC memory), and for a read its
+// size when opened.
+typedef struct {
+  void *handle;
+  hzstd_int_t size;
+  hzstd_fs_error_t error;
+} hzstd_fs_open_result_t;
+
+// One read of a FileReader's file (hzstd_file_read): `got` bytes were read,
+// `ended` once a read found the end of the file.
+typedef struct {
+  hzstd_int_t got;
+  bool ended;
+  hzstd_fs_error_t error;
+} hzstd_fs_read_step_t;
+
+// A file's bytes (hzstd_fs_read_file): `length` bytes of GC memory at `data`,
+// NULL when there are none.
+typedef struct {
+  void *data;
+  hzstd_int_t length;
+  hzstd_fs_error_t error;
+} hzstd_fs_bytes_t;
+
 // What hzstd_file_lock gives: the lock's handle (a file descriptor, or a
 // Windows HANDLE as an integer) when error.code is none.
 typedef struct {
@@ -907,7 +957,7 @@ typedef struct {
 } hzstd_file_stat_t;
 
 typedef struct {
-  void *handle; // malloc'd internal struct; freed by hzstd_close_dir
+  void *handle; // the listing, until hzstd_close_dir; NULL on an error
   hzstd_fs_error_code_t error;
 } hzstd_open_dir_result_t;
 
@@ -1028,11 +1078,11 @@ typedef struct {
 // ── Reactive ─────────────────────────────────────────────────────────────────
 
 // How C runs a Haze closure the reactive core was handed (a computed's body,
-// an effect's scheduler): `entry` is an `extern C` function defined in Haze
+// a spawn watcher's job): `entry` is an `extern C` function defined in Haze
 // (reactive.hz) that runs the closure boxed in `thunk`. C never calls a Haze
 // closure itself (Axiom C211, C402): it gets the context pointer from the Haze
-// code that read or wrote, and passes it to the entry (C401). The pointer is
-// valid only during that call (C400).
+// code that read, or from the watcher's job task, and passes it to the entry
+// (C401). The pointer is valid only during that call (C400).
 typedef void *(*hzstd_computed_entry_t)(hzstd_context_t *ctx, void *thunk);
 
 typedef struct hzstd_dep_edge_t hzstd_dep_edge_t;
@@ -1075,11 +1125,10 @@ struct hzstd_computed_node_t {
   hzstd_computed_entry_t entry;
   void *thunk;
 
-  // An effect (see hzstd_computed_set_scheduler): called once when the node
-  // goes clean -> dirty, after the write that dirtied it has finished
-  // propagating. NULL for a plain computed, which is only ever pulled.
-  hzstd_computed_entry_t scheduler;
-  void *scheduler_thunk;
+  // The node is a watcher's (hzstd_watch_by_spawn, hzstd_watch_by_queue): the
+  // marking that turns it from clean to dirty triggers the watcher. NULL for a
+  // plain computed, which is only ever pulled.
+  hzstd_watch_t *watch;
   // Set by hzstd_computed_stop: the node never runs or subscribes again.
   int stopped;
   // While the body runs: the computed whose evaluation this one runs inside, if

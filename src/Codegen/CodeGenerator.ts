@@ -256,6 +256,9 @@ class CodeGenerator {
       this.out.function_definitions
         .writeLine("int32_t main(int argc, const char* argv[]) {")
         .pushIndent();
+      // Before anything else, so that every thread of the process inherits
+      // the mask (docs/async-decisions.md S6-7).
+      this.out.function_definitions.writeLine("hzstd_signals_block();");
       this.out.function_definitions.writeLine("hzstd_initialize();");
 
       const have = new Set<string>();

@@ -58,9 +58,10 @@ fn setHeld(n: int) {
     context = c;
 }
 
-// ── 1. reactive code runs under its reader's / writer's context ─────────────
-// A computed is evaluated by whoever reads it; a watcher's scheduler (here a
-// synchronous one) is run by the write that makes its node dirty.
+// ── 1. which context reactive code runs under ───────────────────────────────
+// A computed is evaluated by whoever reads it; a spawn watcher's job runs with
+// the settings of the code that registered it, a queue watcher's under the
+// context of whoever runs the job. A write runs neither.
 fn tReactive(t: mut Checks) {
     setHeld(10);
     let comp = context.clone(() => {
@@ -85,64 +86,86 @@ fn tReactive(t: mut Checks) {
     });
     t.check("for over computeds evaluates each under the loop's context", fromLoop == 71);
 
-    let sync: rx.WatchOptions = { scheduler: (job: mut rx.WatchJob): none => { job.run(); } };
-
     let r = rx.reactive<int>(1);
     let seen: mut ref Box<int> = { value: -1 };
     let h1 = context.clone(() => {
         setHeld(40);
-        return rx.watch(() => r, (v, old) => { seen.value = held(); }, sync);
+        return rx.watchBySpawn(() => r, (v, old) => { seen.value = held(); });
     });
     context.clone(() => {
         setHeld(50);
         r := 2;
     });
-    t.check("a watcher runs under the context of the write (:=), not its creator's", seen.value == 50);
+    sys.yield();
+    t.check("a spawn watcher runs under its registering code's context, not the write's", seen.value == 40);
+
+    let queue: mut rx.WatchQueue<int> = rx.WatchQueue<int> {};
+    let runUnder = (n: int) => {
+        context.clone(() => {
+            setHeld(n);
+            while true {
+                let next = queue.pop();
+                if next is none {
+                    return;
+                }
+                next.job.run();
+            }
+        });
+    };
 
     let items = rx.reactive<[]int>([1]);
     let seenPush: mut ref Box<int> = { value: -1 };
-    let h2 = rx.watch(() => items.length, (v, old) => { seenPush.value = held(); }, sync);
+    let h2 = rx.watchByQueue(queue, 0, () => items.length, (v, old) => { seenPush.value = held(); });
     context.clone(() => {
         setHeld(60);
         items.push(2);
     });
-    t.check("a watcher runs under the context of a push", seenPush.value == 60);
+    t.check("a push only queues its watcher", seenPush.value == -1);
+    runUnder(61);
+    t.check("a queued watcher runs under the context of run()", seenPush.value == 61);
 
     let seenPop: mut ref Box<int> = { value: -1 };
-    let h3 = rx.watch(() => items.length, (v, old) => { seenPop.value = held(); }, sync);
+    let h3 = rx.watchByQueue(queue, 0, () => items.length, (v, old) => { seenPop.value = held(); });
     context.clone(() => {
         setHeld(70);
         let x = items.pop();
     });
-    t.check("a watcher runs under the context of a pop", seenPop.value == 70);
+    runUnder(71);
+    t.check("a pop queues its watcher", seenPop.value == 71);
 
     let seenWhole: mut ref Box<int> = { value: -1 };
-    let h4 = rx.watch(() => items.length, (v, old) => { seenWhole.value = held(); }, sync);
+    let h4 = rx.watchByQueue(queue, 0, () => items.length, (v, old) => { seenWhole.value = held(); });
     context.clone(() => {
         setHeld(80);
         items := [rx.reactive<int>(7), rx.reactive<int>(8), rx.reactive<int>(9)] as []rx.Reactive<int>;
     });
-    t.check("a watcher runs under the context of a whole deep-array :=", seenWhole.value == 80);
+    runUnder(81);
+    t.check("a whole deep-array := queues its watcher", seenWhole.value == 81);
 
-    // A write made inside a callback is delivered by the outer write's loop,
-    // under the outer write's context (DEVELOPMENT.md, the hidden context).
+    // A write made inside a callback triggers the other watcher, which runs
+    // under its own registering context.
     let outer = rx.reactive<int>(0);
     let inner = rx.reactive<int>(0);
     let seenOuter: mut ref Box<int> = { value: -1 };
     let seenInner: mut ref Box<int> = { value: -1 };
-    let h5 = rx.watch(() => outer, (v, old) => {
-        seenOuter.value = held();
-        context.clone(() => {
-            setHeld(99);
-            inner := 1;
-        });
-    }, sync);
-    let h6 = rx.watch(() => inner, (v, old) => { seenInner.value = held(); }, sync);
-    context.clone(() => {
+    let h5 = context.clone(() => {
         setHeld(90);
-        outer := 1;
+        return rx.watchBySpawn(() => outer, (v, old) => {
+            seenOuter.value = held();
+            context.clone(() => {
+                setHeld(99);
+                inner := 1;
+            });
+        });
     });
-    t.check("a write inside a callback is delivered under the outer write's context", seenOuter.value == 90 && seenInner.value == 90);
+    let h6 = context.clone(() => {
+        setHeld(95);
+        return rx.watchBySpawn(() => inner, (v, old) => { seenInner.value = held(); });
+    });
+    outer := 1;
+    sys.yield();
+    sys.yield();
+    t.check("a write inside a callback does not hand its context on", seenOuter.value == 90 && seenInner.value == 95);
     t.check("reactive: the caller's context is unchanged", held() == 10);
 }
 
@@ -289,7 +312,7 @@ fn main(): int {
     return 0;
 }
 """,
-            "all 28 checks passed");
+            "all 29 checks passed");
 
         // Reading an optional field needs no context, so `?.` field reads work
         // in an extern C body: the impossible branch of the expansion is a C

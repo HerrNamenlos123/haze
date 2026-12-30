@@ -4,10 +4,7 @@
 // what happens when the folder is already on disk, and which names are
 // refused.
 //
-// haze-notes is an executable, so nothing can depend on it: run this from a
-// throwaway exe project inside the repository that depends on unicode, with
-// src/vault.hz and src/filetree.hz copied in verbatim and this file as its
-// main.hz.
+// Run: haze-notes/tests/run-test.sh haze-notes/tests/vault-create-tests.hz vault.hz filetree.hz
 
 ref struct State {
     checks: int = 0;
@@ -74,7 +71,7 @@ fn indexArenaChunks(path: str, hint: ArenaUsage): int {
 // The whole tree, every folder open, one row per line.
 fn treeText(root: str): str {
     let index = indexNotes(root);
-    let rows: []TreeRow = [];
+    let rows: mut []TreeRow = [];
     flattenTree(index, expandedSet(foldersOf(index)), rows);
     let text = "";
     for row in rows {
@@ -88,7 +85,7 @@ fn treeText(root: str): str {
 // Every file, every folder open, ghosts marked with "~".
 fn allText(root: str): str {
     let index = everythingWalk(root).index(true);
-    let rows: []TreeRow = [];
+    let rows: mut []TreeRow = [];
     flattenTree(index, expandedSet(foldersOf(index)), rows);
     let text = "";
     for row in rows {
@@ -107,7 +104,7 @@ fn everythingWalk(root: str): VaultWalk {
 
 // Every folder of `index`.
 fn foldersOf(index: VaultIndex): []str {
-    let out: []str = [];
+    let out: mut []str = [];
     for (let i = 0; i < index.count; i++) {
         let e = index.entry(i);
         if isIndexFolder(e) {

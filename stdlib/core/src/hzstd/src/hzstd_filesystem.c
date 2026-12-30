@@ -1,6 +1,7 @@
 
 #include "../include/hzstd_filesystem.h"
 #include "../include/hzstd_memory.h"
+#include "../include/hzstd_runtime.h"
 #include "../include/hzstd_string.h"
 #include "../include/hzstd_text.h"
 
@@ -76,14 +77,13 @@ static hzstd_fs_error_code_t hzstd_fs_error_from_errno(int err)
   }
 }
 
-// The message for an errno value, as a str, without copying it where that is
-// safe. strerror() may hand back a buffer that the next call overwrites (for an
-// unknown code it formats one), which a str must never point into, so its text
-// had to be copied every time. glibc >= 2.32 has strerrordesc_np(), which
-// returns the immutable entry of its own table (or NULL for an unknown code):
-// a view of that is safe forever. It is declared here rather than through
-// _GNU_SOURCE because hzstd is one translation unit whose headers are already
-// in by now. Everywhere else, and for unknown codes, the text is copied.
+// The message for an errno value, as a str that is never copied: it is made on
+// a pool thread, which allocates no GC memory, and strerror() may hand back a
+// buffer the next call overwrites, which a str must never point into. glibc >=
+// 2.32 has strerrordesc_np(), which returns the immutable entry of its own
+// table (or NULL for an unknown code): a view of that is safe forever. It is
+// declared here rather than through _GNU_SOURCE because hzstd is one
+// translation unit whose headers are already in by now.
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 32))
 #define HZSTD_FS_HAS_STRERRORDESC 1
 extern const char *strerrordesc_np(int errnum);
@@ -148,13 +148,10 @@ static hzstd_str_t hzstd_fs_errno_message(int err)
   if (text) {
     return (hzstd_str_t) { .data = (char*)text, .length = (hzstd_int_t)strlen(text) };
   }
-#if defined(HAZE_PLATFORM_WIN32)
   return HZSTD_STRING("Unknown error", 13);
-#else
-  const char* msg = strerror(err);
-  return msg ? hzstd_str_from_shown_cstr(hzstd_make_heap_allocator(), msg) : HZSTD_STRING(NULL, 0);
-#endif
 }
+
+static hzstd_fs_error_t hzstd_fs_mkdir_now(hzstd_str_t path);
 
 #if defined(HAZE_PLATFORM_WIN32)
 // The errno value for a Win32 error: from there a failure takes the same way
@@ -409,14 +406,14 @@ static hzstd_str_t hzstd_fs_parent_dir(const char* path)
 // disk (a rename can otherwise reach the disk before the data it renames, and
 // a power cut then leaves an empty file where the old one was), and is renamed
 // over `path`. Every failure removes `<path>.saving` and leaves `path` as it
-// was: unlike hzstd_fs_move, nothing here ever falls back to copying over the
+// was: unlike hzstd_fs_move_now, nothing here ever falls back to copying over the
 // destination, which would write it in place.
 //
 // On Linux the renamed file is a new file, so it takes over the permission
 // bits of the file it replaces (not setuid, setgid or sticky: the content is
 // new); a new file gets the default ones, and with `privateFile` it is 0600
 // either way. On Windows a file has its folder's permissions.
-hzstd_fs_error_t hzstd_replace_file(hzstd_str_t path, void* data, hzstd_int_t length, hzstd_bool_t privateFile)
+static hzstd_fs_error_t hzstd_fs_replace_now(hzstd_str_t path, const void* data, hzstd_int_t length, hzstd_bool_t privateFile)
 {
   if (length < 0 || (length > 0 && !data)) {
     return (hzstd_fs_error_t) { .code = hzstd_fs_error_code_io_error, .message = HZSTD_STRING("invalid buffer or length", 24) };
@@ -430,7 +427,7 @@ hzstd_fs_error_t hzstd_replace_file(hzstd_str_t path, void* data, hzstd_int_t le
   memcpy(partial, target, targetLength);
   memcpy(partial + targetLength, ".saving", sizeof(".saving"));
 
-  hzstd_mkdir_recursive(hzstd_fs_parent_dir(target));
+  hzstd_fs_mkdir_now(hzstd_fs_parent_dir(target));
 #if defined(HAZE_PLATFORM_WIN32)
   (void)privateFile;
   hzstd_fs_error_t openError;
@@ -597,12 +594,12 @@ hzstd_fs_error_t hzstd_replace_file(hzstd_str_t path, void* data, hzstd_int_t le
   return (hzstd_fs_error_t) { .code = hzstd_fs_error_code_none, .message = HZSTD_STRING(NULL, 0) };
 }
 
-// hzstd_write_file for a file that must not exist yet. The file is
+// hzstd_fs_write_now for a file that must not exist yet. The file is
 // created by the same call that checks for it (O_EXCL), so nothing at `path`,
 // a file or a folder, is ever replaced, and no other program can create the
 // file between a check and the write. Anything there is already_exists. A
 // write that fails part way removes the file it created.
-hzstd_fs_error_t hzstd_create_file(hzstd_allocator_t allocator, hzstd_str_t path, void* buffer, hzstd_int_t length)
+static hzstd_fs_error_t hzstd_fs_create_now(hzstd_str_t path, const void* buffer, hzstd_int_t length)
 {
   if (length < 0 || (length > 0 && !buffer)) {
     return (hzstd_fs_error_t) { .code = hzstd_fs_error_code_io_error, .message = HZSTD_STRING("invalid buffer or length", 24) };
@@ -623,7 +620,7 @@ hzstd_fs_error_t hzstd_create_file(hzstd_allocator_t allocator, hzstd_str_t path
   }
 
   hzstd_str_t parent = hzstd_fs_parent_dir(nullTermPath);
-  hzstd_mkdir_recursive(parent);
+  hzstd_fs_mkdir_now(parent);
 
 #if defined(HAZE_PLATFORM_WIN32)
   hzstd_fs_error_t pathError;
@@ -715,7 +712,7 @@ hzstd_fs_error_t hzstd_create_file(hzstd_allocator_t allocator, hzstd_str_t path
 
 // Removes the file at `path`; a folder there is not_a_file and stays. A
 // symbolic link is removed itself, not what it points to.
-hzstd_fs_error_t hzstd_remove_file(hzstd_str_t path)
+static hzstd_fs_error_t hzstd_fs_remove_file_now(hzstd_str_t path)
 {
   // A NUL inside the path would cut it short and name a different file.
   if (path.length > 0 && memchr(path.data, '\0', (size_t)path.length)) {
@@ -777,7 +774,7 @@ hzstd_fs_error_t hzstd_remove_file(hzstd_str_t path)
 
 // ── Trash ───────────────────────────────────────────────────────────────────
 //
-// hzstd_move_to_trash moves a file or folder to the desktop's trash, from
+// hzstd_fs_trash_now moves a file or folder to the desktop's trash, from
 // where the user can restore it. Nothing here ever deletes the item: when no
 // trash can take it, the error is returned and the item stays where it is.
 //
@@ -796,7 +793,7 @@ hzstd_fs_error_t hzstd_remove_file(hzstd_str_t path)
 // Windows error codes. This one is the source being denied.
 #define HZSTD_TRASH_DE_ACCESSDENIEDSRC 0x78
 
-hzstd_fs_error_t hzstd_move_to_trash(hzstd_str_t path)
+static hzstd_fs_error_t hzstd_fs_trash_now(hzstd_str_t path)
 {
   if (path.length <= 0) {
     return (hzstd_fs_error_t) {
@@ -1256,7 +1253,7 @@ static int hzstd_trash_move(const char* path, hzstd_trash_paths_t* p)
   return hzstd_trash_put(p);
 }
 
-hzstd_fs_error_t hzstd_move_to_trash(hzstd_str_t path)
+static hzstd_fs_error_t hzstd_fs_trash_now(hzstd_str_t path)
 {
   HZSTD_SCRATCH_CSTR(nullTermPath, path);
   hzstd_trash_paths_t* paths = nullTermPath ? (hzstd_trash_paths_t*)malloc(sizeof(hzstd_trash_paths_t)) : NULL;
@@ -1289,19 +1286,12 @@ hzstd_fs_error_t hzstd_move_to_trash(hzstd_str_t path)
 // ── Streaming writes ────────────────────────────────────────────────────────
 //
 // See the block comment on these in hzstd_filesystem.h for why they exist.
-// Same fopen/mkdir-parent/errno-mapping behavior as hzstd_write_file, just
-// split across three calls so the caller never has to hold the whole file.
+// Same fopen/mkdir-parent/errno-mapping behavior as hzstd_fs_write_now, just
+// split across calls so the caller never has to hold the whole file.
 
-hzstd_fs_error_t hzstd_file_open_write(hzstd_allocator_t allocator, hzstd_str_t path, void* out_handle_raw)
+static hzstd_fs_error_t hzstd_fs_open_write_now(hzstd_str_t path, FILE** out)
 {
-  if (!out_handle_raw) {
-    return (hzstd_fs_error_t) {
-      .code = hzstd_fs_error_code_invalid_path,
-      .message = HZSTD_STRING("out_handle must not be null", 27),
-    };
-  }
-  void** out_handle = (void**)out_handle_raw;
-  *out_handle = NULL;
+  *out = NULL;
 
   HZSTD_SCRATCH_CSTR(nullTermPath, path);
   if (!nullTermPath) {
@@ -1312,9 +1302,9 @@ hzstd_fs_error_t hzstd_file_open_write(hzstd_allocator_t allocator, hzstd_str_t 
   }
 
   // Create parent directory, not the file path itself -- same as
-  // hzstd_write_file, so a streamed write can target a fresh directory.
+  // hzstd_fs_write_now, so a streamed write can target a fresh directory.
   hzstd_str_t parent = hzstd_fs_parent_dir(nullTermPath);
-  hzstd_mkdir_recursive(parent);
+  hzstd_fs_mkdir_now(parent);
 
   hzstd_fs_error_t openError;
   FILE* f = hzstd_fs_open_for_writing(nullTermPath, &openError);
@@ -1329,64 +1319,38 @@ hzstd_fs_error_t hzstd_file_open_write(hzstd_allocator_t allocator, hzstd_str_t 
   // saves, and large enough that the syscall count stops mattering.
   setvbuf(f, NULL, _IOFBF, 1024 * 1024);
 
-  *out_handle = (void*)f;
+  *out = f;
   return (hzstd_fs_error_t) {
     .code = hzstd_fs_error_code_none,
     .message = HZSTD_STRING(NULL, 0),
   };
 }
 
-hzstd_fs_error_t hzstd_file_append(hzstd_allocator_t allocator, void* handle, void* data, hzstd_int_t length)
+// Appends `length` bytes to `f`.
+static hzstd_fs_error_t hzstd_fs_append_now(FILE* f, const void* data, hzstd_int_t length)
 {
-  if (!handle) {
-    return (hzstd_fs_error_t) {
-      .code = hzstd_fs_error_code_io_error,
-      .message = HZSTD_STRING("append to a closed or unopened file", 35),
-    };
-  }
-
   if (length < 0 || (length > 0 && !data)) {
     return (hzstd_fs_error_t) {
       .code = hzstd_fs_error_code_io_error,
       .message = HZSTD_STRING("invalid buffer or length", 24),
     };
   }
-
-  if (length == 0) {
-    return (hzstd_fs_error_t) {
-      .code = hzstd_fs_error_code_none,
-      .message = HZSTD_STRING(NULL, 0),
-    };
-  }
-
-  FILE* f = (FILE*)handle;
-  size_t written = fwrite(data, 1, (size_t)length, f);
-  if (written < (size_t)length) {
+  if (length > 0 && fwrite(data, 1, (size_t)length, f) < (size_t)length) {
     int err = errno;
     return (hzstd_fs_error_t) {
       .code = hzstd_fs_error_code_io_error,
       .message = hzstd_fs_errno_message(err),
     };
   }
-
   return (hzstd_fs_error_t) {
     .code = hzstd_fs_error_code_none,
     .message = HZSTD_STRING(NULL, 0),
   };
 }
 
-hzstd_fs_error_t
-hzstd_file_open_read(hzstd_allocator_t allocator, hzstd_str_t path, void* out_handle_raw, void* out_size_raw)
+static hzstd_fs_error_t hzstd_fs_open_read_now(hzstd_str_t path, FILE** out, hzstd_int_t* out_size)
 {
-  hzstd_int_t* out_size = (hzstd_int_t*)out_size_raw;
-  if (!out_handle_raw || !out_size) {
-    return (hzstd_fs_error_t) {
-      .code = hzstd_fs_error_code_invalid_path,
-      .message = HZSTD_STRING("out_handle and out_size must not be null", 40),
-    };
-  }
-  void** out_handle = (void**)out_handle_raw;
-  *out_handle = NULL;
+  *out = NULL;
   *out_size = 0;
 
   // A NUL inside the path would cut it short and name a different file.
@@ -1461,7 +1425,7 @@ hzstd_file_open_read(hzstd_allocator_t allocator, hzstd_str_t path, void* out_ha
   }
 #endif
 
-  *out_handle = f;
+  *out = f;
   *out_size = (hzstd_int_t)st.st_size;
   return (hzstd_fs_error_t) {
     .code = hzstd_fs_error_code_none,
@@ -1469,45 +1433,12 @@ hzstd_file_open_read(hzstd_allocator_t allocator, hzstd_str_t path, void* out_ha
   };
 }
 
-hzstd_fs_error_t hzstd_file_read_some(
-    hzstd_allocator_t allocator, void* handle, void* dest, hzstd_int_t max_bytes, void* out_read_raw)
+static hzstd_fs_error_t hzstd_fs_close_now(FILE* f)
 {
-  hzstd_int_t* out_read = (hzstd_int_t*)out_read_raw;
-  *out_read = 0;
-  if (!handle || max_bytes <= 0) {
-    return (hzstd_fs_error_t) {
-      .code = hzstd_fs_error_code_none,
-      .message = HZSTD_STRING(NULL, 0),
-    };
-  }
-  size_t got = fread(dest, 1, (size_t)max_bytes, (FILE*)handle);
-  *out_read = (hzstd_int_t)got;
-  if (got < (size_t)max_bytes && ferror((FILE*)handle)) {
-    int err = errno;
-    return (hzstd_fs_error_t) {
-      .code = hzstd_fs_error_from_errno(err),
-      .message = hzstd_fs_errno_message(err),
-    };
-  }
-  return (hzstd_fs_error_t) {
-    .code = hzstd_fs_error_code_none,
-    .message = HZSTD_STRING(NULL, 0),
-  };
-}
-
-hzstd_fs_error_t hzstd_file_close(hzstd_allocator_t allocator, void* handle)
-{
-  if (!handle) {
-    return (hzstd_fs_error_t) {
-      .code = hzstd_fs_error_code_none,
-      .message = HZSTD_STRING(NULL, 0),
-    };
-  }
-
   // fclose flushes first, so a write error that only surfaces at flush time
   // (a full disk being the usual one) is reported here rather than silently
   // truncating the file.
-  if (fclose((FILE*)handle) != 0) {
+  if (fclose(f) != 0) {
     int err = errno;
     return (hzstd_fs_error_t) {
       .code = hzstd_fs_error_from_errno(err),
@@ -1521,7 +1452,7 @@ hzstd_fs_error_t hzstd_file_close(hzstd_allocator_t allocator, void* handle)
   };
 }
 
-hzstd_fs_error_t hzstd_write_file(hzstd_allocator_t allocator, hzstd_str_t path, void* buffer, hzstd_int_t length)
+static hzstd_fs_error_t hzstd_fs_write_now(hzstd_str_t path, const void* buffer, hzstd_int_t length)
 {
   // An empty file is written as one: no buffer is needed for no bytes.
   if (length < 0 || (length > 0 && !buffer)) {
@@ -1541,7 +1472,7 @@ hzstd_fs_error_t hzstd_write_file(hzstd_allocator_t allocator, hzstd_str_t path,
 
   // Create parent directory, not the file path itself
   hzstd_str_t parent = hzstd_fs_parent_dir(nullTermPath);
-  hzstd_mkdir_recursive(parent);
+  hzstd_fs_mkdir_now(parent);
 
   hzstd_fs_error_t openError;
   FILE* f = hzstd_fs_open_for_writing(nullTermPath, &openError);
@@ -1746,17 +1677,17 @@ static hzstd_fs_error_t hzstd_mkdir_recursive_leaf(hzstd_str_t path, int private
 }
 #endif
 
-hzstd_fs_error_t hzstd_mkdir_recursive(hzstd_str_t path)
+static hzstd_fs_error_t hzstd_fs_mkdir_now(hzstd_str_t path)
 {
   return hzstd_mkdir_recursive_leaf(path, 0);
 }
 
-hzstd_fs_error_t hzstd_create_private_directory(hzstd_str_t path)
+static hzstd_fs_error_t hzstd_fs_mkdir_private_now(hzstd_str_t path)
 {
   return hzstd_mkdir_recursive_leaf(path, 1);
 }
 
-hzstd_fs_exists_result_t hzstd_fs_exists(hzstd_str_t path)
+static hzstd_fs_exists_result_t hzstd_fs_exists_now(hzstd_str_t path)
 {
   hzstd_fs_exists_result_t result;
   result.exists = false;
@@ -1854,26 +1785,22 @@ static hzstd_fs_path_result_t hzstd_fs_path_result(hzstd_allocator_t allocator, 
   };
 }
 
-hzstd_fs_path_result_t hzstd_fs_real_path(hzstd_allocator_t allocator, hzstd_str_t path)
+// The resolved path of `path`, malloc'd into *resolved (NULL on an error).
+static hzstd_fs_error_t hzstd_fs_real_path_now(hzstd_str_t path, char** resolved_out)
 {
+  *resolved_out = NULL;
   if (path.data == NULL || path.length == 0) {
-    return (hzstd_fs_path_result_t) {
-      .path = HZSTD_STRING(NULL, 0),
-      .error = { .code = hzstd_fs_error_code_invalid_path, .message = HZSTD_STRING("invalid path", 12) },
-    };
+    return (hzstd_fs_error_t) { .code = hzstd_fs_error_code_invalid_path, .message = HZSTD_STRING("invalid path", 12) };
   }
 #if defined(HAZE_PLATFORM_WIN32)
   HZSTD_SCRATCH_CSTR(cpath, path);
   if (!cpath) {
-    return (hzstd_fs_path_result_t) {
-      .path = HZSTD_STRING(NULL, 0),
-      .error = { .code = hzstd_fs_error_code_out_of_memory, .message = HZSTD_STRING("out of memory", 13) },
-    };
+    return (hzstd_fs_error_t) { .code = hzstd_fs_error_code_out_of_memory, .message = HZSTD_STRING("out of memory", 13) };
   }
   hzstd_fs_error_t pathError;
   wchar_t* wide = hzstd_win_path(cpath, &pathError);
   if (!wide) {
-    return (hzstd_fs_path_result_t) { .path = HZSTD_STRING(NULL, 0), .error = pathError };
+    return pathError;
   }
   // BACKUP_SEMANTICS opens a folder too; no access is asked for, only the
   // name.
@@ -1882,7 +1809,7 @@ hzstd_fs_path_result_t hzstd_fs_real_path(hzstd_allocator_t allocator, hzstd_str
   free(wide);
   if (handle == INVALID_HANDLE_VALUE) {
     DWORD err = GetLastError();
-    return (hzstd_fs_path_result_t) { .path = HZSTD_STRING(NULL, 0), .error = hzstd_fs_windows_failure(err) };
+    return hzstd_fs_windows_failure(err);
   }
   DWORD finalLength = GetFinalPathNameByHandleW(handle, NULL, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
   wchar_t* final = finalLength > 0 ? (wchar_t*)malloc(((size_t)finalLength + 1) * sizeof(wchar_t)) : NULL;
@@ -1891,7 +1818,7 @@ hzstd_fs_path_result_t hzstd_fs_real_path(hzstd_allocator_t allocator, hzstd_str
   CloseHandle(handle);
   if (!final || written == 0 || written > finalLength) {
     free(final);
-    return (hzstd_fs_path_result_t) { .path = HZSTD_STRING(NULL, 0), .error = hzstd_fs_windows_failure(finalErr) };
+    return hzstd_fs_windows_failure(finalErr);
   }
   // The name comes back as "\\?\C:\..." (or "\\?\UNC\server\..."): the
   // spelling every other call takes is without that prefix.
@@ -1909,39 +1836,26 @@ hzstd_fs_path_result_t hzstd_fs_real_path(hzstd_allocator_t allocator, hzstd_str
   char* utf8 = hzstd_win_utf8_text(name, &utf8Length, &notText);
   free(final);
   if (notText) {
-    return (hzstd_fs_path_result_t) {
-      .path = HZSTD_STRING(NULL, 0),
-      .error = { .code = hzstd_fs_error_code_invalid_encoding, .message = HZSTD_STRING("the path is not UTF-8 text", 26) },
-    };
+    return (hzstd_fs_error_t) { .code = hzstd_fs_error_code_invalid_encoding,
+                                .message = HZSTD_STRING("the path is not UTF-8 text", 26) };
   }
   if (!utf8) {
-    return (hzstd_fs_path_result_t) {
-      .path = HZSTD_STRING(NULL, 0),
-      .error = { .code = hzstd_fs_error_code_out_of_memory, .message = HZSTD_STRING("out of memory", 13) },
-    };
+    return (hzstd_fs_error_t) { .code = hzstd_fs_error_code_out_of_memory, .message = HZSTD_STRING("out of memory", 13) };
   }
-  hzstd_fs_path_result_t result = hzstd_fs_path_result(allocator, utf8, utf8Length);
-  free(utf8);
-  return result;
+  *resolved_out = utf8;
+  return (hzstd_fs_error_t) { .code = hzstd_fs_error_code_none, .message = HZSTD_STRING(NULL, 0) };
 #else
   HZSTD_SCRATCH_CSTR(nullTermPath, path);
   if (!nullTermPath) {
-    return (hzstd_fs_path_result_t) {
-      .path = HZSTD_STRING(NULL, 0),
-      .error = { .code = hzstd_fs_error_code_out_of_memory, .message = HZSTD_STRING("out of memory", 13) },
-    };
+    return (hzstd_fs_error_t) { .code = hzstd_fs_error_code_out_of_memory, .message = HZSTD_STRING("out of memory", 13) };
   }
   char* resolved = realpath(nullTermPath, NULL);
   if (!resolved) {
     int err = errno;
-    return (hzstd_fs_path_result_t) {
-      .path = HZSTD_STRING(NULL, 0),
-      .error = { .code = hzstd_fs_error_from_errno(err), .message = hzstd_fs_errno_message(err) },
-    };
+    return (hzstd_fs_error_t) { .code = hzstd_fs_error_from_errno(err), .message = hzstd_fs_errno_message(err) };
   }
-  hzstd_fs_path_result_t result = hzstd_fs_path_result(allocator, resolved, strlen(resolved));
-  free(resolved);
-  return result;
+  *resolved_out = resolved;
+  return (hzstd_fs_error_t) { .code = hzstd_fs_error_code_none, .message = HZSTD_STRING(NULL, 0) };
 #endif
 }
 
@@ -1989,7 +1903,7 @@ hzstd_fs_copy_file_internal(const char* src, const char* dst, const hzstd_fs_cop
     return error;
   }
   // Create parent directory, not the file path itself
-  hzstd_mkdir_recursive(hzstd_fs_parent_dir(dst));
+  hzstd_fs_mkdir_now(hzstd_fs_parent_dir(dst));
   wchar_t* wideSrc = hzstd_win_path(src, &error);
   wchar_t* wideDst = wideSrc ? hzstd_win_path(dst, &error) : NULL;
   if (!wideDst) {
@@ -2016,7 +1930,7 @@ hzstd_fs_copy_file_internal(const char* src, const char* dst, const hzstd_fs_cop
 
   // Create parent directory, not the file path itself
   hzstd_str_t parent = hzstd_fs_parent_dir(dst);
-  hzstd_mkdir_recursive(parent);
+  hzstd_fs_mkdir_now(parent);
 
   if (!opts->overwrite) {
     struct STAT dst_st;
@@ -2066,7 +1980,7 @@ hzstd_fs_copy_file_internal(const char* src, const char* dst, const hzstd_fs_cop
 static hzstd_fs_error_t
 hzstd_fs_copy_dir_internal(const char* src, const char* dst, const hzstd_fs_copy_options_t* opts)
 {
-  hzstd_mkdir_recursive((hzstd_str_t) { .data = dst, .length = strlen(dst) });
+  hzstd_fs_mkdir_now((hzstd_str_t) { .data = dst, .length = strlen(dst) });
 
 #if defined(HAZE_PLATFORM_LINUX)
   DIR* dir = opendir(src);
@@ -2179,7 +2093,7 @@ hzstd_fs_copy_dir_internal(const char* src, const char* dst, const hzstd_fs_copy
 // The copies only live for the call, so they are scratch copies (HZSTD_SCRATCH_CSTR):
 // on the stack, not the GC heap. The options are three bools and come by value
 // for the same reason: as a pointer, Haze had to put them on the heap first.
-hzstd_fs_error_t hzstd_fs_copy_file(hzstd_str_t src, hzstd_str_t dst, hzstd_fs_copy_options_t options)
+static hzstd_fs_error_t hzstd_fs_copy_file_now(hzstd_str_t src, hzstd_str_t dst, hzstd_fs_copy_options_t options)
 {
   const hzstd_fs_copy_options_t* opts = &options;
   HZSTD_SCRATCH_CSTR(srcPath, src);
@@ -2190,7 +2104,7 @@ hzstd_fs_error_t hzstd_fs_copy_file(hzstd_str_t src, hzstd_str_t dst, hzstd_fs_c
   return hzstd_fs_copy_file_internal(srcPath, dstPath, opts);
 }
 
-hzstd_fs_error_t hzstd_fs_copy_dir(hzstd_str_t src, hzstd_str_t dst, hzstd_fs_copy_options_t options)
+static hzstd_fs_error_t hzstd_fs_copy_dir_now(hzstd_str_t src, hzstd_str_t dst, hzstd_fs_copy_options_t options)
 {
   const hzstd_fs_copy_options_t* opts = &options;
   HZSTD_SCRATCH_CSTR(srcPath, src);
@@ -2201,7 +2115,7 @@ hzstd_fs_error_t hzstd_fs_copy_dir(hzstd_str_t src, hzstd_str_t dst, hzstd_fs_co
   return hzstd_fs_copy_dir_internal(srcPath, dstPath, opts);
 }
 
-hzstd_fs_error_t hzstd_fs_copy(hzstd_str_t src, hzstd_str_t dst, hzstd_fs_copy_options_t options)
+static hzstd_fs_error_t hzstd_fs_copy_now(hzstd_str_t src, hzstd_str_t dst, hzstd_fs_copy_options_t options)
 {
   const hzstd_fs_copy_options_t* opts = &options;
   HZSTD_SCRATCH_CSTR(srcPath, src);
@@ -2233,7 +2147,7 @@ hzstd_fs_error_t hzstd_fs_copy(hzstd_str_t src, hzstd_str_t dst, hzstd_fs_copy_o
   }
 }
 
-hzstd_fs_error_t hzstd_fs_move(hzstd_str_t src, hzstd_str_t dst, hzstd_fs_copy_options_t options)
+static hzstd_fs_error_t hzstd_fs_move_now(hzstd_str_t src, hzstd_str_t dst, hzstd_fs_copy_options_t options)
 {
   const hzstd_fs_copy_options_t* opts = &options;
   // Within one filesystem a move is a rename: instant whatever the size, and
@@ -2254,7 +2168,7 @@ hzstd_fs_error_t hzstd_fs_move(hzstd_str_t src, hzstd_str_t dst, hzstd_fs_copy_o
       return (hzstd_fs_error_t) { .code = hzstd_fs_error_code_already_exists,
                                   .message = HZSTD_STRING("destination exists", 18) };
     }
-    hzstd_mkdir_recursive(hzstd_fs_parent_dir(dstPath));
+    hzstd_fs_mkdir_now(hzstd_fs_parent_dir(dstPath));
     if (rename(srcPath, dstPath) == 0) {
       return (hzstd_fs_error_t) { .code = hzstd_fs_error_code_none };
     }
@@ -2265,7 +2179,7 @@ hzstd_fs_error_t hzstd_fs_move(hzstd_str_t src, hzstd_str_t dst, hzstd_fs_copy_o
   }
 #elif defined(HAZE_PLATFORM_WIN32)
   {
-    hzstd_mkdir_recursive(hzstd_fs_parent_dir(dstPath));
+    hzstd_fs_mkdir_now(hzstd_fs_parent_dir(dstPath));
     hzstd_fs_error_t pathError;
     wchar_t* wideSrc = hzstd_win_path(srcPath, &pathError);
     wchar_t* wideDst = wideSrc ? hzstd_win_path(dstPath, &pathError) : NULL;
@@ -2300,7 +2214,7 @@ hzstd_fs_error_t hzstd_fs_move(hzstd_str_t src, hzstd_str_t dst, hzstd_fs_copy_o
   }
 #endif
 
-  hzstd_fs_error_t err = hzstd_fs_copy(src, dst, options);
+  hzstd_fs_error_t err = hzstd_fs_copy_now(src, dst, options);
   if (err.code != hzstd_fs_error_code_none) {
     return err;
   }
@@ -2361,7 +2275,7 @@ static int64_t hzstd_filetime_to_unix_ns(const FILETIME* ft)
 }
 #endif
 
-hzstd_file_stat_t hzstd_file_stat(hzstd_str_t path)
+static hzstd_file_stat_t hzstd_fs_stat_now(hzstd_str_t path)
 {
   hzstd_file_stat_t result = { 0, 0, 0 };
 
@@ -2413,6 +2327,41 @@ hzstd_file_stat_t hzstd_file_stat(hzstd_str_t path)
 
 // --- Directory iteration ---
 
+// The entries of one directory, in malloc memory: per entry a flag byte, the
+// name's length (4 bytes) and the name (empty when it is not text).
+typedef struct {
+  unsigned char* data;
+  size_t length;
+  size_t capacity;
+  size_t cursor; // where hzstd_read_next_dir_entry reads next
+} hzstd_fs_listing_t;
+
+#define HZSTD_FS_ENTRY_DIRECTORY 1
+#define HZSTD_FS_ENTRY_TEXT 2
+
+static bool hzstd_fs_listing_add(hzstd_fs_listing_t* listing, const char* name, size_t length, bool isDir, bool isText)
+{
+  size_t needed = listing->length + 1 + sizeof(uint32_t) + length;
+  if (needed > listing->capacity) {
+    size_t capacity = listing->capacity * 2 > needed ? listing->capacity * 2 : needed + 1024;
+    unsigned char* data = realloc(listing->data, capacity);
+    if (!data) {
+      return false;
+    }
+    listing->data = data;
+    listing->capacity = capacity;
+  }
+  unsigned char* at = listing->data + listing->length;
+  *at++ = (unsigned char)((isDir ? HZSTD_FS_ENTRY_DIRECTORY : 0) | (isText ? HZSTD_FS_ENTRY_TEXT : 0));
+  uint32_t stored = (uint32_t)length;
+  memcpy(at, &stored, sizeof(stored));
+  if (length > 0) {
+    memcpy(at + sizeof(stored), name, length);
+  }
+  listing->length = needed;
+  return true;
+}
+
 #if defined(HAZE_PLATFORM_LINUX)
 typedef struct {
   DIR* dir;
@@ -2420,7 +2369,7 @@ typedef struct {
   size_t base_path_len;
 } hzstd_dir_handle_linux_t;
 
-hzstd_open_dir_result_t hzstd_open_dir(hzstd_str_t path)
+static hzstd_open_dir_result_t hzstd_fs_open_dir_now(hzstd_str_t path)
 {
   if (path.data == NULL || path.length == 0) {
     return (hzstd_open_dir_result_t) { .handle = NULL, .error = hzstd_fs_error_code_invalid_path };
@@ -2452,7 +2401,8 @@ hzstd_open_dir_result_t hzstd_open_dir(hzstd_str_t path)
   return (hzstd_open_dir_result_t) { .handle = h, .error = hzstd_fs_error_code_none };
 }
 
-hzstd_dir_entry_t hzstd_read_next_dir_entry(void* handle, hzstd_allocator_t allocator)
+// Adds every entry to `listing`; false when memory ran out.
+static bool hzstd_fs_dir_collect(void* handle, hzstd_fs_listing_t* listing)
 {
   hzstd_dir_handle_linux_t* h = (hzstd_dir_handle_linux_t*)handle;
   struct dirent* entry;
@@ -2476,21 +2426,15 @@ hzstd_dir_entry_t hzstd_read_next_dir_entry(void* handle, hzstd_allocator_t allo
     }
 
     size_t nameLength = strlen(entry->d_name);
-    if (!hzstd_text_is_valid_utf8(entry->d_name, (hzstd_int_t)nameLength)) {
-      return (hzstd_dir_entry_t) { .valid = true, .is_dir = is_dir, .name_is_text = false, .name = HZSTD_STRING(NULL, 0) };
+    bool isText = hzstd_text_is_valid_utf8(entry->d_name, (hzstd_int_t)nameLength);
+    if (!hzstd_fs_listing_add(listing, entry->d_name, isText ? nameLength : 0, is_dir, isText)) {
+      return false;
     }
-    return (hzstd_dir_entry_t) {
-      .valid = true,
-      .is_dir = is_dir,
-      .name_is_text = true,
-      .name = hzstd_str_from_cstr_dup(allocator, entry->d_name),
-    };
   }
-
-  return (hzstd_dir_entry_t) { .valid = false };
+  return true;
 }
 
-void hzstd_close_dir(void* handle)
+static void hzstd_fs_close_dir_now(void* handle)
 {
   if (!handle) return;
   hzstd_dir_handle_linux_t* h = (hzstd_dir_handle_linux_t*)handle;
@@ -2507,7 +2451,7 @@ typedef struct {
   bool has_pending; // ffd holds the next unconsumed entry
 } hzstd_dir_handle_win32_t;
 
-hzstd_open_dir_result_t hzstd_open_dir(hzstd_str_t path)
+static hzstd_open_dir_result_t hzstd_fs_open_dir_now(hzstd_str_t path)
 {
   if (path.data == NULL || path.length == 0) {
     return (hzstd_open_dir_result_t) { .handle = NULL, .error = hzstd_fs_error_code_invalid_path };
@@ -2547,7 +2491,7 @@ hzstd_open_dir_result_t hzstd_open_dir(hzstd_str_t path)
   return (hzstd_open_dir_result_t) { .handle = h, .error = hzstd_fs_error_code_none };
 }
 
-hzstd_dir_entry_t hzstd_read_next_dir_entry(void* handle, hzstd_allocator_t allocator)
+static bool hzstd_fs_dir_collect(void* handle, hzstd_fs_listing_t* listing)
 {
   hzstd_dir_handle_win32_t* h = (hzstd_dir_handle_win32_t*)handle;
 
@@ -2570,22 +2514,17 @@ hzstd_dir_entry_t hzstd_read_next_dir_entry(void* handle, hzstd_allocator_t allo
     bool notText = false;
     int nameLength = hzstd_win_utf8_text_into(h->ffd.cFileName, name, sizeof(name), &notText);
     bool is_dir = (h->ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    if (notText) {
-      return (hzstd_dir_entry_t) { .valid = true, .is_dir = is_dir, .name_is_text = false, .name = HZSTD_STRING(NULL, 0) };
+    if (!notText) {
+      assert(nameLength >= 0);
     }
-    assert(nameLength >= 0);
-    return (hzstd_dir_entry_t) {
-      .valid = true,
-      .is_dir = is_dir,
-      .name_is_text = true,
-      .name = hzstd_str_from_cstr_dup(allocator, name),
-    };
+    if (!hzstd_fs_listing_add(listing, name, notText ? 0 : (size_t)nameLength, is_dir, !notText)) {
+      return false;
+    }
   }
-
-  return (hzstd_dir_entry_t) { .valid = false };
+  return true;
 }
 
-void hzstd_close_dir(void* handle)
+static void hzstd_fs_close_dir_now(void* handle)
 {
   if (!handle) return;
   hzstd_dir_handle_win32_t* h = (hzstd_dir_handle_win32_t*)handle;
@@ -2612,7 +2551,7 @@ void hzstd_close_dir(void* handle)
 // Creates the one directory `path` names; its parent must exist. Anything at
 // the path already is already_exists. One system call, so of several programs
 // creating it at once exactly one succeeds (a lock directory).
-hzstd_fs_error_t hzstd_create_directory_exclusive(hzstd_str_t path)
+static hzstd_fs_error_t hzstd_fs_mkdir_exclusive_now(hzstd_str_t path)
 {
   HZSTD_FS_DIRECTORY_PATH(nullTermPath, path);
 #if defined(HAZE_PLATFORM_WIN32)
@@ -2638,7 +2577,7 @@ hzstd_fs_error_t hzstd_create_directory_exclusive(hzstd_str_t path)
 
 // Removes the directory at `path` if it is empty: not_empty when it holds
 // anything, not_a_directory when a file is there.
-hzstd_fs_error_t hzstd_remove_empty_directory(hzstd_str_t path)
+static hzstd_fs_error_t hzstd_fs_rmdir_now(hzstd_str_t path)
 {
   HZSTD_FS_DIRECTORY_PATH(nullTermPath, path);
 #if defined(HAZE_PLATFORM_WIN32)
@@ -2673,57 +2612,6 @@ hzstd_fs_error_t hzstd_remove_empty_directory(hzstd_str_t path)
 
 #undef HZSTD_FS_DIRECTORY_PATH
 
-// ── Standard input ───────────────────────────────────────────────────────────
-//
-// Raw bytes on every system: Windows opens stdin in text mode, which turns
-// CRLF into LF, so a caller that was told "N bytes follow" would wait for
-// bytes that were already sent. Setting the mode is idempotent and cheap, so
-// it happens on every call instead of keeping a flag.
-
-static void hzstd_stdin_raw(void)
-{
-#if defined(HAZE_PLATFORM_WIN32)
-  _setmode(_fileno(stdin), _O_BINARY);
-#endif
-}
-
-// How many bytes the two readers below took from stdin so far: a text read
-// drops a byte order mark only at 0, the start of the input.
-static hzstd_int_t hzstd_stdin_taken = 0;
-
-hzstd_int_t hzstd_stdin_position(void)
-{
-  return hzstd_stdin_taken;
-}
-
-hzstd_int_t hzstd_stdin_read(void* dest, hzstd_int_t count)
-{
-  hzstd_stdin_raw();
-  hzstd_int_t got = (hzstd_int_t)fread(dest, 1, (size_t)count, stdin);
-  hzstd_stdin_taken += got;
-  return got;
-}
-
-hzstd_stdin_line_part_t hzstd_stdin_read_line_part(void* dest, hzstd_int_t room)
-{
-  hzstd_stdin_raw();
-  hzstd_stdin_line_part_t part = { .got = 0, .status = 0 };
-  while (part.got < room) {
-    int ch = getc(stdin);
-    if (ch == EOF) {
-      part.status = 2;
-      break;
-    }
-    ((char*)dest)[part.got++] = (char)ch;
-    hzstd_stdin_taken++;
-    if (ch == '\n') {
-      part.status = 1;
-      break;
-    }
-  }
-  return part;
-}
-
 // ── File locks ──────────────────────────────────────────────────────────────
 //
 // The lock is tied to an open file, never to a file on disk: flock() on Linux
@@ -2740,7 +2628,8 @@ hzstd_stdin_line_part_t hzstd_stdin_read_line_part(void* dest, hzstd_int_t room)
 #include <sys/file.h>
 #endif
 
-hzstd_file_lock_result_t hzstd_file_lock(hzstd_str_t path, bool wait)
+// Takes the lock if it is free (error busy otherwise). Never waits.
+static hzstd_file_lock_result_t hzstd_fs_lock_now(hzstd_str_t path)
 {
   hzstd_file_lock_result_t result = { .handle = -1, .error = { .code = hzstd_fs_error_code_none, .message = HZSTD_STRING(NULL, 0) } };
   if (path.length == 0 || memchr(path.data, '\0', (size_t)path.length)) {
@@ -2752,7 +2641,7 @@ hzstd_file_lock_result_t hzstd_file_lock(hzstd_str_t path, bool wait)
     result.error = (hzstd_fs_error_t) { .code = hzstd_fs_error_code_out_of_memory, .message = HZSTD_STRING("out of memory", 13) };
     return result;
   }
-  hzstd_mkdir_recursive(hzstd_fs_parent_dir(cpath));
+  hzstd_fs_mkdir_now(hzstd_fs_parent_dir(cpath));
 
 #if defined(HAZE_PLATFORM_LINUX)
   int fd = open(cpath, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
@@ -2763,7 +2652,7 @@ hzstd_file_lock_result_t hzstd_file_lock(hzstd_str_t path, bool wait)
   }
   int locked;
   do {
-    locked = flock(fd, LOCK_EX | (wait ? 0 : LOCK_NB));
+    locked = flock(fd, LOCK_EX | LOCK_NB);
   } while (locked != 0 && errno == EINTR);
   if (locked != 0) {
     int err = errno;
@@ -2792,7 +2681,7 @@ hzstd_file_lock_result_t hzstd_file_lock(hzstd_str_t path, bool wait)
     return result;
   }
   OVERLAPPED overlapped = { 0 };
-  DWORD flags = LOCKFILE_EXCLUSIVE_LOCK | (wait ? 0 : LOCKFILE_FAIL_IMMEDIATELY);
+  DWORD flags = LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY;
   if (!LockFileEx(handle, flags, 0, 1, 0, &overlapped)) {
     DWORD err = GetLastError();
     CloseHandle(handle);
@@ -2808,6 +2697,8 @@ hzstd_file_lock_result_t hzstd_file_lock(hzstd_str_t path, bool wait)
 #endif
 }
 
+// Runs where it is called, not on the pool: closing a descriptor of a lock file
+// waits for no disk, and unlocking is what cleanup paths do.
 void hzstd_file_unlock(int64_t handle)
 {
   if (handle < 0) {
@@ -2822,4 +2713,715 @@ void hzstd_file_unlock(int64_t handle)
   UnlockFileEx(h, 0, 1, 0, &overlapped);
   CloseHandle(h);
 #endif
+}
+
+// ── The calls Haze makes ────────────────────────────────────────────────────
+//
+// Every call below runs its system calls as a job on libuv's thread pool while
+// the calling task is suspended (hzstd_sched.c, "Blocking calls"), so the other
+// tasks of the thread run meanwhile. One Haze call is one suspension point and,
+// where its steps belong together, one job. The functions above are what runs
+// on the pool: no Haze code, no GC or arena memory, no panic, errno read on the
+// pool thread, errors returned as values.
+//
+// The functions of whole operations count their suspension point. Those of a
+// FileReader, a FileWriter and a lock do not: their Haze callers have, once,
+// however many jobs the call takes.
+
+// The open file of a FileReader or FileWriter: GC memory, held by the Haze
+// object and, while one of its jobs runs, by the job's record.
+typedef struct {
+  FILE* file; // NULL once closed
+  bool busy;  // a job uses the file: nothing else may
+} hzstd_fs_file_t;
+
+// A job's arguments, its results, and what its record owns until the task takes
+// it. A task killed while the job runs, or a panic between the job and the
+// finish, leaves all of it to hzstd_fs_job_free.
+typedef struct {
+  hzstd_str_t path;   // in `tail`
+  hzstd_str_t second; // copy and move: the destination, in `tail`
+  const void* data;   // writes: the bytes, in `tail` or referenced
+  hzstd_int_t length; // writes: the bytes' length; reads: the bytes read so far
+  hzstd_fs_copy_options_t options;
+  bool private_file;
+
+  // Reads: at most `limit` bytes in all (-1: no limit), `capacity` of them fit
+  // `dest`, the file held `size` when it was opened.
+  hzstd_int_t limit;
+  hzstd_int_t capacity;
+  hzstd_int_t size;
+  char* dest; // GC memory the task allocated
+  bool to_end;
+  bool ended;
+
+  hzstd_fs_error_t error;
+  bool exists;
+  hzstd_file_stat_t stat;
+
+  // Owned. The task clears what it takes.
+  hzstd_fs_file_t* handle; // the FileReader or FileWriter whose file the job uses
+  FILE* file;              // opened, not yet in a handle
+  int64_t lock;            // a lock taken, not yet handed out; -1: none
+  char* owned;             // malloc'd: a read's first bytes, a resolved path
+  hzstd_fs_listing_t listing;
+
+  char tail[];
+} hzstd_fs_job_t;
+
+// Writes of at most this many bytes are copied into the job.
+#define HZSTD_FS_COPIED_DATA 4096
+// A file of at most this size is read by the job that opens it.
+#define HZSTD_FS_FIRST_READ 65536
+
+// Its closes run on the task's thread, not on the pool: only for a killed task
+// or a recovered panic.
+static void hzstd_fs_job_free(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  if (job->handle != NULL) {
+    // The task never got the result of the job on its file: the file is in a
+    // state nothing knows, and is closed. The reader or writer then answers as
+    // a closed one does.
+    if (job->handle->file != NULL) {
+      fclose(job->handle->file);
+      job->handle->file = NULL;
+    }
+    job->handle->busy = false;
+  }
+  if (job->file != NULL) {
+    fclose(job->file);
+  }
+  if (job->lock >= 0) {
+    hzstd_file_unlock(job->lock);
+  }
+  free(job->owned);
+  free(job->listing.data);
+}
+
+// A new record holding copies of the paths, with `extra` bytes behind them.
+static hzstd_fs_job_t* hzstd_fs_job_new(hzstd_context_t* ctx, hzstd_str_t path, hzstd_str_t second, size_t extra)
+{
+  size_t first = (size_t)path.length;
+  size_t other = (size_t)second.length;
+  hzstd_fs_job_t* job = hzstd_blocking_new(ctx, sizeof(hzstd_fs_job_t) + first + other + extra, hzstd_fs_job_free);
+  job->lock = -1;
+  job->limit = -1;
+  if (first > 0) {
+    memcpy(job->tail, path.data, first);
+  }
+  if (other > 0) {
+    memcpy(job->tail + first, second.data, other);
+  }
+  job->path = (hzstd_str_t) { .data = job->tail, .length = path.length };
+  job->second = (hzstd_str_t) { .data = job->tail + first, .length = second.length };
+  return job;
+}
+
+static hzstd_fs_job_t* hzstd_fs_path_job(hzstd_context_t* ctx, hzstd_str_t path)
+{
+  return hzstd_fs_job_new(ctx, path, HZSTD_STRING(NULL, 0), 0);
+}
+
+// Whether a job that writes `data` needs a copy of it: a small one is cheaper
+// copied, and one on the task's stack has to be, since a killed task's stack is
+// reused while the job may still read. Everything else is GC or static memory,
+// which stays while the record points at it.
+static bool hzstd_fs_copies(hzstd_context_t* ctx, const void* data, hzstd_int_t length)
+{
+  return data != NULL && length > 0 && (length <= HZSTD_FS_COPIED_DATA || hzstd_task_stack_holds(ctx, data));
+}
+
+// The record of a job that writes `length` bytes at `data` to `path`.
+static hzstd_fs_job_t* hzstd_fs_write_job(hzstd_context_t* ctx, hzstd_str_t path, const void* data, hzstd_int_t length)
+{
+  bool copied = hzstd_fs_copies(ctx, data, length);
+  hzstd_fs_job_t* job = hzstd_fs_job_new(ctx, path, HZSTD_STRING(NULL, 0), copied ? (size_t)length : 0);
+  job->data = data;
+  job->length = length;
+  if (copied) {
+    char* copy = job->tail + path.length;
+    memcpy(copy, data, (size_t)length);
+    job->data = copy;
+  }
+  return job;
+}
+
+// Runs a job whose only result is its error, and gives the record back.
+static hzstd_fs_error_t hzstd_fs_job_error(hzstd_context_t* ctx, hzstd_fs_job_t* job, hzstd_blocking_fn_t fn)
+{
+  hzstd_blocking_run(ctx, job, fn);
+  hzstd_fs_error_t error = job->error;
+  hzstd_blocking_finish(ctx, job);
+  return error;
+}
+
+// ── Whole files and paths ──
+
+static void hzstd_fs_write_file_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->error = hzstd_fs_write_now(job->path, job->data, job->length);
+}
+
+hzstd_fs_error_t hzstd_write_file(hzstd_context_t* ctx, hzstd_str_t path, void* data, hzstd_int_t length)
+{
+  hzstd_suspension_point(ctx);
+  return hzstd_fs_job_error(ctx, hzstd_fs_write_job(ctx, path, data, length), hzstd_fs_write_file_job);
+}
+
+static void hzstd_fs_create_file_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->error = hzstd_fs_create_now(job->path, job->data, job->length);
+}
+
+hzstd_fs_error_t hzstd_create_file(hzstd_context_t* ctx, hzstd_str_t path, void* data, hzstd_int_t length)
+{
+  hzstd_suspension_point(ctx);
+  return hzstd_fs_job_error(ctx, hzstd_fs_write_job(ctx, path, data, length), hzstd_fs_create_file_job);
+}
+
+static void hzstd_fs_replace_file_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->error = hzstd_fs_replace_now(job->path, job->data, job->length, job->private_file);
+}
+
+hzstd_fs_error_t hzstd_replace_file(
+    hzstd_context_t* ctx, hzstd_str_t path, void* data, hzstd_int_t length, hzstd_bool_t privateFile)
+{
+  hzstd_suspension_point(ctx);
+  hzstd_fs_job_t* job = hzstd_fs_write_job(ctx, path, data, length);
+  job->private_file = privateFile;
+  return hzstd_fs_job_error(ctx, job, hzstd_fs_replace_file_job);
+}
+
+static void hzstd_fs_remove_file_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->error = hzstd_fs_remove_file_now(job->path);
+}
+
+hzstd_fs_error_t hzstd_remove_file(hzstd_context_t* ctx, hzstd_str_t path)
+{
+  hzstd_suspension_point(ctx);
+  return hzstd_fs_job_error(ctx, hzstd_fs_path_job(ctx, path), hzstd_fs_remove_file_job);
+}
+
+static void hzstd_fs_trash_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->error = hzstd_fs_trash_now(job->path);
+}
+
+hzstd_fs_error_t hzstd_move_to_trash(hzstd_context_t* ctx, hzstd_str_t path)
+{
+  hzstd_suspension_point(ctx);
+  return hzstd_fs_job_error(ctx, hzstd_fs_path_job(ctx, path), hzstd_fs_trash_job);
+}
+
+static void hzstd_fs_mkdir_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->error = hzstd_fs_mkdir_now(job->path);
+}
+
+hzstd_fs_error_t hzstd_mkdir_recursive(hzstd_context_t* ctx, hzstd_str_t path)
+{
+  hzstd_suspension_point(ctx);
+  return hzstd_fs_job_error(ctx, hzstd_fs_path_job(ctx, path), hzstd_fs_mkdir_job);
+}
+
+static void hzstd_fs_mkdir_private_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->error = hzstd_fs_mkdir_private_now(job->path);
+}
+
+hzstd_fs_error_t hzstd_create_private_directory(hzstd_context_t* ctx, hzstd_str_t path)
+{
+  hzstd_suspension_point(ctx);
+  return hzstd_fs_job_error(ctx, hzstd_fs_path_job(ctx, path), hzstd_fs_mkdir_private_job);
+}
+
+static void hzstd_fs_mkdir_exclusive_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->error = hzstd_fs_mkdir_exclusive_now(job->path);
+}
+
+hzstd_fs_error_t hzstd_create_directory_exclusive(hzstd_context_t* ctx, hzstd_str_t path)
+{
+  hzstd_suspension_point(ctx);
+  return hzstd_fs_job_error(ctx, hzstd_fs_path_job(ctx, path), hzstd_fs_mkdir_exclusive_job);
+}
+
+static void hzstd_fs_rmdir_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->error = hzstd_fs_rmdir_now(job->path);
+}
+
+hzstd_fs_error_t hzstd_remove_empty_directory(hzstd_context_t* ctx, hzstd_str_t path)
+{
+  hzstd_suspension_point(ctx);
+  return hzstd_fs_job_error(ctx, hzstd_fs_path_job(ctx, path), hzstd_fs_rmdir_job);
+}
+
+static hzstd_fs_job_t* hzstd_fs_copy_job(
+    hzstd_context_t* ctx, hzstd_str_t src, hzstd_str_t dst, hzstd_fs_copy_options_t options)
+{
+  hzstd_suspension_point(ctx);
+  hzstd_fs_job_t* job = hzstd_fs_job_new(ctx, src, dst, 0);
+  job->options = options;
+  return job;
+}
+
+static void hzstd_fs_copy_any_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->error = hzstd_fs_copy_now(job->path, job->second, job->options);
+}
+
+hzstd_fs_error_t hzstd_fs_copy(
+    hzstd_context_t* ctx, hzstd_str_t src, hzstd_str_t dst, hzstd_fs_copy_options_t options)
+{
+  return hzstd_fs_job_error(ctx, hzstd_fs_copy_job(ctx, src, dst, options), hzstd_fs_copy_any_job);
+}
+
+static void hzstd_fs_copy_one_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->error = hzstd_fs_copy_file_now(job->path, job->second, job->options);
+}
+
+hzstd_fs_error_t hzstd_fs_copy_file(
+    hzstd_context_t* ctx, hzstd_str_t src, hzstd_str_t dst, hzstd_fs_copy_options_t options)
+{
+  return hzstd_fs_job_error(ctx, hzstd_fs_copy_job(ctx, src, dst, options), hzstd_fs_copy_one_job);
+}
+
+static void hzstd_fs_copy_folder_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->error = hzstd_fs_copy_dir_now(job->path, job->second, job->options);
+}
+
+hzstd_fs_error_t hzstd_fs_copy_dir(
+    hzstd_context_t* ctx, hzstd_str_t src, hzstd_str_t dst, hzstd_fs_copy_options_t options)
+{
+  return hzstd_fs_job_error(ctx, hzstd_fs_copy_job(ctx, src, dst, options), hzstd_fs_copy_folder_job);
+}
+
+static void hzstd_fs_move_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->error = hzstd_fs_move_now(job->path, job->second, job->options);
+}
+
+hzstd_fs_error_t hzstd_fs_move(
+    hzstd_context_t* ctx, hzstd_str_t src, hzstd_str_t dst, hzstd_fs_copy_options_t options)
+{
+  return hzstd_fs_job_error(ctx, hzstd_fs_copy_job(ctx, src, dst, options), hzstd_fs_move_job);
+}
+
+static void hzstd_fs_exists_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  hzstd_fs_exists_result_t result = hzstd_fs_exists_now(job->path);
+  job->exists = result.exists;
+  job->error = result.error;
+}
+
+hzstd_fs_exists_result_t hzstd_fs_exists(hzstd_context_t* ctx, hzstd_str_t path)
+{
+  hzstd_suspension_point(ctx);
+  hzstd_fs_job_t* job = hzstd_fs_path_job(ctx, path);
+  hzstd_blocking_run(ctx, job, hzstd_fs_exists_job);
+  hzstd_fs_exists_result_t result = { .exists = job->exists, .error = job->error };
+  hzstd_blocking_finish(ctx, job);
+  return result;
+}
+
+static void hzstd_fs_real_path_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->error = hzstd_fs_real_path_now(job->path, &job->owned);
+}
+
+hzstd_fs_path_result_t hzstd_fs_real_path(hzstd_context_t* ctx, hzstd_allocator_t allocator, hzstd_str_t path)
+{
+  hzstd_suspension_point(ctx);
+  hzstd_fs_job_t* job = hzstd_fs_path_job(ctx, path);
+  hzstd_blocking_run(ctx, job, hzstd_fs_real_path_job);
+  hzstd_fs_path_result_t result = { .path = HZSTD_STRING(NULL, 0), .error = job->error };
+  if (result.error.code == hzstd_fs_error_code_none) {
+    result = hzstd_fs_path_result(allocator, job->owned, strlen(job->owned));
+  }
+  hzstd_blocking_finish(ctx, job);
+  return result;
+}
+
+static void hzstd_fs_stat_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->stat = hzstd_fs_stat_now(job->path);
+}
+
+hzstd_file_stat_t hzstd_file_stat(hzstd_context_t* ctx, hzstd_str_t path)
+{
+  hzstd_suspension_point(ctx);
+  hzstd_fs_job_t* job = hzstd_fs_path_job(ctx, path);
+  hzstd_blocking_run(ctx, job, hzstd_fs_stat_job);
+  hzstd_file_stat_t result = job->stat;
+  hzstd_blocking_finish(ctx, job);
+  return result;
+}
+
+// Reads into `dest` until `capacity` bytes are there or a read finds nothing
+// more. Closes the file once nothing more is to be read from it.
+static void hzstd_fs_read_fill(hzstd_fs_job_t* job, char* dest, hzstd_int_t capacity)
+{
+  while (job->length < capacity) {
+    size_t room = (size_t)(capacity - job->length);
+    size_t got = fread(dest + job->length, 1, room, job->file);
+    int err = errno;
+    job->length += (hzstd_int_t)got;
+    if (got < room && ferror(job->file)) {
+      job->error = (hzstd_fs_error_t) { .code = hzstd_fs_error_from_errno(err), .message = hzstd_fs_errno_message(err) };
+      break;
+    }
+    if (got == 0) {
+      job->ended = true;
+      break;
+    }
+  }
+  if (job->ended || job->error.code != hzstd_fs_error_code_none || (job->limit >= 0 && job->length >= job->limit)) {
+    fclose(job->file);
+    job->file = NULL;
+  }
+}
+
+static void hzstd_fs_read_open_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->error = hzstd_fs_open_read_now(job->path, &job->file, &job->size);
+  if (job->error.code != hzstd_fs_error_code_none) {
+    return;
+  }
+  if (job->limit >= 0 && job->limit < job->size) {
+    job->size = job->limit;
+  }
+  if (job->size > HZSTD_FS_FIRST_READ) {
+    return; // the next job reads it into the buffer the task makes for it
+  }
+  hzstd_int_t capacity
+      = job->limit >= 0 && job->limit < HZSTD_FS_FIRST_READ ? job->limit : HZSTD_FS_FIRST_READ;
+  job->owned = malloc(capacity > 0 ? (size_t)capacity : 1);
+  if (job->owned == NULL) {
+    job->error = (hzstd_fs_error_t) { .code = hzstd_fs_error_code_out_of_memory,
+                                      .message = HZSTD_STRING("out of memory", 13) };
+    return;
+  }
+  hzstd_fs_read_fill(job, job->owned, capacity);
+}
+
+static void hzstd_fs_read_more_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  hzstd_fs_read_fill(job, job->dest, job->capacity);
+}
+
+// The file's bytes, read until a read finds nothing more (a file that grows or
+// shrinks meanwhile is read as it ends up), at most `limit` of them (-1: all),
+// in unscanned GC memory. A small file takes one job; a bigger one is read by a
+// second straight into the buffer it is returned in.
+hzstd_fs_bytes_t hzstd_fs_read_file(hzstd_context_t* ctx, hzstd_str_t path, hzstd_int_t limit)
+{
+  hzstd_suspension_point(ctx);
+  hzstd_fs_job_t* job = hzstd_fs_path_job(ctx, path);
+  job->limit = limit;
+  hzstd_blocking_run(ctx, job, hzstd_fs_read_open_job);
+
+  if (job->error.code == hzstd_fs_error_code_none && job->file != NULL) {
+    // One byte more than the file had, so that the read that finds the end
+    // needs no room of its own.
+    hzstd_int_t capacity = job->length == 0 ? job->size + 1 : job->length * 2;
+    while (job->file != NULL) {
+      if (limit >= 0 && capacity > limit) {
+        capacity = limit;
+      }
+      char* dest = hzstd_allocate_unscanned(hzstd_make_heap_allocator(), (size_t)capacity, "ByteBuffer");
+      if (job->length > 0) {
+        memcpy(dest, job->dest != NULL ? job->dest : job->owned, (size_t)job->length);
+      }
+      free(job->owned);
+      job->owned = NULL;
+      job->dest = dest;
+      job->capacity = capacity;
+      hzstd_blocking_run(ctx, job, hzstd_fs_read_more_job);
+      capacity *= 2;
+    }
+  }
+
+  hzstd_fs_bytes_t result = { .data = NULL, .length = 0, .error = job->error };
+  if (result.error.code == hzstd_fs_error_code_none && job->length > 0) {
+    result.length = job->length;
+    result.data = job->dest;
+    if (result.data == NULL) {
+      result.data
+          = hzstd_allocate_unscanned(hzstd_make_heap_allocator(), (size_t)job->length, "ByteBuffer");
+      memcpy(result.data, job->owned, (size_t)job->length);
+    }
+  }
+  hzstd_blocking_finish(ctx, job);
+  return result;
+}
+
+// ── FileReader and FileWriter ──
+
+// Panics when a call of the file's reader or writer is suspended: its job uses
+// the file, and the reader's or writer's buffer. Else whether the file is open:
+// one that is not while its reader or writer thinks so was closed because the
+// task of one of its calls was killed.
+bool hzstd_file_check(void* handle, hzstd_bool_t writer)
+{
+  hzstd_fs_file_t* file = handle;
+  if (file->busy) {
+    hzstd_panic_fmt_n(1, "A fs.%s was used while one of its calls is suspended: one task at a time may use it",
+                      writer ? "FileWriter" : "FileReader");
+  }
+  return file->file != NULL;
+}
+
+// The job's file, opened, into a new handle. Gives the record back.
+static hzstd_fs_open_result_t hzstd_fs_open_finish(hzstd_context_t* ctx, hzstd_fs_job_t* job)
+{
+  hzstd_fs_open_result_t result = { .handle = NULL, .size = job->size, .error = job->error };
+  if (result.error.code == hzstd_fs_error_code_none) {
+    hzstd_fs_file_t* handle = hzstd_heap_allocate(sizeof(hzstd_fs_file_t), "hzstd_fs_file_t");
+    handle->file = job->file;
+    job->file = NULL;
+    result.handle = handle;
+  }
+  hzstd_blocking_finish(ctx, job);
+  return result;
+}
+
+static void hzstd_fs_open_read_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->error = hzstd_fs_open_read_now(job->path, &job->file, &job->size);
+}
+
+hzstd_fs_open_result_t hzstd_file_open_read(hzstd_context_t* ctx, hzstd_str_t path)
+{
+  hzstd_suspension_point(ctx);
+  hzstd_fs_job_t* job = hzstd_fs_path_job(ctx, path);
+  hzstd_blocking_run(ctx, job, hzstd_fs_open_read_job);
+  return hzstd_fs_open_finish(ctx, job);
+}
+
+static void hzstd_fs_open_write_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->error = hzstd_fs_open_write_now(job->path, &job->file);
+}
+
+hzstd_fs_open_result_t hzstd_file_open_write(hzstd_context_t* ctx, hzstd_str_t path)
+{
+  hzstd_suspension_point(ctx);
+  hzstd_fs_job_t* job = hzstd_fs_path_job(ctx, path);
+  hzstd_blocking_run(ctx, job, hzstd_fs_open_write_job);
+  return hzstd_fs_open_finish(ctx, job);
+}
+
+// Marks the handle busy and hands it to the job.
+static void hzstd_fs_job_take_file(hzstd_fs_job_t* job, hzstd_fs_file_t* handle)
+{
+  handle->busy = true;
+  job->handle = handle;
+}
+
+// The task has the job's result: the handle is free again.
+static void hzstd_fs_job_release_file(hzstd_fs_job_t* job)
+{
+  job->handle->busy = false;
+  job->handle = NULL;
+}
+
+static void hzstd_fs_read_step_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  FILE* f = job->handle->file;
+  while (job->length < job->capacity) {
+    size_t room = (size_t)(job->capacity - job->length);
+    size_t got = fread(job->dest + job->length, 1, room, f);
+    int err = errno;
+    job->length += (hzstd_int_t)got;
+    if (got < room && ferror(f)) {
+      job->error = (hzstd_fs_error_t) { .code = hzstd_fs_error_from_errno(err), .message = hzstd_fs_errno_message(err) };
+      return;
+    }
+    job->ended = got == 0;
+    if (got == 0 || !job->to_end) {
+      return;
+    }
+  }
+}
+
+// Reads into the `want` bytes at `dest`: one read, or with `toEnd` reads until
+// they are full or a read finds the end.
+hzstd_fs_read_step_t
+hzstd_file_read(hzstd_context_t* ctx, void* handle, void* dest, hzstd_int_t want, hzstd_bool_t toEnd)
+{
+  hzstd_fs_file_t* file = handle;
+  hzstd_assert(file->file != NULL);
+  hzstd_fs_job_t* job = hzstd_fs_path_job(ctx, HZSTD_STRING(NULL, 0));
+  hzstd_fs_job_take_file(job, file);
+  job->dest = dest; // the reader's buffer: GC memory, which the record keeps
+  job->capacity = want;
+  job->to_end = toEnd;
+  hzstd_blocking_run(ctx, job, hzstd_fs_read_step_job);
+  hzstd_fs_read_step_t result = { .got = job->length, .ended = job->ended, .error = job->error };
+  hzstd_fs_job_release_file(job);
+  hzstd_blocking_finish(ctx, job);
+  return result;
+}
+
+static void hzstd_fs_append_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->error = hzstd_fs_append_now(job->handle->file, job->data, job->length);
+}
+
+hzstd_fs_error_t hzstd_file_append(hzstd_context_t* ctx, void* handle, void* data, hzstd_int_t length)
+{
+  hzstd_fs_file_t* file = handle;
+  hzstd_assert(file->file != NULL);
+  hzstd_fs_job_t* job = hzstd_fs_write_job(ctx, HZSTD_STRING(NULL, 0), data, length);
+  hzstd_fs_job_take_file(job, file);
+  hzstd_blocking_run(ctx, job, hzstd_fs_append_job);
+  hzstd_fs_error_t error = job->error;
+  hzstd_fs_job_release_file(job);
+  hzstd_blocking_finish(ctx, job);
+  return error;
+}
+
+// Appends what is left and closes; the first failure of the two is reported.
+static void hzstd_fs_close_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  job->error = hzstd_fs_append_now(job->file, job->data, job->length);
+  hzstd_fs_error_t closed = hzstd_fs_close_now(job->file);
+  job->file = NULL;
+  if (job->error.code == hzstd_fs_error_code_none) {
+    job->error = closed;
+  }
+}
+
+// Writes the `length` bytes at `data` (what a writer still buffered; none for a
+// reader) and closes the file. The handle is closed from the call on.
+hzstd_fs_error_t hzstd_file_close(hzstd_context_t* ctx, void* handle, void* data, hzstd_int_t length)
+{
+  hzstd_fs_file_t* file = handle;
+  hzstd_assert(file->file != NULL);
+  hzstd_fs_job_t* job = hzstd_fs_write_job(ctx, HZSTD_STRING(NULL, 0), data, length);
+  hzstd_fs_job_take_file(job, file);
+  job->file = file->file; // the job's from now on
+  file->file = NULL;
+  hzstd_blocking_run(ctx, job, hzstd_fs_close_job);
+  hzstd_fs_error_t error = job->error;
+  hzstd_fs_job_release_file(job);
+  hzstd_blocking_finish(ctx, job);
+  return error;
+}
+
+// ── Listing a directory ──
+
+static void hzstd_fs_list_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  hzstd_open_dir_result_t opened = hzstd_fs_open_dir_now(job->path);
+  job->error.code = opened.error;
+  if (opened.error != hzstd_fs_error_code_none) {
+    return;
+  }
+  if (!hzstd_fs_dir_collect(opened.handle, &job->listing)) {
+    job->error.code = hzstd_fs_error_code_out_of_memory;
+  }
+  hzstd_fs_close_dir_now(opened.handle);
+}
+
+// Reads the whole directory in one job. The handle is the job's record, read
+// with hzstd_read_next_dir_entry and given back with hzstd_close_dir, with no
+// Haze code but the caller's loop in between.
+hzstd_open_dir_result_t hzstd_open_dir(hzstd_context_t* ctx, hzstd_str_t path)
+{
+  hzstd_suspension_point(ctx);
+  hzstd_fs_job_t* job = hzstd_fs_path_job(ctx, path);
+  hzstd_blocking_run(ctx, job, hzstd_fs_list_job);
+  if (job->error.code != hzstd_fs_error_code_none) {
+    hzstd_fs_error_code_t error = job->error.code;
+    hzstd_blocking_finish(ctx, job);
+    return (hzstd_open_dir_result_t) { .handle = NULL, .error = error };
+  }
+  return (hzstd_open_dir_result_t) { .handle = job, .error = hzstd_fs_error_code_none };
+}
+
+// The next entry of the listing, its name copied into `allocator`; not valid
+// after the last.
+hzstd_dir_entry_t hzstd_read_next_dir_entry(void* handle, hzstd_allocator_t allocator)
+{
+  hzstd_fs_listing_t* listing = &((hzstd_fs_job_t*)handle)->listing;
+  if (listing->cursor >= listing->length) {
+    return (hzstd_dir_entry_t) { .valid = false };
+  }
+  const unsigned char* at = listing->data + listing->cursor;
+  unsigned char flags = *at++;
+  uint32_t length;
+  memcpy(&length, at, sizeof(length));
+  at += sizeof(length);
+  listing->cursor += 1 + sizeof(length) + length;
+
+  hzstd_dir_entry_t entry = {
+    .valid = true,
+    .is_dir = (flags & HZSTD_FS_ENTRY_DIRECTORY) != 0,
+    .name_is_text = (flags & HZSTD_FS_ENTRY_TEXT) != 0,
+    .name = HZSTD_STRING(NULL, 0),
+  };
+  if (entry.name_is_text) {
+    char* name = hzstd_allocate_unscanned(allocator, length, NULL);
+    memcpy(name, at, length);
+    entry.name = HZSTD_STRING(name, length);
+  }
+  return entry;
+}
+
+void hzstd_close_dir(hzstd_context_t* ctx, void* handle)
+{
+  hzstd_blocking_finish(ctx, handle);
+}
+
+// ── Locks ──
+
+static void hzstd_fs_lock_job(void* arg)
+{
+  hzstd_fs_job_t* job = arg;
+  hzstd_file_lock_result_t result = hzstd_fs_lock_now(job->path);
+  job->lock = result.handle;
+  job->error = result.error;
+}
+
+// Takes the lock on the file at `path` if it is free (busy otherwise); never
+// waits, on the pool or elsewhere.
+hzstd_file_lock_result_t hzstd_file_lock(hzstd_context_t* ctx, hzstd_str_t path)
+{
+  hzstd_fs_job_t* job = hzstd_fs_path_job(ctx, path);
+  hzstd_blocking_run(ctx, job, hzstd_fs_lock_job);
+  hzstd_file_lock_result_t result = { .handle = job->lock, .error = job->error };
+  job->lock = -1;
+  hzstd_blocking_finish(ctx, job);
+  return result;
 }

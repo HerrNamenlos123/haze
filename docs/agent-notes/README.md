@@ -28,10 +28,10 @@ and against which commit it was verified; re-check a note against the code befor
 - [Build settings, [app], [scripts]](build-settings-and-desktop-entry.md) - --release preset over optimize/debug/debugInfo; build_settings.hz; desktop entry
 - [ByteBuffer design](bytebuffer-overhaul.md) - nocopy build/commit/read phases, growable/fixed/measuring, pushFmt, rotate
 - [Bytes from uninitialized reads zero](bytes-from-uninitialized-reads-zero.md) - C-built Bytes must start from Bytes(), not uninitialized
-- [CacheFile flush froze](cachefile-flush-dependency-loss.md) - _writeToDisk must serialize before the disable flag
+- [json.CacheFile: what counts as unwritten](cachefile-flush-dependency-loss.md) - one computed serializes, its field reads are the dependencies; writes outside it, under a mutex
 - [json.CacheFile reload keeps cells](cachefile-reload-swaps-field-cells.md) - own writes skipped by stat, external via rx.assign
 - [Cleanup handlers](cleanup-handler-known-issues.md) - unused hzstd recovery-frame cleanup handlers and their bugs
-- [haze-notes image paste](clipboard-image-paste.md) - readPngAsync, SDL Wayland clipboard patch, test recipe
+- [haze-notes image paste](clipboard-image-paste.md) - readPng on a task, SDL Wayland clipboard patch, test recipe
 - [codeeditor find/search](codeeditor-find-search-workspaces.md) - Ctrl+F, rg search, preview tabs, workspaces, codicon trap
 - [codeeditor completion](codeeditor-lsp-completion.md) - tsserver completion/auto-import session, diagnostics, tests
 - [codeeditor panels and agent](codeeditor-panels-and-agent.md) - file tree, splitters, process-wide agent session

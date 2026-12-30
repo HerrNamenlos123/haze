@@ -1,20 +1,56 @@
 import renderer
 import image
 
+// A texture being made on a task of its own.
+ref struct IconUpload {
+    texture: renderer.gfx.Texture | none = none;
+    // Nothing wants the texture any more.
+    dropped: bool = false;
+    // Written when the texture is there: the draw function that read it runs
+    // again.
+    arrived: mut rx.Reactive<bool>;
+}
+
 // An account's icon on the GPU, for one AccountIcon. It knows which icon it
 // holds (the account and the store's iconVersion when it was uploaded) and
-// uploads again only when that changes: idle frames upload nothing.
+// uploads again only when that changes: idle frames upload nothing. The
+// upload runs on a task of its own, since draw() runs inside the canvas's
+// computed, which cannot suspend: the account's previous icon is shown until
+// the new one is there.
 export ref struct IconTexture {
     texture: renderer.gfx.Texture | none = none;
+    upload: mut IconUpload | none = none;
     accountId: str = "";
     version: int = -1;
 
     mut fn draw(r: mut renderer.gfx.Renderer, accountId: str, version: int, icon: image.Image, size: real) {
         if this.accountId != accountId || this.version != version {
-            this.release();
-            this.texture = r.canvas.gfx.createRGBATexture(icon.pixels, icon.width, icon.height, true);
+            if this.accountId != accountId {
+                this.release();
+            } else {
+                this.dropUpload();
+            }
             this.accountId = accountId;
             this.version = version;
+            let upload = IconUpload { arrived: rx.reactive<bool>(false) };
+            this.upload = upload;
+            let gfx = r.canvas.gfx;
+            task.spawn(() => {
+                let texture = gfx.createRGBATexture(icon.pixels, icon.width, icon.height, true);
+                if upload.dropped {
+                    texture.release();
+                } else {
+                    upload.texture = texture;
+                    upload.arrived := true;
+                }
+            }, { background: true });
+        }
+        if let upload = this.upload {
+            if rx.get(upload.arrived) {
+                this.releaseTexture();
+                this.texture = upload.texture;
+                this.upload = none;
+            }
         }
         if let texture = this.texture {
             r.drawTexture({
@@ -26,11 +62,26 @@ export ref struct IconTexture {
     }
 
     mut fn release() {
+        this.releaseTexture();
+        this.dropUpload();
+        this.accountId = "";
+        this.version = -1;
+    }
+
+    mut fn releaseTexture() {
         if let texture = this.texture {
             texture.release();
         }
         this.texture = none;
-        this.accountId = "";
-        this.version = -1;
+    }
+
+    mut fn dropUpload() {
+        if let upload = this.upload {
+            upload.dropped = true;
+            if let texture = upload.texture {
+                texture.release();
+            }
+        }
+        this.upload = none;
     }
 }

@@ -219,6 +219,45 @@ _Noreturn void hzstd_block_thread_forever(void)
   abort();
 }
 
+// ── Signals (S6-7) ───────────────────────────────────────────────────────────
+//
+// Windows has no signals a program can handle in the Unix sense: what reaches
+// a program is a console control event, delivered to a routine on a thread the
+// system makes (not registered with the collector, running no Haze code).
+// Ctrl+C and Ctrl+Break are Interrupt; closing the console window, logging off
+// and shutting down are Terminate. After CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT
+// and CTRL_SHUTDOWN_EVENT the system ends the process as soon as the routine
+// returns, so the routine does not return: it waits for the graceful exit to
+// end the process itself (the system's own timeout bounds it). Written but not
+// compiled or run before the Windows verification (docs/async-decisions.md S6-7).
+
+void hzstd_signals_block(void) {}
+
+static BOOL WINAPI hzstd_console_control_routine(DWORD event)
+{
+  switch (event) {
+  case CTRL_C_EVENT:
+  case CTRL_BREAK_EVENT:
+    hzstd_signal_arrived(HZSTD_SIGNAL_INTERRUPT);
+    return TRUE;
+  case CTRL_CLOSE_EVENT:
+  case CTRL_LOGOFF_EVENT:
+  case CTRL_SHUTDOWN_EVENT:
+    hzstd_signal_arrived(HZSTD_SIGNAL_TERMINATE);
+    Sleep(INFINITE);
+    return TRUE;
+  default:
+    return FALSE;
+  }
+}
+
+void hzstd_platform_signals_start(void)
+{
+  if (!SetConsoleCtrlHandler(hzstd_console_control_routine, TRUE)) {
+    hzstd_panic("Could not register the console control routine");
+  }
+}
+
 // ── Worker threads ───────────────────────────────────────────────────────────
 
 typedef struct {
@@ -939,62 +978,12 @@ bool hzstd_get_cwd(char* buf, size_t buf_size)
 
 #include "hzstd_win_cmdline.h"
 
-static inline char* read_all_handle(HANDLE h, hzstd_int_t* length)
-{
-  // One GC block the collector does not scan (it holds no pointers), grown
-  // with GC_realloc, which frees the old block on the way. Any bytes: the
-  // length says where they end.
-  DWORD chunk = 4096;
-  size_t cap = chunk, len = 0;
-  char* buf = hzstd_heap_allocate_unscanned(cap + 1, "process output");
-  for (;;) {
-    if (len + chunk > cap) {
-      cap *= 2;
-      buf = hzstd_heap_realloc(buf, cap + 1, "process output");
-    }
-    DWORD read_bytes = 0;
-    if (!ReadFile(h, buf + len, (DWORD)(cap - len), &read_bytes, NULL)) {
-      break;
-    }
-    if (read_bytes == 0) {
-      break;
-    }
-    len += read_bytes;
-  }
-  *length = (hzstd_int_t)len;
-  return buf;
-}
-
-// The stderr side of hzstd_spawn_process, read on a thread of its own while
-// the caller reads stdout: a pipe holds 4 KiB, and a child with more to say
-// on the stream read second blocked in its write forever while the parent
-// waited for its exit (2026-11-23). CreateThread is GC_CreateThread here, so
-// the thread may allocate the output's GC block.
-typedef struct {
-  HANDLE handle;
-  char* data;
-  hzstd_int_t length;
-} hzstd_pipe_reader_t;
-
-static DWORD WINAPI hzstd_pipe_reader_thread(LPVOID arg)
-{
-  hzstd_pipe_reader_t* reader = arg;
-  reader->data = read_all_handle(reader->handle, &reader->length);
-  return 0;
-}
-
 // The text for a spawn that failed: the same static text the filesystem calls
 // give for the error (hzstd_filesystem.c, earlier in this translation unit),
 // which is also what Linux reports for the same condition. Never copied.
 static inline char* process_error_message(DWORD err)
 {
   return (char*)hzstd_fs_windows_failure(err).message.data;
-}
-
-static inline void process_set_error_message(hzstd_process_result_t* out, DWORD err)
-{
-  out->stderr_data = process_error_message(err);
-  out->stderr_length = (hzstd_int_t)strlen(out->stderr_data);
 }
 
 // The UTF-16 command line and working directory CreateProcessW takes, both
@@ -1049,397 +1038,3 @@ process_spawn_inputs(hzstd_str_t exe, hzstd_dynamic_array_t* argv, hzstd_str_t c
   return 0;
 }
 
-int hzstd_spawn_process(hzstd_str_t exe,
-                        hzstd_dynamic_array_t* argv,
-                        hzstd_dynamic_array_t* envp,
-                        hzstd_str_t cwd,
-                        bool inherit_stdio,
-                        hzstd_process_result_t* out)
-{
-  out->exit_code = -1;
-  // Empty: a spawn that fails leaves stdout untouched.
-  out->stdout_data = NULL;
-  out->stdout_length = 0;
-  out->stderr_data = NULL;
-  out->stderr_length = 0;
-
-  wchar_t* cmdline = NULL;
-  wchar_t* workingDir = NULL;
-  DWORD inputErr = process_spawn_inputs(exe, argv, cwd, &cmdline, &workingDir);
-  if (inputErr != 0) {
-    process_set_error_message(out, inputErr);
-    return (int)inputErr;
-  }
-
-  SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
-  HANDLE stdout_read = NULL, stdout_write = NULL;
-  HANDLE stderr_read = NULL, stderr_write = NULL;
-
-  if (!inherit_stdio) {
-    if (!CreatePipe(&stdout_read, &stdout_write, &sa, 0) || !CreatePipe(&stderr_read, &stderr_write, &sa, 0)) {
-      DWORD err = GetLastError();
-      free(cmdline);
-      free(workingDir);
-      process_set_error_message(out, err);
-      return err;
-    }
-    SetHandleInformation(stdout_read, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(stderr_read, HANDLE_FLAG_INHERIT, 0);
-  }
-  // Started before the child: if it cannot start, no child is left running.
-  // Until the write ends close below, it waits in its first read.
-  hzstd_pipe_reader_t stderr_reader = { .handle = stderr_read, .data = NULL };
-  HANDLE reader_thread = NULL;
-  if (!inherit_stdio) {
-    reader_thread = CreateThread(NULL, 0, hzstd_pipe_reader_thread, &stderr_reader, 0, NULL);
-    if (reader_thread == NULL) {
-      DWORD err = GetLastError();
-      free(cmdline);
-      free(workingDir);
-      CloseHandle(stdout_read);
-      CloseHandle(stdout_write);
-      CloseHandle(stderr_read);
-      CloseHandle(stderr_write);
-      process_set_error_message(out, err);
-      return err;
-    }
-  }
-
-  STARTUPINFOW si = { 0 };
-  si.cb = sizeof(si);
-  if (!inherit_stdio) {
-    si.hStdOutput = stdout_write;
-    si.hStdError = stderr_write;
-    si.dwFlags |= STARTF_USESTDHANDLES;
-  }
-
-  PROCESS_INFORMATION pi = { 0 };
-  // A child whose output goes to pipes needs no console. Without
-  // CREATE_NO_WINDOW, a console program started by a parent that has none
-  // (an [app] started from Explorer or at login: its console is detached)
-  // gets a console window of its own, which flashes up for as long as it
-  // runs (measured 2026-11-04). With inherit_stdio the child is meant to
-  // share the parent's console, so that path keeps the old flags.
-  DWORD flags = inherit_stdio ? 0 : CREATE_NO_WINDOW;
-  BOOL created = CreateProcessW(NULL, cmdline, NULL, NULL, TRUE, flags, NULL, workingDir, &si, &pi);
-  DWORD createErr = created ? 0 : GetLastError();
-  free(cmdline);
-  free(workingDir);
-  if (!inherit_stdio) {
-    // The child holds its own copies: the reads end when it does.
-    CloseHandle(stdout_write);
-    CloseHandle(stderr_write);
-  }
-  if (!created) {
-    if (!inherit_stdio) {
-      WaitForSingleObject(reader_thread, INFINITE);
-      CloseHandle(reader_thread);
-      CloseHandle(stdout_read);
-      CloseHandle(stderr_read);
-    }
-    process_set_error_message(out, createErr);
-    return createErr;
-  }
-
-  if (!inherit_stdio) {
-    out->stdout_data = read_all_handle(stdout_read, &out->stdout_length);
-    WaitForSingleObject(reader_thread, INFINITE);
-    CloseHandle(reader_thread);
-    out->stderr_data = stderr_reader.data;
-    out->stderr_length = stderr_reader.length;
-    CloseHandle(stdout_read);
-    CloseHandle(stderr_read);
-  }
-
-  WaitForSingleObject(pi.hProcess, INFINITE);
-
-  DWORD exit_code = 0;
-  GetExitCodeProcess(pi.hProcess, &exit_code);
-  out->exit_code = (int)exit_code;
-
-  CloseHandle(pi.hProcess);
-  CloseHandle(pi.hThread);
-  return 0;
-}
-
-// ── Background process handle ────────────────────────────────────────────────
-
-typedef struct hzstd_process_t {
-  HANDLE process_handle;
-  HANDLE thread_handle;
-  HANDLE stdin_write; // NULL once closed
-  HANDLE stdout_read;
-  HANDLE stderr_read;
-  bool exited;
-  int exit_code;
-} hzstd_process_t;
-
-/* Reads whatever is currently available on the pipe. Returns an empty string
- * if nothing is buffered or the pipe has no writer left.
- *
- * Returns a length-carrying hzstd_str_t rather than a NUL-terminated char*:
- * a child's stdout/stderr is arbitrary bytes, so a NUL in the stream would
- * silently truncate everything after it under strlen-based length recovery.
- * Same contract the Linux implementation returns. */
-static inline hzstd_process_output_t process_read_available_gc(HANDLE h)
-{
-  hzstd_process_output_t output = { NULL, 0, false };
-  DWORD available = 0;
-  if (!h) {
-    output.ended = true;
-    return output;
-  }
-  if (!PeekNamedPipe(h, NULL, 0, NULL, &available, NULL)) {
-    // ERROR_BROKEN_PIPE: the child closed its end and everything was read.
-    output.ended = true;
-    return output;
-  }
-  if (available == 0) {
-    return output;
-  }
-  hzstd_allocator_t allocator = hzstd_make_heap_allocator();
-  char* buf = hzstd_allocate_unscanned(allocator, available, NULL);
-  DWORD read_bytes = 0;
-  if (!ReadFile(h, buf, available, &read_bytes, NULL)) {
-    read_bytes = 0;
-  }
-  if (read_bytes > 0) {
-    output.data = buf;
-    output.length = (hzstd_int_t)read_bytes;
-  }
-  return output;
-}
-
-hzstd_process_spawn_result_t
-hzstd_process_spawn(hzstd_str_t exe, hzstd_dynamic_array_t* argv, hzstd_dynamic_array_t* envp, hzstd_str_t cwd)
-{
-  hzstd_process_spawn_result_t result = { NULL, 0, NULL };
-
-  // As in hzstd_spawn_process: malloc'd inputs, nothing on the GC.
-  wchar_t* cmdline = NULL;
-  wchar_t* workingDir = NULL;
-  DWORD inputErr = process_spawn_inputs(exe, argv, cwd, &cmdline, &workingDir);
-  if (inputErr != 0) {
-    result.error_code = (int)inputErr;
-    result.error_message = process_error_message(inputErr);
-    return result;
-  }
-
-  SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
-  HANDLE stdin_read = NULL, stdin_write = NULL;
-  HANDLE stdout_read = NULL, stdout_write = NULL;
-  HANDLE stderr_read = NULL, stderr_write = NULL;
-
-  if (!CreatePipe(&stdin_read, &stdin_write, &sa, 0) || !CreatePipe(&stdout_read, &stdout_write, &sa, 0)
-      || !CreatePipe(&stderr_read, &stderr_write, &sa, 0)) {
-    DWORD err = GetLastError();
-    free(cmdline);
-    free(workingDir);
-    result.error_code = (int)err;
-    result.error_message = process_error_message(err);
-    if (stdin_read) {
-      CloseHandle(stdin_read);
-    }
-    if (stdin_write) {
-      CloseHandle(stdin_write);
-    }
-    if (stdout_read) {
-      CloseHandle(stdout_read);
-    }
-    if (stdout_write) {
-      CloseHandle(stdout_write);
-    }
-    if (stderr_read) {
-      CloseHandle(stderr_read);
-    }
-    if (stderr_write) {
-      CloseHandle(stderr_write);
-    }
-    return result;
-  }
-
-  // The parent-side ends must not be inherited by the child.
-  SetHandleInformation(stdin_write, HANDLE_FLAG_INHERIT, 0);
-  SetHandleInformation(stdout_read, HANDLE_FLAG_INHERIT, 0);
-  SetHandleInformation(stderr_read, HANDLE_FLAG_INHERIT, 0);
-
-  STARTUPINFOW si = { 0 };
-  si.cb = sizeof(si);
-  si.hStdInput = stdin_read;
-  si.hStdOutput = stdout_write;
-  si.hStdError = stderr_write;
-  si.dwFlags |= STARTF_USESTDHANDLES;
-
-  PROCESS_INFORMATION pi = { 0 };
-  // All three streams are pipes: no console for the child, or one started
-  // by a parent without a console (a detached [app]) opens a console window
-  // of its own (see hzstd_spawn_process).
-  BOOL ok = CreateProcessW(NULL, cmdline, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, workingDir, &si, &pi);
-  DWORD createErr = ok ? 0 : GetLastError();
-  free(cmdline);
-  free(workingDir);
-
-  // The child-side ends are only needed by the child process.
-  CloseHandle(stdin_read);
-  CloseHandle(stdout_write);
-  CloseHandle(stderr_write);
-
-  if (!ok) {
-    DWORD err = createErr;
-    result.error_code = (int)err;
-    result.error_message = process_error_message(err);
-    CloseHandle(stdin_write);
-    CloseHandle(stdout_read);
-    CloseHandle(stderr_read);
-    return result;
-  }
-
-  hzstd_process_t* proc = malloc(sizeof(hzstd_process_t));
-  proc->process_handle = pi.hProcess;
-  proc->thread_handle = pi.hThread;
-  proc->stdin_write = stdin_write;
-  proc->stdout_read = stdout_read;
-  proc->stderr_read = stderr_read;
-  proc->exited = false;
-  proc->exit_code = -1;
-
-  result.handle = proc;
-  return result;
-}
-
-hzstd_process_output_t hzstd_process_read_stdout(void* proc)
-{
-  return process_read_available_gc(proc ? ((hzstd_process_t*)proc)->stdout_read : NULL);
-}
-
-hzstd_process_output_t hzstd_process_read_stderr(void* proc)
-{
-  return process_read_available_gc(proc ? ((hzstd_process_t*)proc)->stderr_read : NULL);
-}
-
-bool hzstd_process_write_stdin(void* proc_, const void* data, hzstd_int_t length)
-{
-  hzstd_process_t* proc = (hzstd_process_t*)proc_;
-  if (!proc || !proc->stdin_write) {
-    return false;
-  }
-  size_t written = 0;
-  while (written < (size_t)length) {
-    size_t remaining = (size_t)length - written;
-    DWORD to_write = remaining > 0xFFFFFFFFu ? 0xFFFFFFFFu : (DWORD)remaining;
-    DWORD chunk = 0;
-    if (!WriteFile(proc->stdin_write, (const char*)data + written, to_write, &chunk, NULL)) {
-      return false;
-    }
-    written += chunk;
-  }
-  return true;
-}
-
-void hzstd_process_close_stdin(void* proc_)
-{
-  hzstd_process_t* proc = (hzstd_process_t*)proc_;
-  if (!proc || !proc->stdin_write) {
-    return;
-  }
-  CloseHandle(proc->stdin_write);
-  proc->stdin_write = NULL;
-}
-
-bool hzstd_process_is_alive(void* proc_)
-{
-  hzstd_process_t* proc = (hzstd_process_t*)proc_;
-  if (!proc) {
-    return false;
-  }
-  if (proc->exited) {
-    return false;
-  }
-  DWORD code = 0;
-  if (!GetExitCodeProcess(proc->process_handle, &code)) {
-    proc->exited = true;
-    return false;
-  }
-  if (code == STILL_ACTIVE) {
-    return true;
-  }
-  proc->exited = true;
-  proc->exit_code = (int)code;
-  return false;
-}
-
-// Same contract as the POSIX one: returns at once, reap with is_alive()/join().
-void hzstd_process_kill(void* proc_)
-{
-  hzstd_process_t* proc = (hzstd_process_t*)proc_;
-  if (!proc || proc->exited || !hzstd_process_is_alive(proc_)) {
-    return;
-  }
-  TerminateProcess(proc->process_handle, 1);
-}
-
-int hzstd_process_join(void* proc_)
-{
-  hzstd_process_t* proc = (hzstd_process_t*)proc_;
-  if (!proc) {
-    return -1;
-  }
-  if (!proc->exited) {
-    WaitForSingleObject(proc->process_handle, INFINITE);
-    DWORD code = 0;
-    GetExitCodeProcess(proc->process_handle, &code);
-    proc->exited = true;
-    proc->exit_code = (int)code;
-  }
-  return proc->exit_code;
-}
-
-void hzstd_process_release(void* proc_)
-{
-  hzstd_process_t* proc = (hzstd_process_t*)proc_;
-  if (!proc) {
-    return;
-  }
-  if (proc->stdin_write) {
-    CloseHandle(proc->stdin_write);
-  }
-  if (proc->stdout_read) {
-    CloseHandle(proc->stdout_read);
-  }
-  if (proc->stderr_read) {
-    CloseHandle(proc->stderr_read);
-  }
-  CloseHandle(proc->process_handle);
-  CloseHandle(proc->thread_handle);
-  free(proc);
-}
-
-bool hzstd_process_get_memory_info(void* proc_, hzstd_process_memory_info_t* out)
-{
-  if (!proc_ || !out) {
-    return false;
-  }
-
-  hzstd_process_t* proc = proc_;
-
-  // Query through the handle CreateProcess already handed us rather than
-  // reopening by pid (the Linux struct's field, which this one never had):
-  // that handle keeps the pid reserved, so it still reports the child's final
-  // counters after it exits, where an OpenProcess by pid would fail outright
-  // or -- worse -- succeed against an unrelated process that reused the pid.
-  if (!proc->process_handle) {
-    return false;
-  }
-
-  PROCESS_MEMORY_COUNTERS_EX pmc;
-
-  if (!GetProcessMemoryInfo(proc->process_handle, (PROCESS_MEMORY_COUNTERS*)&pmc, sizeof(pmc))) {
-    return false;
-  }
-
-  out->resident = (int64_t)pmc.WorkingSetSize;
-  out->peak_resident = (int64_t)pmc.PeakWorkingSetSize;
-  out->committed = (int64_t)pmc.PrivateUsage;
-
-  return true;
-}

@@ -4,9 +4,10 @@
 //
 // Every piece of Haze code runs in a task, `main` too. A task runs until it
 // suspends (joining a future that is not done, yielding) or returns; then the
-// thread's next ready task runs. `task.spawn` starts nothing by itself: the
-// new task runs once its spawner suspends (C384). The `task` namespace holds
-// only spawning; the tools tasks use live in `sys`.
+// thread's next ready task runs: the one that became ready first of those at
+// the highest priority (S6-1). `task.spawn` starts nothing by itself: the new
+// task runs once its spawner suspends (C384). The `task` namespace holds
+// spawning and the priority levels; the tools tasks use live in `sys`.
 // ============================================================================
 
 namespace ffi {
@@ -18,6 +19,7 @@ namespace ffi {
     extern C noemit fn hzstd_future_complete(ctx: cptr, core: cptr) :: final;
     extern C noemit fn hzstd_future_wait(ctx: cptr, core: cptr): int :: final;
     extern C noemit fn hzstd_task_yield(ctx: cptr) :: final;
+    extern C noemit fn hzstd_task_priority(ctx: cptr): int :: final;
 }
 
 // Why joining a future gave no value (C438, C561).
@@ -64,12 +66,12 @@ export opaque unsafe crossthread struct _FutureCore {
 
     // Runs `thunk` as a new task on this thread (task.spawn); the thunk
     // completes the future.
-    fn spawnTask(thunk: task._Thunk, background: bool, location: SourceLocation) {
+    fn spawnTask(thunk: task._Thunk, background: bool, priority: int, location: SourceLocation) {
         let entry = task.__hz_task_run_thunk;
         let ctx = sys.contextPtr();
         let core = this.raw;
         do unsafe {
-            __c__("hzstd_task_spawn((hzstd_context_t *)ctx, entry, (void *)thunk, background, (hzstd_future_core_t *)core, location);");
+            __c__("hzstd_task_spawn((hzstd_context_t *)ctx, entry, (void *)thunk, background, priority, (hzstd_future_core_t *)core, location);");
         };
     }
 
@@ -145,9 +147,9 @@ export atomic opaque ref struct Future<T> {
     }
 
     // Runs `body` as a new task that completes this future.
-    mut fn _spawn(body: () => T, background: bool, location: SourceLocation) {
+    mut fn _spawn(body: () => T, background: bool, priority: int, location: SourceLocation) {
         let me = this;
-        this.core.spawnTask(task._Thunk { run: () => { me.complete(body()); } }, background, location);
+        this.core.spawnTask(task._Thunk { run: () => { me.complete(body()); } }, background, priority, location);
     }
 
     // The core, for thread.spawn, which builds the new thread's closure
@@ -160,22 +162,62 @@ export atomic opaque ref struct Future<T> {
 }
 
 namespace task {
+    // The priority of the main task, of a thread's first task and of every
+    // task spawned without one: the middle of the range, so that work meant to
+    // run before or after the rest has levels on both sides. Meant as the
+    // level for ordinary work.
+    export const comptime priorityStandard = 64;
+
+    // The priority frames, input and window events are meant to run at (a
+    // level above the standard one, so a frame is not held up by background
+    // work). The UI framework registers its window handlers at this level
+    // unless the program chooses another.
+    export const comptime priorityEvents = 128;
+
+    // The highest priority: meant for signal handlers (interrupt, terminate),
+    // which run before any other ready task.
+    export const comptime prioritySignals = 255;
+
     // How `spawn` runs a task.
     export struct SpawnOptions {
         // Background work: it does not keep its thread alive (C304, C435),
         // and is killed when the thread ends (C437). Meant for work nothing
         // waits for, such as a periodic refresh.
         background: bool = false;
+        // Where the task stands in the ready queue: 0 to 255, higher runs
+        // first, and of equal priority the task that became ready first (S6-1).
+        // Absent: the spawner's own priority, so work a frame spawns is frame
+        // work. Anything outside 0 to 255 panics. Meant for work that must run
+        // before (or after) the rest on its thread; the named levels are
+        // `priorityStandard`, `priorityEvents` and `prioritySignals`. Waiting
+        // for a future, a mutex or a flag is not ordered by it: waiters are
+        // served in the order they asked.
+        priority?: int;
     }
 
     // Runs `body` as a new task on this thread and gives the future of its
     // result (C250, C257). The task starts once the calling task suspends
     // (C384), with a copy of the caller's context (C406) and of its
-    // task-local values (C285).
+    // task-local values (C285). Its priority is `options.priority`, else the
+    // caller's own.
     export fn spawn<T>(body: () => T, options: SpawnOptions = SpawnOptions {}, location: SourceLocation = SourceLocation()): Future<T> {
         let future = Future<T>();
-        future._spawn(body, options.background, location);
+        future._spawn(body, options.background, _priorityFor(options), location);
         return future;
+    }
+
+    // The priority task.spawn gives a task: the option, checked, else the
+    // calling task's own. Internal: only Future._spawn's caller needs it. Not
+    // generic, so it is compiled here, where the C function it calls is
+    // declared (a generic's body is elaborated in the module that calls it).
+    export fn _priorityFor(options: SpawnOptions): int {
+        if let given = options.priority {
+            if given < 0 || given > 255 {
+                sys.panic(f"task.spawn: priority {given} is outside 0 to 255", 1);
+            }
+            return given;
+        }
+        return ffi.hzstd_task_priority(sys.contextPtr());
     }
 
     // What a task runs, boxed so C holds it as one pointer. Internal: only

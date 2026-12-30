@@ -245,7 +245,7 @@ fn main(): int {
     failures += check("div with one handler", handler, 6, 899);
     failures += check("text", measure(Kind.Text), 4, 331);
     failures += check("canvas", measure(Kind.Canvas), 4, 891);
-    failures += check("trivial component", measure(Kind.Component), 18, 1436);
+    failures += check("trivial component", measure(Kind.Component), 18, 1428);
     failures += check("div with one text child", measure(Kind.DivWithText), 10, 1272);
     if failures == 0 {
         fmt.println("element-memory-tests: all passed");

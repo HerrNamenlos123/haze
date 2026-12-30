@@ -1,0 +1,628 @@
+// ============================================================================
+// Queue<T> and AtomicQueue<T> (stdlib/core/src/queue.hz; docs/async-decisions.md
+// S6-8).
+// ============================================================================
+
+namespace cases_queue {
+
+    export fn register(s: mut testsuite.Suite) {
+
+        s.run(
+            "queue: order through wraps and growths, element kinds, capacity, allocation, nothing kept alive",
+            """
+__c__("#define GC_THREADS");
+__c__("#include <gc/gc.h>");
+__c__("#include <string.h>");
+
+__c__("
+static int hz_q_finalized;
+static void hz_q_fin(void *obj, void *cd) { (void)obj; (void)cd; hz_q_finalized++; }
+__attribute__((noinline)) static void hz_q_scrub(void) { volatile char pad[65536]; memset((char *)pad, 0, sizeof pad); }
+static hzstd_int_t hz_q_collected(void) {
+    hz_q_scrub();
+    for (int i = 0; i < 3; i++) { GC_gcollect(); GC_invoke_finalizers(); }
+    return hz_q_finalized;
+}
+");
+
+ref struct Node { v: int = 0; other: str = "some text"; }
+struct Point { x: int; y: int; name: str; }
+struct Seed { state: mut []int; }
+
+fn check(holds: bool, what: str) {
+    if !holds { sys.panic(f"check failed: {what}"); }
+}
+
+fn next(seed: mut []int, below: int): int {
+    seed[0] = (seed[0] * 1103515245 + 12345) % 2147483648;
+    return (seed[0] / 65536) % below;
+}
+
+// Random pushes, pops and clears against a plain array.
+fn model(capacity: int, operations: int): int {
+    let q = capacity == 0 ? Queue<int>() : Queue<int>({ capacity: capacity });
+    let expected: mut []int = [];
+    let seed: mut []int = [capacity + 7];
+    let pushed = 0;
+    let longest = 0;
+    for (let op = 0; op < operations; op++) {
+        if op % 500 == 0 { sys.yield(); }
+        // phases that mostly fill, then mostly drain
+        let pushShare = (op / 300) % 2 == 0 ? 70 : 30;
+        let dice = next(seed, 100);
+        if next(seed, 997) == 0 {
+            q.clear();
+            expected.clear();
+        }
+        else if dice < pushShare {
+            if capacity == 0 || expected.length < capacity {
+                q.push(pushed);
+                expected.push(pushed);
+                pushed += 1;
+            }
+        }
+        else {
+            let got = q.popFront();
+            if expected.length == 0 {
+                if !(got is none) { check(false, f"pop of an empty queue at {op}"); }
+            }
+            else {
+                let want = expected[0];
+                expected.remove(0);
+                if got is int { if got != want { check(false, f"order at {op}: {got} for {want}"); } }
+                else { check(false, f"none at {op} instead of {want}"); }
+            }
+        }
+        if q.length() != expected.length { check(false, f"length at {op}"); }
+        if q.isEmpty() != (expected.length == 0) { check(false, f"isEmpty at {op}"); }
+        if expected.length > longest { longest = expected.length; }
+    }
+    while let v = q.popFront() {
+        check(v == expected[0], "order in the drain");
+        expected.remove(0);
+    }
+    check(expected.length == 0, "everything drained");
+    return longest;
+}
+
+fn drain(q: mut Queue<int>): str {
+    let line = "";
+    while let v = q.popFront() { line = f"{line} {v}"; }
+    return line;
+}
+
+// Growth while the oldest element is in the middle of the ring, from every
+// head position.
+fn growth() {
+    for (let skip = 0; skip < 8; skip++) {
+        let q = Queue<int>();
+        for (let i = 0; i < 4; i++) { q.push(-1); }
+        for (let i = 0; i < skip; i++) { q.push(-1); let dropped = q.popFront(); }
+        for (let i = 0; i < 4; i++) { let dropped = q.popFront(); }
+        for (let i = 0; i < 40; i++) { q.push(i); }
+        for (let i = 0; i < 40; i++) {
+            let v = q.popFront();
+            if v is int { check(v == i, f"growth from head {skip}: {v} for {i}"); }
+            else { check(false, f"growth from head {skip}: none at {i}"); }
+        }
+        check(q.popFront() is none, "growth: empty afterwards");
+    }
+    let q = Queue<int>();
+    for (let i = 0; i < 4; i++) { q.push(i); }
+    let a = q.popFront();
+    let b = q.popFront();
+    for (let i = 4; i < 14; i++) { q.push(i); }
+    fmt.println(f"grown{drain(q)}");
+}
+
+fn kinds() {
+    let points = Queue<Point>();
+    let original = Point { x: 1, y: 2, name: "a" };
+    points.push(original);
+    for (let i = 0; i < 6; i++) { points.push(Point { x: i, y: i, name: f"p{i}" }); }
+    if let p = points.popFront() { fmt.println(f"struct {p.x} {p.y} {p.name}"); }
+
+    let nodes = Queue<mut Node>();
+    let node = Node { v: 1 };
+    nodes.push(node);
+    if let n = nodes.popFront() {
+        n.v = 2;
+        fmt.println(f"reference {node.v}");
+    }
+
+    let unions = Queue<int | str>();
+    unions.push(5);
+    unions.push("five");
+    while let u = unions.popFront() {
+        if u is int { fmt.println(f"union int {u}"); }
+        else { fmt.println(f"union str {u}"); }
+    }
+
+    let strs = Queue<str>({ capacity: 2 });
+    strs.push("x");
+    strs.push(f"y{1 + 1}");
+    let first = strs.popFront();
+    strs.push("z");
+    let second = strs.popFront();
+    let third = strs.popFront();
+    if first is str && second is str && third is str { fmt.println(f"str {first} {second} {third}"); }
+
+    let closures = Queue<() => int>();
+    for (let i = 0; i < 6; i++) {
+        let captured = i * 10;
+        closures.push(() => captured);
+    }
+    let sum = 0;
+    while let c = closures.popFront() { sum = sum * 2 + c(); }
+    fmt.println(f"closure {sum}");
+
+    let fixed = Queue<[3]int>();
+    let triple: mut [3]int = [1, 2, 3];
+    fixed.push(triple);
+    triple[0] = 100;
+    for (let i = 0; i < 6; i++) { fixed.push([i, i, i]); }
+    if let f = fixed.popFront() { fmt.println(f"fixed {f[0]} {f[1]} {f[2]}"); }
+
+    let lists = Queue<[]int>();
+    let list: []int = [4, 5];
+    lists.push(list);
+    if let l = lists.popFront() { fmt.println(f"array {l.length} {l[1]}"); }
+
+    let flags = Queue<bool>();
+    flags.push(false);
+    let flag = flags.popFront();
+    if flag is bool { fmt.println(f"bool {flag}"); }
+}
+
+fn capacities() {
+    let one = Queue<int>({ capacity: 1 });
+    for (let i = 0; i < 3; i++) {
+        one.push(i);
+        let full = attempt { one.push(99); "no panic" } recover e { e.message };
+        check(full == "push on a full queue (capacity 1)", full);
+        let v = one.popFront();
+        if v is int { check(v == i, "capacity 1 keeps its element"); }
+        else { check(false, "capacity 1 lost its element"); }
+    }
+    let three = Queue<int>({ capacity: 3 });
+    three.push(1);
+    three.push(2);
+    three.push(3);
+    let full = attempt { three.push(4); "no panic" } recover e { e.message };
+    fmt.println(f"full: {full}");
+    fmt.println(f"after full{drain(three)}");
+    let limit = three.capacity();
+    let unlimited = Queue<int>();
+    let noLimit = unlimited.capacity();
+    if limit is int { fmt.println(f"capacity {limit}, unbounded none: {noLimit is none}"); }
+    let zero = attempt { let q = Queue<int>({ capacity: 0 }); "no panic" } recover e { e.message };
+    let negative = attempt { let q = Queue<int>({ capacity: -5 }); "no panic" } recover e { e.message };
+    fmt.println(zero);
+    fmt.println(negative);
+}
+
+fn steady(q: mut Queue<Point>) {
+    for (let i = 0; i < 1000; i++) {
+        q.push(Point { x: i, y: i, name: "n" });
+        q.push(Point { x: i, y: i, name: "m" });
+        let a = q.popFront();
+        let b = q.popFront();
+    }
+    for (let i = 0; i < 5; i++) { q.push(Point { x: i, y: i, name: "n" }); }
+    q.clear();
+}
+
+fn allocations() {
+    let bounded = Queue<Point>({ capacity: 8 });
+    let unbounded = Queue<Point>();
+    // grown to 16 slots, 6 of them left in use: steady() never needs more
+    for (let i = 0; i < 16; i++) { unbounded.push(Point { x: i, y: i, name: "n" }); }
+    for (let i = 0; i < 10; i++) { let dropped = unbounded.popFront(); }
+    let atomicQueue = AtomicQueue<int>();
+    atomicQueue.push(1);
+    let bare = AtomicQueue<int>({ capacity: 4 });
+    sys.limitAllocations({ count: 0 }, () => {
+        steady(bounded);
+        steady(unbounded);
+        for (let i = 0; i < 1000; i++) {
+            atomicQueue.push(i);
+            let a = atomicQueue.popFront();
+            bare.pushOrWait(i);
+            let b = bare.popFrontOrWait();
+        }
+    });
+    fmt.println("steady state allocates nothing");
+}
+
+fn fill(q: mut Queue<mut Node>, count: int) {
+    for (let i = 0; i < count; i++) {
+        let node = Node { v: i };
+        do unsafe { __c__("GC_register_finalizer(node, hz_q_fin, NULL, NULL, NULL);"); };
+        q.push(node);
+    }
+}
+
+fn empty(q: mut Queue<mut Node>, count: int, clear: bool) {
+    if clear { q.clear(); return; }
+    for (let i = 0; i < count; i++) { let dropped = q.popFront(); }
+}
+
+fn collected(): int {
+    let n = 0;
+    do unsafe { __c__("n = hz_q_collected();"); };
+    return n;
+}
+
+// A conservative collector may keep a few through stale words, so most of
+// them must go; while queued, none may.
+fn keepsNothing() {
+    let popped = Queue<mut Node>();
+    let cleared = Queue<mut Node>({ capacity: 200 });
+    fill(popped, 200);
+    fill(cleared, 200);
+    check(collected() == 0, "a queued element was collected");
+    empty(popped, 200, false);
+    let afterPop = collected();
+    check(afterPop >= 180, f"popped elements stay alive: {afterPop} of 200 collected");
+    empty(cleared, 200, true);
+    let afterClear = collected();
+    check(afterClear >= 360, f"cleared elements stay alive: {afterClear} of 400 collected");
+    // the queues themselves are still alive
+    fmt.println(f"nothing kept alive {popped.length()} {cleared.length()}");
+}
+
+fn main(): int {
+    let unbounded = model(0, 20000);
+    let bounded = model(7, 20000);
+    let single = model(1, 2000);
+    check(unbounded > 64, f"the model run never grew far: {unbounded}");
+    fmt.println(f"model ok, bounded longest {bounded}, single longest {single}");
+    growth();
+    kinds();
+    capacities();
+    allocations();
+    keepsNothing();
+    return 0;
+}
+""",
+            "model ok, bounded longest 7, single longest 1\ngrown 2 3 4 5 6 7 8 9 10 11 12 13\nstruct 1 2 a\nreference 2\nunion int 5\nunion str five\nstr x y2 z\nclosure 570\nfixed 1 2 3\narray 2 5\nbool false\nfull: push on a full queue (capacity 3)\nafter full 1 2 3\ncapacity 3, unbounded none: true\nA queue's capacity must be at least 1, not 0\nA queue's capacity must be at least 1, not -5\nsteady state allocates nothing\nnothing kept alive 0 0");
+
+        s.run(
+            "atomicqueue: waiting, closing, back-pressure, lock regions, misuse across tasks",
+            """
+fn check(holds: bool, what: str) {
+    if !holds { sys.panic(f"check failed: {what}"); }
+}
+
+fn text(v: int | none): str {
+    if v is int { return f"{v}"; }
+    return "none";
+}
+
+// Several workers share the jobs; close with elements left.
+fn workers() {
+    let jobs = AtomicQueue<int>();
+    let got: mut []str = [];
+    let running: mut []Future<int> = [];
+    for (let w = 0; w < 3; w++) {
+        let name = w;
+        running.push(task.spawn(() => {
+            let taken = 0;
+            while let job = jobs.popFrontOrWait() {
+                got.push(f"{name}:{job}");
+                taken += 1;
+                sys.yield();
+            }
+            return taken;
+        }));
+    }
+    sys.yield();
+    // One lock region, so that no worker takes one before the close.
+    jobs.lock(() => {
+        for (let j = 0; j < 7; j++) { jobs.push(j); }
+        jobs.close();
+        jobs.close();
+    });
+    fmt.println(f"closed {jobs.isClosed()}, left {jobs.length()}");
+    let taken = sys.joinAll(running);
+    let total = taken[0] + taken[1] + taken[2];
+    let line = "";
+    for g in got { line = f"{line} {g}"; }
+    fmt.println(f"workers took {total}:{line}");
+    fmt.println(f"after close {text(jobs.popFrontOrWait())} {text(jobs.popFront())} {jobs.isEmpty()}");
+}
+
+// close wakes every waiting consumer.
+fn closeWhileWaiting() {
+    let jobs = AtomicQueue<int>();
+    let running: mut []Future<str> = [];
+    for (let w = 0; w < 3; w++) {
+        running.push(task.spawn(() => { return text(jobs.popFrontOrWait()); }));
+    }
+    sys.yield();
+    jobs.close();
+    let results = sys.joinAll(running);
+    fmt.println(f"woken {results[0]} {results[1]} {results[2]}");
+}
+
+fn backPressure() {
+    let frames = AtomicQueue<int>({ capacity: 2 });
+    let log: mut []str = [];
+    let producer = task.spawn(() => {
+        for (let i = 0; i < 6; i++) {
+            frames.pushOrWait(i);
+            log.push(f"+{i}");
+        }
+        return 0;
+    });
+    sys.yield();
+    sys.yield();
+    fmt.println(f"producer stopped at {frames.length()} of {text(frames.capacity())}, pushed {log.length}");
+    let out = "";
+    for (let i = 0; i < 6; i++) {
+        let v = frames.popFrontOrWait();
+        check(frames.length() <= 2, "over capacity");
+        out = f"{out} {text(v)}";
+    }
+    let done = producer.join();
+    fmt.println(f"consumed{out}, pushed {log.length}");
+}
+
+// Closing releases a producer waiting for room, which panics; the queue
+// stays usable.
+fn closeWhileProducerWaits() {
+    let q = AtomicQueue<int>({ capacity: 1 });
+    q.pushOrWait(1);
+    let producer = task.spawn(() => {
+        return attempt { q.pushOrWait(2); "no panic" } recover e { e.message };
+    });
+    sys.yield();
+    sys.yield();
+    q.close();
+    let message = producer.join();
+    if message is str { fmt.println(message); }
+    fmt.println(f"drained {text(q.popFrontOrWait())} {text(q.popFrontOrWait())}");
+}
+
+fn misuse() {
+    let q = AtomicQueue<int>({ capacity: 1 });
+    q.push(1);
+    let full = attempt { q.push(2); "no panic" } recover e { e.message };
+    fmt.println(full);
+    check(text(q.popFront()) == "1", "usable after a push on a full queue");
+    q.push(3);
+    q.close();
+    let closed = attempt { q.push(4); "no panic" } recover e { e.message };
+    let closedWaiting = attempt { q.pushOrWait(5); "no panic" } recover e { e.message };
+    fmt.println(closed);
+    fmt.println(closedWaiting);
+    fmt.println(f"still usable {text(q.popFront())} {q.length()} {q.isClosed()}");
+    q.clear();
+
+    // An unbounded queue never waits, so pushOrWait runs inside lock too.
+    let free = AtomicQueue<int>();
+    free.lock(() => { free.pushOrWait(1); free.pushOrWait(2); });
+    free.close();
+    let gone = attempt { free.pushOrWait(3); "no panic" } recover e { e.message };
+    fmt.println(f"unbounded {free.length()}: {gone}");
+}
+
+fn regions() {
+    let q = AtomicQueue<int>();
+    // The queue's own operations run inside lock, and no other task gets in.
+    let other = task.spawn(() => { q.push(100); return 0; });
+    let inside = q.lock(() => {
+        q.push(1);
+        time.sleep(0.01);
+        q.push(2);
+        let first = text(q.popFront());
+        q.push(3);
+        return f"{first} {q.length()}";
+    });
+    let joined = other.join();
+    fmt.println(f"lock {inside}, then {q.length()}");
+    q.clear();
+    fmt.println(f"cleared {q.length()} {q.isEmpty()}");
+
+    let batcher = task.spawn(() => {
+        return q.lockWhen(() => q.length() >= 3, () => {
+            let line = "";
+            while let v = q.popFront() { line = f"{line} {v}"; }
+            return line;
+        });
+    });
+    let drained = task.spawn(() => {
+        q.waitUntil(() => q.isClosed() && q.isEmpty());
+        return "drained";
+    });
+    for (let i = 0; i < 3; i++) {
+        sys.yield();
+        check(!batcher.isDone(), "the batch ran early");
+        q.push(i);
+    }
+    let batch = batcher.join();
+    if batch is str { fmt.println(f"batch{batch}"); }
+    check(!drained.isDone(), "drained before close");
+    q.close();
+    let last = drained.join();
+    if last is str { fmt.println(last); }
+}
+
+// clear makes room for a waiting producer.
+fn clearWakes() {
+    let q = AtomicQueue<str>({ capacity: 1 });
+    q.push("a");
+    let producer = task.spawn(() => { q.pushOrWait("b"); return 0; });
+    sys.yield();
+    sys.yield();
+    check(!producer.isDone(), "pushed into a full queue");
+    q.clear();
+    let done = producer.join();
+    let left = q.popFront();
+    if left is str { fmt.println(f"after clear {left}"); }
+}
+
+fn main(): int {
+    workers();
+    closeWhileWaiting();
+    backPressure();
+    closeWhileProducerWaits();
+    misuse();
+    regions();
+    clearWakes();
+    return 0;
+}
+""",
+            "closed true, left 7\nworkers took 7: 0:0 1:1 2:2 0:3 1:4 2:5 0:6\nafter close none none true\nwoken none none none\nproducer stopped at 2 of 2, pushed 2\nconsumed 0 1 2 3 4 5, pushed 6\npushOrWait on a closed queue\ndrained 1 none\npush on a full queue (pushOrWait waits for room)\npush on a closed queue\npushOrWait on a closed queue\nstill usable 3 0 true\nunbounded 2: pushOrWait on a closed queue\nlock 1 2, then 3\ncleared 0 true\nbatch 0 1 2\ndrained\nafter clear b");
+
+        s.run(
+            "atomicqueue: producers and consumers on threads, every element exactly once",
+            """
+fn check(holds: bool, what: str) {
+    if !holds { sys.panic(f"check failed: {what}"); }
+}
+
+fn exchange(capacity: int, perProducer: int) {
+    let jobs = capacity == 0 ? AtomicQueue<int>() : AtomicQueue<int>({ capacity: capacity });
+    let results = AtomicQueue<int>();
+    let producers: mut []Future<int> = [];
+    let consumers: mut []Future<int> = [];
+    for (let c = 0; c < 4; c++) {
+        consumers.push(thread.spawn(() => {
+            let taken = 0;
+            // What one consumer takes from one producer is in the order it
+            // was pushed.
+            let last: mut []int = [-1, -1, -1, -1];
+            while let job = jobs.popFrontOrWait() {
+                let producer = job / perProducer;
+                if job <= last[producer] { sys.panic("a producer's order was not kept"); }
+                last[producer] = job;
+                results.push(job);
+                taken += 1;
+            }
+            return taken;
+        }, { stallWarning: false }));
+    }
+    for (let p = 0; p < 4; p++) {
+        let base = p * perProducer;
+        producers.push(thread.spawn(() => {
+            for (let i = 0; i < perProducer; i++) { jobs.pushOrWait(base + i); }
+            return 0;
+        }, { stallWarning: false }));
+    }
+    let produced = sys.joinAll(producers);
+    jobs.close();
+    let taken = sys.joinAll(consumers);
+    let total = 0;
+    for t in taken { total += t; }
+    check(total == 4 * perProducer, f"taken {total}");
+    let seen: mut []int = [];
+    for (let i = 0; i < 4 * perProducer; i++) { seen.push(0); }
+    while let job = results.popFront() { seen[job] += 1; }
+    for (let i = 0; i < seen.length; i++) { check(seen[i] == 1, f"element {i} seen {seen[i]} times"); }
+    fmt.println(f"capacity {capacity}: {total} exactly once, {jobs.length()} left");
+}
+
+fn main(): int {
+    exchange(0, 20000);
+    exchange(8, 5000);
+    exchange(1, 1000);
+    return 0;
+}
+""",
+            "capacity 0: 80000 exactly once, 0 left\ncapacity 8: 20000 exactly once, 0 left\ncapacity 1: 4000 exactly once, 0 left");
+
+        s.run(
+            "queue: a mere mention of a non-crossing AtomicQueue compiles, and user types of the same names win",
+            """
+ref struct Plain { v: int = 0; }
+ref struct Holder { q: AtomicQueue<Plain> | none = none; }
+
+// A user's own types of these names: they stand for themselves, and the
+// library's queues keep working around them.
+ref struct Queue {
+    log: mut []str = [];
+    mut fn push(s: str) { this.log.push(f"user {s}"); }
+}
+struct AtomicQueueLike { q: AtomicQueue<int>; }
+
+fn main(): int {
+    let h = Holder {};
+    let q = AtomicQueue<Plain>();
+    q.push(Plain { v: 3 });
+    if let p = q.popFront() { fmt.println(f"plain {p.v}"); }
+    let own = Queue {};
+    own.push("queue");
+    fmt.println(own.log[0]);
+    let lib = AtomicQueue<int>();
+    lib.push(9);
+    let v = lib.popFront();
+    if v is int { fmt.println(f"library {v}"); }
+    return 0;
+}
+""",
+            "plain 3\nuser queue\nlibrary 9");
+
+        s.run(
+            "queue: a user's own AtomicQueue",
+            """
+struct AtomicQueue<T> { only: T; }
+
+fn main(): int {
+    let q = AtomicQueue<int> { only: 4 };
+    let lib = Queue<int>();
+    lib.push(q.only);
+    let v = lib.popFront();
+    if v is int { fmt.println(f"own {v}"); }
+    return 0;
+}
+""",
+            "own 4");
+
+        s.compileFails(
+            "queue: an element type that is a union with none",
+            """
+fn main(): int {
+    let q = Queue<int | none>();
+    return 0;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.StaticAssertFailedWithMessage),
+             testsuite.messageContains("popFront() returns none for an empty queue")]);
+
+        s.compileFails(
+            "atomicqueue: an element type that includes none",
+            """
+ref struct Node { v: int = 0; }
+fn main(): int {
+    let q = AtomicQueue<Node | none>();
+    return 0;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.StaticAssertFailedWithMessage),
+             testsuite.messageContains("popFront() returns none for an empty queue")]);
+
+        s.compileFails(
+            "atomicqueue: one of a type that does not cross stays on its thread",
+            """
+ref struct Plain { v: int = 0; }
+fn main(): int {
+    let q = AtomicQueue<Plain>();
+    let t = thread.spawn(() => { return q.length(); }); // <- H7250
+    return 0;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.CannotCrossThreads)]);
+
+        s.compileFails(
+            "queue: a plain Queue never crosses",
+            """
+fn main(): int {
+    let q = Queue<int>();
+    let t = thread.spawn(() => { return q.length(); }); // <- H7250
+    return 0;
+}
+""",
+            [testsuite.mustHave(errorcodes.Code.CannotCrossThreads)]);
+    }
+}

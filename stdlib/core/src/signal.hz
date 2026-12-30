@@ -1,0 +1,120 @@
+// ============================================================================
+// Signals: sys.Signal, sys.onSignal, sys.SignalHandler (docs/async-runtime.md
+// section 2; docs/async-decisions.md S6-7, S6-2). The runtime side is
+// hzstd_sched.c ("Signals") and the platform files (the thread or routine that
+// receives them).
+// ============================================================================
+
+namespace ffi {
+    extern C noemit fn hzstd_signal_unregister(ctx: cptr, registration: cptr) :: final;
+}
+
+namespace sys {
+    // What a program can handle on every system: a request to end it. The
+    // operating system's own names are not shown, so one program handles them
+    // alike on Linux and Windows.
+    export enum Signal {
+        // Ctrl+C in the terminal (SIGINT; Windows: Ctrl+C and Ctrl+Break).
+        // Without a handler on any thread the program ends gracefully, as if
+        // `sys.exit(130)` ran.
+        Interrupt,
+        // The system asks the program to end (SIGTERM; Windows: the console
+        // window closed, the user logging off, the system shutting down).
+        // Without a handler on any thread the program ends gracefully, as if
+        // `sys.exit(143)` ran.
+        Terminate,
+    }
+
+    // How `onSignal` registers a handler.
+    export struct SignalOptions {
+        // End the program at once when the signal arrives a second time since
+        // this registration: no handler, no cleanup, no flushing, status 130
+        // (Interrupt) or 143 (Terminate). It works while every thread is busy,
+        // and after `sys.exit` or a graceful exit is under way (once the
+        // signal had arrived before). Absent or false: a repeated signal never
+        // ends the program by itself. Meant for a program whose clean-up could
+        // hang: the user can press Ctrl+C again. Stopping the handler removes
+        // it.
+        //
+        //     let done = sys.Flag();
+        //     sys.onSignal(sys.Signal.Interrupt, () => { done.set(); }, { exitOnRepeat: true });
+        //     done.wait();        // until Ctrl+C
+        //     saveEverything();   // may hang: Ctrl+C again ends the program
+        exitOnRepeat?: bool
+    }
+
+    // Runs `handler` each time `signal` reaches the program, as a background
+    // task on the thread that registered it: it is the first of that thread's
+    // ready tasks to run (the highest priority, task.prioritySignals), but it
+    // starts only where the thread's running task suspends, like every task.
+    // Meant for ending a program in an orderly way (Ctrl+C: stop the work, save,
+    // `sys.exit(0)`); a handler that does not end the program keeps it running
+    // as before. Registrations are per thread: a signal goes only to the threads
+    // that registered for it. Every time the signal arrives, each handler
+    // registered there runs again, one task per handler and arrival, the
+    // arrivals in their order and the handlers in registration order; arrivals
+    // while the thread is busy are all delivered once it suspends (the system
+    // itself merges a signal sent again before the program took the first).
+    // While any thread has a handler for a signal, the program no longer ends
+    // by itself when it arrives, however often: Interrupt without one ends it
+    // with 130, Terminate with 143, and a program that registers a handler
+    // takes that over. `options.exitOnRepeat` (SignalOptions) gives the second
+    // arrival back to the runtime. A registration does
+    // not keep its thread alive, and ends with it. Until it is stopped it
+    // also counts as something that can still wake a waiting task, so a thread
+    // waiting for a signal handler to complete a future is not a deadlock.
+    //
+    //     let done = sys.Flag();
+    //     sys.onSignal(sys.Signal.Interrupt, () => { done.set(); });
+    //     done.wait();    // until Ctrl+C
+    //     cleanUp();
+    export fn onSignal(signal: Signal, handler: () => none, options: SignalOptions = SignalOptions {}): mut SignalHandler {
+        return SignalHandler(signal, handler, options);
+    }
+
+    // The runtime's number for a signal (HZSTD_SIGNAL_*).
+    fn _signalNumber(signal: Signal): int {
+        if signal == Signal.Interrupt {
+            return 0;
+        }
+        return 1;
+    }
+
+    // A registration made by `onSignal`. A reference: every copy is the same
+    // registration. Belongs to the thread that made it: it does not cross
+    // threads.
+    export opaque ref struct SignalHandler {
+        private registration: cptr;
+        private stopped: bool = false;
+
+        // The registration `onSignal` makes: only that function calls it.
+        fn constructor(signal: Signal, handler: () => none, options: SignalOptions): mut SignalHandler {
+            let exitOnRepeat = false;
+            if let given = options.exitOnRepeat {
+                exitOnRepeat = given;
+            }
+            let thunk = task._Thunk { run: handler };
+            let entry = task.__hz_task_run_thunk;
+            let ctx = sys.contextPtr();
+            let number = _signalNumber(signal);
+            do unsafe {
+                let registration: cptr = uninitialized;
+                __c__("registration = hzstd_signal_register((hzstd_context_t *)ctx, number, exitOnRepeat, entry, (void *)thunk);");
+                return SignalHandler { registration: registration };
+            };
+        }
+
+        // Ends the registration: later signals no longer run the handler (a
+        // handler task that already started runs on). With no other handler for
+        // that signal left on any thread, the signal ends the program again.
+        // Stopping twice does nothing. Meant for a handler that is only wanted
+        // for a while (a prompt that asks to be interrupted).
+        mut fn stop() {
+            if this.stopped {
+                return;
+            }
+            this.stopped = true;
+            ffi.hzstd_signal_unregister(sys.contextPtr(), this.registration);
+        }
+    }
+}

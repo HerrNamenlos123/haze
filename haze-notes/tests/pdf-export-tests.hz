@@ -15,6 +15,8 @@
 // which writes the repo root's __haze__/haze-notes, not haze-notes/__haze__):
 // TMPDIR=<scratch> haze-notes/tests/run-test.sh haze-notes/tests/pdf-export-tests.hz persistence.hz hznote.hz documents.hz tiles.hz -- __haze__/haze-notes/bin/haze-notes
 
+import image
+
 ref struct State {
     checks: int = 0;
     failures: int = 0;
@@ -48,8 +50,8 @@ fn outputDir(): str {
 }
 
 // The A4 document the web app makes, with these pages.
-fn documentOf(pages: [][]Shape): DocumentFile {
-    let list: []Page = [];
+fn documentOf(pages: []mut []mut Shape): DocumentFile {
+    let list: mut []mut Page = [];
     for shapes in pages {
         list.push(Page { shapes: shapes });
     }
@@ -66,19 +68,60 @@ fn documentOf(pages: [][]Shape): DocumentFile {
     };
 }
 
-fn blank(): []Shape {
-    let shapes: []Shape = [];
+fn blank(): mut []mut Shape {
+    let shapes: mut []mut Shape = [];
     return shapes;
 }
 
-fn stroked(): []Shape {
-    let points: []Point = [
+fn stroked(): mut []mut Shape {
+    let points: mut []Point = [
         Point { x: 20.0, y: 30.0, pressure: 0.5 },
         Point { x: 30.0, y: 32.0, pressure: 0.5 },
         Point { x: 40.0, y: 29.0, pressure: 0.5 },
     ];
-    let shapes: []Shape = [LineShape { variant: "Line", points: points, penColor: "#000000", penThickness: 0.5 }];
+    let shapes: mut []mut Shape = [LineShape { variant: "Line", points: points, penColor: "#000000", penThickness: 0.5 }];
     return shapes;
+}
+
+// A picture large enough to be decoded on a worker thread, which the export
+// waits for (300 x 200 pixels, opaque).
+fn pictured(): mut []mut Shape {
+    let pixels = ByteBuffer();
+    let i = 0;
+    while i < 300 * 200 {
+        let red = i % 256;
+        let green = i / 300;
+        assert(red >= 0 && red <= 255 && green >= 0 && green <= 255);
+        pixels.push(red as u8);
+        pixels.push(green as u8);
+        pixels.push(128 as u8);
+        i += 1;
+    }
+    let png = image.encodePng(image.Image.fromPixels(300, 200, 3, pixels.cloneBytes()));
+    if !png {
+        sys.panic(png.message);
+    }
+    let shapes: mut []mut Shape = [ImageShape { variant: "Image", position: Vec2(20.0, 20.0), size: Vec2(60.0, 40.0), png: png }];
+    return shapes;
+}
+
+// A picture whose bytes are no picture.
+fn brokenPicture(): mut []mut Shape {
+    let shapes: mut []mut Shape = [ImageShape { variant: "Image", position: Vec2(20.0, 20.0), size: Vec2(60.0, 40.0), png: Bytes("not a png") }];
+    return shapes;
+}
+
+// The file as text a search can walk byte by byte: the pictures in it are no
+// text, so every byte outside ASCII reads as `?`.
+fn asciiOf(file: Bytes): str {
+    let text = ByteBuffer(file.length);
+    let i = 0;
+    while i < file.length {
+        let byte = file[i];
+        text.push(byte < 128 ? byte : b"?");
+        i += 1;
+    }
+    return text.cloneString();
 }
 
 // How often `needle` is in `text`.
@@ -127,7 +170,7 @@ fn pageTreeCount(text: str): int {
 // Saves `pages` as a note, exports it with the app at `app`, and checks that
 // the PDF has `expected` pages, each an A4 sheet with the paper drawn on it,
 // and that it is a whole file.
-fn checkExport(state: mut State, app: str, name: str, pages: [][]Shape, expected: int) {
+fn checkExport(state: mut State, app: str, name: str, pages: []mut []mut Shape, expected: int, pictures: int = 0) {
     let note = f"{outputDir()}/{name}.hznote";
     let path = f"{outputDir()}/{name}.pdf";
     fs.removeFile(path);
@@ -137,12 +180,12 @@ fn checkExport(state: mut State, app: str, name: str, pages: [][]Shape, expected
     let run = process.runCaptured(app, { "export-pdf", note, path });
     state.check(f"{name}: exported (exit {run.exitCode}: {textOf(run.stdoutText())}{textOf(run.stderrText({ replaceInvalid: true }))})", run.exitCode == 0);
     state.check(f"{name}: nothing left beside it", !fs.statFile(f"{path}.exporting"));
-    let read = fs.readText(path);
+    let read = fs.readBinary(path);
     state.check(f"{name}: file readable", read ? true : false);
     if !read {
         return;
     }
-    let text: str = read;
+    let text = asciiOf(read);
     state.check(f"{name}: a PDF", text.startsWith("%PDF-"));
     state.check(f"{name}: complete", text.endsWith("%%EOF\n"));
     let written = occurrences(text, "/Type /Page /Parent");
@@ -151,6 +194,8 @@ fn checkExport(state: mut State, app: str, name: str, pages: [][]Shape, expected
     state.check(f"{name}: page tree counts {expected} (got {counted})", counted == expected);
     let a4 = occurrences(text, "/MediaBox [0 0 595.2755905");
     state.check(f"{name}: every page A4 (got {a4} of {written})", a4 == written);
+    let embedded = occurrences(text, "/Subtype /Image /Width 300 /Height 200 ");
+    state.check(f"{name}: {pictures} pictures embedded (got {embedded})", embedded == pictures);
     let papered = occurrences(text, "/Resources << /XObject <<");
     state.check(f"{name}: the paper on every page (got {papered} of {written})", papered == written);
 }
@@ -167,7 +212,7 @@ fn main(): int {
 
     // Nothing on any page: the first page alone, blank -- never zero pages.
     fmt.println("case: blank notes");
-    let noPages: [][]Shape = [];
+    let noPages: []mut []mut Shape = [];
     checkExport(state, app, "no-pages", noPages, 1);
     checkExport(state, app, "one-blank-page", [blank()], 1);
     checkExport(state, app, "three-blank-pages", [blank(), blank(), blank()], 1);
@@ -184,6 +229,13 @@ fn main(): int {
     checkExport(state, app, "blank-stroke", [blank(), stroked()], 2);
     checkExport(state, app, "blank-blank-stroke", [blank(), blank(), stroked()], 2);
     checkExport(state, app, "blank-stroke-blank-stroke", [blank(), stroked(), blank(), stroked()], 3);
+
+    // The picture is in the file; the same one twice is embedded once; one that
+    // cannot be decoded is left out and the export goes on.
+    fmt.println("case: pictures");
+    checkExport(state, app, "picture", [pictured()], 1, 1);
+    checkExport(state, app, "picture-twice", [pictured(), pictured()], 2, 1);
+    checkExport(state, app, "broken-picture", [brokenPicture(), stroked()], 2);
 
     if state.failures > 0 {
         fmt.println(f"{state.failures} of {state.checks} checks FAILED");

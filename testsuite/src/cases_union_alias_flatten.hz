@@ -16,7 +16,7 @@
 // directly (`(str | none) | none`) it always flattened; only the
 // alias-spelled form stayed nested.
 //
-// Where it was hit: rx.watch<T> keeps its old value in a
+// Where it was hit: the watchers keep their old value in a
 // WatchState<rx.UnwrapReactive<T>>, whose field is `V | none`. With a getter
 // returning a union (`() => rx.get(cache.data.dir) ?? none`, T = `str |
 // none`), that field became `rx.UnwrapReactive<str | none> | none`, and
@@ -125,7 +125,7 @@ fn variation_f(x: str | none): str {
     return variation_a(x);
 }
 
-// Variation G -- the exact rx.watch path: V = rx.UnwrapReactive<str | none>.
+// Variation G -- the exact watcher path: V = rx.UnwrapReactive<str | none>.
 fn variation_g(x: str | none): str {
     let h = Holder<rx.UnwrapReactive<str | none>> { value: x };
     return takePlain(h.value);
@@ -184,31 +184,44 @@ fn main(): int {
     // sees it. Written plainly these are 2 3 3 2.
     fmt.println(f"variation_n: {countVariants<Maybe | none>()} {countVariants<IntOrStr | bool>()} {countVariants<IntOrStr | StrOrBool>()} {countVariants<MaybeChain | none>()}");
 
-    // Variation W -- where it was actually hit: rx.watch with a getter
-    // returning a union, and with a reactive union as the source. A sync
-    // scheduler, so every write delivers its callback before the next one.
-    let syncScheduler: (job: mut rx.WatchJob) => none = (job: mut rx.WatchJob): none => {
-        job.run();
+    // Variation W -- where it was actually hit: a watcher with a getter
+    // returning a union, and with a reactive union as the source. Its job is
+    // run after every write, so each write gives its own callback.
+    let queue: mut rx.WatchQueue<int> = rx.WatchQueue<int> {};
+    let flush = () => {
+        while true {
+            let next = queue.pop();
+            if next is none {
+                return;
+            }
+            next.job.run();
+        }
     };
     let r = rx.reactive<str | none>(none);
 
     let log: mut ref Box<str> = { value: "" };
-    let hw = rx.watch(() => rx.get(r) ?? none, (v, old) => {
+    let hw = rx.watchByQueue(queue, 0, () => rx.get(r) ?? none, (v, old) => {
         log.value = f"{log.value}[{takePlain(v)}<-{takePlain(old)}]";
-    }, { immediate: true, scheduler: syncScheduler });
+    }, { immediate: true });
     r := "a";
+    flush();
     r := "b";
+    flush();
     r := none;
+    flush();
     r := "c";
+    flush();
     hw.stop();
     fmt.println(f"variation_w getter: {log.value}");
 
     let log2: mut ref Box<str> = { value: "" };
-    let hw2 = rx.watch(() => r, (v, old) => {
+    let hw2 = rx.watchByQueue(queue, 0, () => r, (v, old) => {
         log2.value = f"{log2.value}[{takePlain(v)}<-{takePlain(old)}]";
-    }, { scheduler: syncScheduler });
+    });
     r := "d";
+    flush();
     r := none;
+    flush();
     hw2.stop();
     fmt.println(f"variation_w reactive: {log2.value}");
 

@@ -7,7 +7,8 @@
 // Every thread Haze manages runs its scheduler on its own stack, and every
 // piece of Haze code, `main` included, runs in a task (C216). A task runs until
 // it suspends or ends (cooperative: C218, C243); then the scheduler runs the
-// next ready one, first come first served (C246). A spawned task only joins
+// next ready one: the oldest ready task of the highest priority level (S6-1;
+// first come first served within a level, C246). A spawned task only joins
 // the ready queue: it starts when its spawner suspends (C384). A thread ends
 // once no task that keeps it alive is left (C236, C434); the background tasks
 // still there are killed then (C435, C437).
@@ -51,6 +52,12 @@
 // bytes (munmap is expensive in multithreaded processes, section 7).
 #define HZSTD_TASK_STACK_POOL 16
 #define HZSTD_TASK_STACK_KEEP ((size_t)64 << 10)
+// Priority levels (S6-1): a task's priority is 0 to 255; the standard level is
+// task.priorityStandard in task.hz (the same number).
+#define HZSTD_PRIORITY_LEVELS 256
+#define HZSTD_PRIORITY_STANDARD 64
+// The level of signal handler tasks (S6-7): task.prioritySignals in task.hz.
+#define HZSTD_PRIORITY_SIGNALS 255
 
 struct hzstd_sched_t {
   hzstd_thread_t *thread;
@@ -90,8 +97,14 @@ struct hzstd_sched_t {
   uint64_t wd_epoch; // the watchdog's own: the run it measures, since when,
   double wd_start;   // and the length of its next report
   double wd_next_report;
-  hzstd_task_t *ready_head; // the ready queue, oldest first; only this thread's
-  hzstd_task_t *ready_tail;
+  // The ready queue (S6-1), only this thread's: one FIFO list per priority
+  // level, oldest first. Bit n of `ready_bits` (word n / 64, bit n % 64) is set
+  // exactly when level n's list is not empty; `ready_count` is the number of
+  // tasks in all the lists.
+  hzstd_task_t *ready_head[HZSTD_PRIORITY_LEVELS];
+  hzstd_task_t *ready_tail[HZSTD_PRIORITY_LEVELS];
+  uint64_t ready_bits[HZSTD_PRIORITY_LEVELS / 64];
+  size_t ready_count;
   hzstd_task_t *live;       // every unfinished task (the registry)
   size_t pending;           // unfinished tasks that keep the thread alive
   // Set when sys.exit ran on any thread (S5-13): no task of this thread runs
@@ -111,6 +124,24 @@ struct hzstd_sched_t {
   hzstd_task_t *_Atomic inbox_head;
   hzstd_task_t *inbox_tail;
   uv_async_t wake;
+  // Signal handlers registered on this thread (S6-7), oldest first: uncollectable
+  // memory, the list under g_hzstd_signal_lock, which also guards every
+  // delivery to this scheduler. `signal_arrivals` are the signals that arrived
+  // for this thread and whose handlers' tasks it has not made yet, one entry
+  // per arrival, oldest first (malloc memory: the signal thread appends, with a
+  // wake-up, and is not the collector's). The list and its capacity are under
+  // the lock; the count is written under it too and read without it, to see
+  // whether there is anything to take.
+  hzstd_signal_registration_t *signal_regs;
+  uint8_t *signal_arrivals;
+  size_t signal_arrival_capacity;
+  _Atomic size_t signal_arrival_count;
+  // What this thread has on its loop for child processes and stdin
+  // (hzstd_streams.c): the records of the children it spawned, and its handle
+  // of stdin once it read.
+  struct hzstd_process_t *processes;
+  uv_stream_t *stdin_stream;
+  size_t child_writes; // uv_write requests to children that are not done
   hzstd_sched_t *next; // g_hzstd_scheds
   uint64_t os_tid;     // the operating system's id of the thread
   // Where the panic worker writes the report of a panic on this thread that a
@@ -425,29 +456,57 @@ static void hzstd_stack_release(hzstd_sched_t *s, fiber_stack *stack)
 
 // ── The ready queue ──────────────────────────────────────────────────────────
 
+// One FIFO list per priority level and a bitmap of the non-empty levels
+// (S6-1): a push and a pop are O(1) whatever the number of tasks.
 static void hzstd_ready_push(hzstd_sched_t *s, hzstd_task_t *t)
 {
+  unsigned level = t->priority;
   t->next_ready = NULL;
-  if (s->ready_tail != NULL) {
-    s->ready_tail->next_ready = t;
+  if (s->ready_tail[level] != NULL) {
+    s->ready_tail[level]->next_ready = t;
   }
   else {
-    s->ready_head = t;
+    s->ready_head[level] = t;
+    s->ready_bits[level / 64] |= (uint64_t)1 << (level % 64);
   }
-  s->ready_tail = t;
+  s->ready_tail[level] = t;
+  s->ready_count++;
 }
 
+// The oldest task of the highest level that has one, NULL if none is ready.
 static hzstd_task_t *hzstd_ready_pop(hzstd_sched_t *s)
 {
-  hzstd_task_t *t = s->ready_head;
-  if (t != NULL) {
-    s->ready_head = t->next_ready;
-    if (s->ready_head == NULL) {
-      s->ready_tail = NULL;
+  for (unsigned word = HZSTD_PRIORITY_LEVELS / 64; word-- > 0;) {
+    uint64_t bits = s->ready_bits[word];
+    if (bits == 0) {
+      continue;
+    }
+    unsigned level = word * 64 + 63 - (unsigned)__builtin_clzll(bits);
+    hzstd_task_t *t = s->ready_head[level];
+    if (t == NULL || s->ready_count == 0) {
+      hzstd_panic("Internal Runtime Error: the ready queue's occupancy bitmap names an empty level");
+    }
+    s->ready_head[level] = t->next_ready;
+    if (s->ready_head[level] == NULL) {
+      s->ready_tail[level] = NULL;
+      s->ready_bits[word] &= ~((uint64_t)1 << (level % 64));
     }
     t->next_ready = NULL;
+    s->ready_count--;
+    return t;
   }
-  return t;
+  if (s->ready_count != 0) {
+    hzstd_panic("Internal Runtime Error: the ready queue's count is not 0 while no level is occupied");
+  }
+  return NULL;
+}
+
+static void hzstd_ready_clear(hzstd_sched_t *s)
+{
+  memset(s->ready_head, 0, sizeof(s->ready_head));
+  memset(s->ready_tail, 0, sizeof(s->ready_tail));
+  memset(s->ready_bits, 0, sizeof(s->ready_bits));
+  s->ready_count = 0;
 }
 
 // ── Locks and cross-thread wake-ups (docs/async-decisions.md S5-11) ─────────
@@ -634,13 +693,14 @@ static void hzstd_wait_ready_all(hzstd_thread_t *self, hzstd_wait_queue_t *q)
 // own thread, without holding any lock. Another thread may take it out (to
 // ready it: it pushes it into this thread's inbox under the queue's lock, so
 // once this function held that lock the push is done) or move it to the
-// core's other queue (under the same lock) meanwhile.
-static void hzstd_wait_remove(hzstd_task_t *t)
+// core's other queue (under the same lock) meanwhile. Returns whether this
+// call took it out of a queue (false: it was in none, or readied already).
+static bool hzstd_wait_remove(hzstd_task_t *t)
 {
   for (;;) {
     hzstd_wait_queue_t *q = atomic_load_explicit(&t->waiting_in, memory_order_acquire);
     if (q == NULL) {
-      return;
+      return false;
     }
     hzstd_core_lock(q->lock);
     if (atomic_load_explicit(&t->waiting_in, memory_order_relaxed) != q) {
@@ -649,7 +709,7 @@ static void hzstd_wait_remove(hzstd_task_t *t)
     }
     if (!t->in_queue) {
       hzstd_core_unlock(q->lock); // readied: it is in the inbox now
-      return;
+      return false;
     }
     hzstd_task_t **link = &q->head;
     hzstd_task_t *previous = NULL;
@@ -668,7 +728,7 @@ static void hzstd_wait_remove(hzstd_task_t *t)
     t->in_queue = false;
     atomic_store_explicit(&t->waiting_in, NULL, memory_order_relaxed);
     hzstd_core_unlock(q->lock);
-    return;
+    return true;
   }
 }
 
@@ -1909,10 +1969,12 @@ static void hzstd_task_copy_task_locals(hzstd_task_t *to, const hzstd_task_t *fr
 }
 
 // `inherit`: the task whose task-local values the new one copies (C285), NULL
-// for none; `parent_id`: the spawning task, for the profiler (0: the runtime).
+// for none; `parent_id`: the spawning task, for the profiler (0: the runtime);
+// `priority`: the level it is readied at (S6-1), 0 to 255.
 static hzstd_task_t *hzstd_sched_spawn(hzstd_sched_t *s,
                                        const hzstd_task_t *inherit,
                                        uint64_t parent_id,
+                                       hzstd_int_t priority,
                                        hzstd_context_settings_t settings,
                                        hzstd_task_entry_t entry,
                                        void *arg,
@@ -1920,12 +1982,16 @@ static hzstd_task_t *hzstd_sched_spawn(hzstd_sched_t *s,
                                        hzstd_future_core_t *future,
                                        hzstd_source_location_t spawned_at)
 {
+  if (priority < 0 || priority >= HZSTD_PRIORITY_LEVELS) {
+    hzstd_panic("Internal Runtime Error: a task was spawned with a priority outside 0 to 255");
+  }
   // Scanned GC memory: it holds the entry's argument, the task-local blocks,
   // the future and the context's settings.
   hzstd_task_t *t = hzstd_heap_allocate(sizeof(hzstd_task_t), "hzstd_task_t");
   t->thread = s->thread;
   t->state = HZSTD_TASK_NEW;
   t->background = background;
+  t->priority = (uint8_t)priority;
   t->entry = entry;
   t->entry_arg = arg;
   t->settings = settings;
@@ -1950,14 +2016,46 @@ void hzstd_task_spawn(hzstd_context_t *ctx,
                       hzstd_task_entry_t entry,
                       void *arg,
                       bool background,
+                      hzstd_int_t priority,
                       hzstd_future_core_t *future,
                       hzstd_source_location_t spawned_at)
 {
   // The new task's context is a copy of its creator's (C406).
-  hzstd_sched_spawn(ctx->thread->sched, ctx->task, ctx->task->id, ctx->settings, entry, arg, background, future, spawned_at);
+  hzstd_sched_spawn(ctx->thread->sched, ctx->task, ctx->task->id, priority, ctx->settings, entry, arg, background, future, spawned_at);
+}
+
+hzstd_int_t hzstd_task_priority(hzstd_context_t *ctx)
+{
+  return ctx->task->priority;
+}
+
+// ── Event registrations (S6-2) ───────────────────────────────────────────────
+
+void hzstd_event_registration_init(hzstd_event_registration_t *registration, hzstd_context_t *ctx, hzstd_int_t priority)
+{
+  if (priority < 0 || priority >= HZSTD_PRIORITY_LEVELS) {
+    hzstd_panic("Internal Runtime Error: an event registration was made with a priority outside 0 to 255");
+  }
+  *registration = (hzstd_event_registration_t) { .thread = ctx->thread, .settings = ctx->settings, .priority = priority };
+}
+
+void hzstd_event_spawn(const hzstd_event_registration_t *registration, hzstd_task_entry_t entry, void *arg, bool background)
+{
+  if (hzstd_current_thread != registration->thread) {
+    hzstd_trap_ccstr("Internal Runtime Error: an event task was made on a thread other than its registration's");
+  }
+  hzstd_sched_spawn(registration->thread->sched, NULL, 0, registration->priority, registration->settings, entry, arg, background, NULL, (hzstd_source_location_t) { 0 });
 }
 
 // ── The loop and the end of a thread ─────────────────────────────────────────
+
+typedef struct hzstd_blocking_t hzstd_blocking_t;
+static void hzstd_blocking_abandon(hzstd_task_t *t);
+static void hzstd_completion_waiter_gone(void);
+static bool hzstd_completions_may_signal(void);
+static void hzstd_streams_task_kill(hzstd_sched_t *s, hzstd_task_t *t); // hzstd_streams.c
+static void hzstd_streams_thread_end(hzstd_sched_t *s);
+static void hzstd_streams_run_loop(hzstd_sched_t *s, uv_run_mode mode); // uv_run of s->loop
 
 // A task that never gets to run again: what it holds of the thread's is given
 // back (its stack references die with its stack), and joining it reports why
@@ -1980,6 +2078,14 @@ static void hzstd_task_kill(hzstd_sched_t *s, hzstd_task_t *t)
   if (t->sleep_timer != NULL) {
     hzstd_sleep_cancel(t);
   }
+  if (t->blocking != NULL) {
+    hzstd_blocking_abandon(t);
+  }
+  if (t->completion != NULL) {
+    hzstd_completion_release(t->completion); // the waiter's reference
+    t->completion = NULL;
+  }
+  hzstd_streams_task_kill(s, t);
   hzstd_context_t ctx = { .task = t, .thread = s->thread };
   hzstd_stackref_unwind_to(&ctx, 0);
   hzstd_trace_note(s, HZSTD_SCHED_EVENT_KILLED, t->id, 0);
@@ -2002,15 +2108,23 @@ static void hzstd_task_kill(hzstd_sched_t *s, hzstd_task_t *t)
 static void hzstd_sched_kill_all(hzstd_sched_t *s)
 {
   for (hzstd_task_t *t = s->live; t != NULL; t = t->next_live) {
-    hzstd_wait_remove(t);
+    if (hzstd_wait_remove(t) && t->completion != NULL) {
+      hzstd_completion_waiter_gone(); // out of the completion's queue: no signal will ready it
+    }
   }
   hzstd_inbox_drain(s);
   while (s->live != NULL) {
     hzstd_task_kill(s, s->live);
   }
-  s->ready_head = NULL;
-  s->ready_tail = NULL;
+  hzstd_ready_clear(s);
 }
+
+// ── Signals, the scheduler's side (S6-7; the registry is below) ──────────────
+
+static uv_mutex_t g_hzstd_signal_lock; // see "Signals" below
+static void hzstd_signals_deliver(hzstd_sched_t *s);
+static void hzstd_signals_release(hzstd_sched_t *s);
+static bool hzstd_signals_may_arrive(void);
 
 // ── Threads of the process (S5-10, S5-11) ────────────────────────────────────
 //
@@ -2020,8 +2134,9 @@ static void hzstd_sched_kill_all(hzstd_sched_t *s)
 // its end hook runs). The main thread waits until it is 0 (C237).
 //
 // When is a thread unwakeable (S5-R2): when nothing on it is ready, its event
-// loop holds no work, its inbox is empty, and every other live thread is in
-// the same state. Then no code runs anywhere that could ready a task: a
+// loop holds no work, its inbox is empty, no signal handler is registered on
+// any thread (a signal would make a task, S6-7), and every other live thread
+// is in the same state. Then no code runs anywhere that could ready a task: a
 // deadlock, which panics. Such a thread is `idle`: it waits for nothing but
 // other threads. Whoever makes the last live thread idle checks this, under
 // the lock; a thread that ends wakes the idle ones, so they check again.
@@ -2075,13 +2190,13 @@ static void hzstd_threads_live_enter(void)
 }
 
 // Nothing on this thread is ready and its loop holds no work: only another
-// thread can wake it, through its inbox. Waits for that, unless no thread
-// could (S5-R2).
+// thread can wake it, through its inbox, or a signal. Waits for that, unless
+// nothing could (S5-R2).
 static void hzstd_sched_idle_wait(hzstd_sched_t *s)
 {
   uv_mutex_lock(&g_hzstd_threads_lock);
   g_hzstd_threads_idle++;
-  if (g_hzstd_threads_idle == g_hzstd_threads_live && hzstd_exit_status() < 0 && !hzstd_some_inbox_holds_tasks()) {
+  if (g_hzstd_threads_idle == g_hzstd_threads_live && hzstd_exit_status() < 0 && !hzstd_completions_may_signal() && !hzstd_some_inbox_holds_tasks() && !hzstd_signals_may_arrive()) {
     bool alone = g_hzstd_threads_live == 1;
     g_hzstd_threads_idle--;
     uv_mutex_unlock(&g_hzstd_threads_lock);
@@ -2093,7 +2208,7 @@ static void hzstd_sched_idle_wait(hzstd_sched_t *s)
   uv_mutex_unlock(&g_hzstd_threads_lock);
   uv_ref((uv_handle_t *)&s->wake);
   hzstd_trace_note(s, HZSTD_SCHED_EVENT_LOOP_BEGIN, 0, 1);
-  uv_run(&s->loop, UV_RUN_ONCE);
+  hzstd_streams_run_loop(s, UV_RUN_ONCE);
   hzstd_trace_note(s, HZSTD_SCHED_EVENT_LOOP_END, 0, 1);
   uv_unref((uv_handle_t *)&s->wake);
   uv_mutex_lock(&g_hzstd_threads_lock);
@@ -2106,39 +2221,47 @@ static bool hzstd_sched_stopping(hzstd_sched_t *s)
   return atomic_load_explicit(&s->stopping, memory_order_acquire);
 }
 
-// The scheduler loop (section 5.1). Every task that is ready now runs once,
-// then the event loop gets its turn: without waiting while tasks are ready,
-// waiting for the next event when none is (C243: a yield always goes back to
-// the event loop, so a task that keeps yielding never starves timers). What
-// other threads readied joins the ready queue at the top of each turn. The
-// loop ends once nothing keeps the thread alive (C236) or sys.exit stops it
-// (C586); the tasks left are killed then.
+// The scheduler loop (section 5.1). As many tasks as are ready now run, the
+// highest priority level first, the oldest of a level first (S6-1): a task
+// that one of them readies at a higher level runs before the lower ones still
+// waiting, and counts towards the number. Then the event loop gets its turn:
+// without waiting while tasks are ready, waiting for the next event when none
+// is (C243: a yield always goes back to the event loop, so a task that keeps
+// yielding never starves timers). What other threads readied joins the ready
+// queue at the top of each turn, and so do the handler tasks of the signals
+// that arrived (S6-7), at the highest priority, and the job tasks of spawn
+// watchers that no write made (S6-3). The loop ends once nothing keeps the thread
+// alive (C236) or sys.exit stops it (C586); the tasks left are killed then.
 static void hzstd_sched_loop(hzstd_sched_t *s)
 {
   for (;;) {
     hzstd_inbox_drain(s);
-    hzstd_task_t *last = s->ready_tail;
-    hzstd_task_t *t;
-    while (last != NULL && s->pending > 0 && !hzstd_sched_stopping(s) && (t = hzstd_ready_pop(s)) != NULL) {
-      hzstd_sched_run_task(s, t);
-      if (t == last) {
-        break;
+    hzstd_signals_deliver(s);
+    hzstd_watch_spawn_pending(s->thread);
+    for (size_t batch = s->ready_count; batch > 0 && s->pending > 0 && !hzstd_sched_stopping(s); batch--) {
+      hzstd_task_t *t = hzstd_ready_pop(s);
+      if (t == NULL) {
+        hzstd_panic("Internal Runtime Error: the ready queue ran empty inside a batch");
       }
+      hzstd_sched_run_task(s, t);
     }
-    if (s->pending == 0 || hzstd_sched_stopping(s)) {
+    // A watcher still waiting for its task counts: the task made at the top of
+    // the next turn keeps the thread alive and is ready at once.
+    bool watchers_pending = s->thread->watch_spawn.head != NULL;
+    if ((s->pending == 0 && !watchers_pending) || hzstd_sched_stopping(s)) {
       break;
     }
-    if (s->ready_head != NULL || hzstd_inbox_holds_tasks(s)) {
+    if (s->ready_count != 0 || watchers_pending || hzstd_inbox_holds_tasks(s)) {
       if (uv_loop_alive(&s->loop)) {
         hzstd_trace_note(s, HZSTD_SCHED_EVENT_LOOP_BEGIN, 0, 0);
-        uv_run(&s->loop, UV_RUN_NOWAIT);
+        hzstd_streams_run_loop(s, UV_RUN_NOWAIT);
         hzstd_trace_note(s, HZSTD_SCHED_EVENT_LOOP_END, 0, 0);
       }
     }
     else if (uv_loop_alive(&s->loop)) {
       // Waits for an event; another thread's wake-up ends the wait too.
       hzstd_trace_note(s, HZSTD_SCHED_EVENT_LOOP_BEGIN, 0, 1);
-      uv_run(&s->loop, UV_RUN_ONCE);
+      hzstd_streams_run_loop(s, UV_RUN_ONCE);
       hzstd_trace_note(s, HZSTD_SCHED_EVENT_LOOP_END, 0, 1);
     }
     else {
@@ -2146,11 +2269,18 @@ static void hzstd_sched_loop(hzstd_sched_t *s)
     }
   }
   // Only background tasks are left (C435), or sys.exit stopped the thread
-  // (C586): killed, never resumed (C437).
+  // (C586): no signal is delivered here any more (S6-7), the tasks are killed,
+  // never resumed (C437).
+  hzstd_signals_release(s);
+  // Watcher jobs not made yet go with the thread (after sys.exit).
+  hzstd_watch_drop_pending(s->thread);
   hzstd_sched_kill_all(s);
-  // The closes of the killed tasks' timers. Every handle but the inbox's
-  // belongs to a task, and the thread's tasks are gone.
-  uv_run(&s->loop, UV_RUN_NOWAIT);
+  hzstd_streams_thread_end(s);
+  // The closes of those handles and of the killed tasks' timers, and the pool
+  // work of killed tasks that is still running (S6-9: it cannot be cancelled;
+  // its after-work callback frees the abandoned record), which the loop waits
+  // for. It waits for no child and no input.
+  hzstd_streams_run_loop(s, UV_RUN_DEFAULT);
   if (uv_loop_alive(&s->loop)) {
     hzstd_panic("a thread's event loop still holds work after its last task ended");
   }
@@ -2184,6 +2314,11 @@ static void hzstd_sleep_fired(uv_timer_t *timer)
 void hzstd_task_sleep_ms(hzstd_context_t *ctx, uint64_t ms)
 {
   hzstd_suspension_point(ctx);
+  hzstd_task_sleep_ms_counted(ctx, ms);
+}
+
+void hzstd_task_sleep_ms_counted(hzstd_context_t *ctx, uint64_t ms)
+{
   hzstd_task_t *t = ctx->task;
   hzstd_sched_t *s = ctx->thread->sched;
   uv_timer_t *timer = hzstd_uncollectable_allocate(sizeof(uv_timer_t));
@@ -2213,6 +2348,252 @@ static void hzstd_sleep_cancel(hzstd_task_t *t)
     uv_timer_stop(timer);
     uv_close((uv_handle_t *)timer, hzstd_sleep_closed);
   }
+}
+
+// ── Blocking calls (S6-9: request, suspend, the callback readies) ───────────
+//
+// hzstd_blocking_run queues a C function on libuv's thread pool and suspends
+// the task; the after-work callback, in the thread's loop, readies it, as the
+// sleep timer does. libuv cannot cancel work that has started, and
+// a task can be killed meanwhile (thread end, sys.exit), so the record never
+// lives on the task's stack: it is uncollectable memory (scanned, so what the
+// arg block points to stays alive) that the task owns from hzstd_blocking_new
+// until hzstd_blocking_finish. A kill takes it away from the task: if no work
+// of it is running it is freed there, else it is abandoned (`task` NULL) and the
+// after-work callback frees it. Only the thread's own loop, the task and the
+// kill touch `task`, `done` and the free: no atomics; the pool thread only
+// runs `fn` on `arg`.
+
+struct hzstd_blocking_t {
+  uv_work_t req;
+  hzstd_task_t *task; // the owning task, NULL once abandoned
+  bool done;          // no work of it is queued or running
+  hzstd_blocking_fn_t fn;
+  hzstd_blocking_free_t free_arg;
+  _Alignas(max_align_t) unsigned char arg[];
+};
+
+static void hzstd_blocking_release(hzstd_blocking_t *b)
+{
+  if (b->free_arg != NULL) {
+    b->free_arg(b->arg);
+  }
+  hzstd_uncollectable_free(b);
+}
+
+static void hzstd_blocking_work(uv_work_t *req)
+{
+  hzstd_blocking_t *b = req->data;
+  b->fn(b->arg);
+}
+
+static void hzstd_blocking_after(uv_work_t *req, int status)
+{
+  hzstd_blocking_t *b = req->data;
+  if (status != 0) {
+    hzstd_panic_fmt("Internal Runtime Error: a blocking call was cancelled: %s", uv_strerror(status));
+  }
+  b->done = true;
+  hzstd_task_t *t = b->task;
+  if (t == NULL) {
+    hzstd_blocking_release(b); // its task was killed while the work ran
+    return;
+  }
+  t->state = HZSTD_TASK_READY;
+  hzstd_ready_push(t->thread->sched, t);
+}
+
+void *hzstd_blocking_new(hzstd_context_t *ctx, size_t arg_size, hzstd_blocking_free_t free_arg)
+{
+  hzstd_task_t *t = ctx->task;
+  if (t->blocking != NULL) {
+    hzstd_panic("Internal Runtime Error: a task made a blocking call while it still held another's record");
+  }
+  // Zeroed, as all collector memory is.
+  hzstd_blocking_t *b = hzstd_uncollectable_allocate(sizeof(hzstd_blocking_t) + arg_size);
+  b->req.data = b;
+  b->task = t;
+  b->done = true;
+  b->free_arg = free_arg;
+  t->blocking = b;
+  return b->arg;
+}
+
+static hzstd_blocking_t *hzstd_blocking_of(void *arg)
+{
+  return (hzstd_blocking_t *)((unsigned char *)arg - offsetof(hzstd_blocking_t, arg));
+}
+
+void hzstd_blocking_run(hzstd_context_t *ctx, void *arg, hzstd_blocking_fn_t fn)
+{
+  hzstd_task_t *t = ctx->task;
+  hzstd_sched_t *s = ctx->thread->sched;
+  hzstd_blocking_t *b = hzstd_blocking_of(arg);
+  if (t->blocking != b || !b->done) {
+    hzstd_panic("Internal Runtime Error: a blocking call ran a record that is not this task's, or is in use");
+  }
+  b->fn = fn;
+  b->done = false;
+  int rc = uv_queue_work(&s->loop, &b->req, hzstd_blocking_work, hzstd_blocking_after);
+  if (rc != 0) {
+    t->blocking = NULL;
+    b->done = true;
+    hzstd_blocking_release(b);
+    hzstd_panic_fmt("A blocking call could not be queued: %s", uv_strerror(rc));
+  }
+  t->state = HZSTD_TASK_SUSPENDED;
+  hzstd_task_suspend(ctx);
+  if (t->blocking != b || !b->done) {
+    hzstd_panic("Internal Runtime Error: a task resumed from a blocking call whose work is not done");
+  }
+}
+
+void *hzstd_task_run_blocking(hzstd_context_t *ctx, hzstd_blocking_fn_t fn, hzstd_blocking_free_t free_arg, const void *arg_init, size_t arg_size)
+{
+  hzstd_suspension_point(ctx);
+  void *arg = hzstd_blocking_new(ctx, arg_size, free_arg);
+  if (arg_size > 0) {
+    memcpy(arg, arg_init, arg_size);
+  }
+  hzstd_blocking_run(ctx, arg, fn);
+  return arg;
+}
+
+void hzstd_blocking_finish(hzstd_context_t *ctx, void *arg)
+{
+  hzstd_blocking_t *b = hzstd_blocking_of(arg);
+  if (ctx->task->blocking != b || !b->done) {
+    hzstd_panic("Internal Runtime Error: a blocking call was finished that is not this task's, or whose work is not done");
+  }
+  ctx->task->blocking = NULL;
+  hzstd_blocking_release(b);
+}
+
+void hzstd_blocking_discard(hzstd_context_t *ctx)
+{
+  hzstd_blocking_t *b = ctx->task->blocking;
+  if (b == NULL) {
+    return;
+  }
+  if (!b->done) {
+    hzstd_panic("Internal Runtime Error: a panic recovered while a blocking call of the task was running");
+  }
+  ctx->task->blocking = NULL;
+  hzstd_blocking_release(b);
+}
+
+bool hzstd_task_stack_holds(hzstd_context_t *ctx, const void *pointer)
+{
+  const fiber_stack *stack = &ctx->task->stack;
+  return stack->top != NULL && hzstd_in_range(pointer, stack->limit, stack->top);
+}
+
+// The kill of a task that still owns a record (running or finished work).
+static void hzstd_blocking_abandon(hzstd_task_t *t)
+{
+  hzstd_blocking_t *b = t->blocking;
+  t->blocking = NULL;
+  if (b->done) {
+    hzstd_blocking_release(b);
+  }
+  else {
+    b->task = NULL;
+  }
+}
+
+// ── Completions (S6-9) ───────────────────────────────────────────────────────
+//
+// One wait, one signal, from any thread: built on the wait queue and the
+// inbox of the futures (S5-11), so the signaller needs no scheduler of its
+// own. Malloc memory (a thread Haze does not manage signals it), two
+// references. The waiter's reference is the waiting task's until its wait
+// returned (it releases it) or its kill (which does).
+// `g_hzstd_completion_waiters` counts the tasks waiting for a signal, so the
+// deadlock check knows one can still come.
+
+struct hzstd_completion_t {
+  hzstd_core_lock_t lock;
+  bool signalled;
+  bool waited; // hzstd_completion_wait was called
+  _Atomic int references;
+  hzstd_wait_queue_t waiters;
+};
+
+static _Atomic size_t g_hzstd_completion_waiters = 0;
+
+static bool hzstd_completions_may_signal(void)
+{
+  return atomic_load_explicit(&g_hzstd_completion_waiters, memory_order_acquire) != 0;
+}
+
+static void hzstd_completion_waiter_gone(void)
+{
+  atomic_fetch_sub_explicit(&g_hzstd_completion_waiters, 1, memory_order_release);
+}
+
+hzstd_completion_t *hzstd_completion_new(void)
+{
+  hzstd_completion_t *c = calloc(1, sizeof(hzstd_completion_t));
+  if (c == NULL) {
+    hzstd_trap_ccstr("System Out Of Memory while making a completion");
+  }
+  atomic_init(&c->references, 2);
+  hzstd_queue_init(&c->waiters, &c->lock);
+  return c;
+}
+
+void hzstd_completion_release(hzstd_completion_t *c)
+{
+  int before = atomic_fetch_sub_explicit(&c->references, 1, memory_order_acq_rel);
+  if (before <= 0) {
+    hzstd_trap_ccstr("Internal Runtime Error: a completion was released more often than it has references");
+  }
+  if (before == 1) {
+    free(c);
+  }
+}
+
+void hzstd_completion_wait(hzstd_context_t *ctx, hzstd_completion_t *c)
+{
+  hzstd_suspension_point(ctx);
+  hzstd_completion_wait_counted(ctx, c);
+}
+
+void hzstd_completion_wait_counted(hzstd_context_t *ctx, hzstd_completion_t *c)
+{
+  hzstd_core_lock(&c->lock);
+  if (c->waited) {
+    hzstd_core_unlock(&c->lock);
+    hzstd_panic("Internal Runtime Error: a completion was waited for twice");
+  }
+  c->waited = true;
+  if (c->signalled) {
+    hzstd_core_unlock(&c->lock);
+    return;
+  }
+  ctx->task->completion = c;
+  atomic_fetch_add_explicit(&g_hzstd_completion_waiters, 1, memory_order_release);
+  hzstd_wait_in(ctx, &c->waiters, HZSTD_SCHED_RUN_SUSPEND);
+  ctx->task->completion = NULL;
+}
+
+void hzstd_completion_signal(hzstd_completion_t *c)
+{
+  hzstd_core_lock(&c->lock);
+  if (c->signalled) {
+    hzstd_core_unlock(&c->lock);
+    hzstd_trap_ccstr("a completion was signalled twice");
+  }
+  c->signalled = true;
+  hzstd_task_t *t;
+  while ((t = hzstd_wait_pop(&c->waiters)) != NULL) {
+    // Always through the inbox (the signaller may be no Haze thread); the
+    // count drops after the push, so a deadlock check that sees it 0 sees the
+    // push too.
+    hzstd_task_make_ready(NULL, t);
+    hzstd_completion_waiter_gone();
+  }
+  hzstd_core_unlock(&c->lock);
 }
 
 // ── The stall watchdog (docs/async-runtime.md section 10) ───────────────────
@@ -2893,7 +3274,8 @@ static hzstd_sched_t *hzstd_sched_init_thread(hzstd_thread_t *thread, bool stall
 // before the first scheduler exists (hzstd_initialize).
 static void hzstd_sched_initialize_main_thread(void)
 {
-  if (uv_mutex_init(&g_hzstd_threads_lock) != 0 || uv_cond_init(&g_hzstd_threads_ended) != 0 || uv_mutex_init(&g_hzstd_sched_list_lock) != 0) {
+  if (uv_mutex_init(&g_hzstd_threads_lock) != 0 || uv_cond_init(&g_hzstd_threads_ended) != 0 || uv_mutex_init(&g_hzstd_sched_list_lock) != 0
+      || uv_mutex_init(&g_hzstd_signal_lock) != 0) {
     hzstd_panic("Could not create the locks of the process's threads");
   }
   g_hzstd_previous_push_other_roots = GC_get_push_other_roots();
@@ -2910,6 +3292,9 @@ static void hzstd_sched_initialize_main_thread(void)
   hzstd_sched_init_thread(hzstd_current_thread, true);
   hzstd_stall_trace_initialize();
   hzstd_watchdog_start();
+  // After the watchdog, like it and for the same reason, before the main task:
+  // a blocked signal nobody waits for would be lost (S6-7).
+  hzstd_platform_signals_start();
 }
 
 // ── thread.spawn (S5-10) ─────────────────────────────────────────────────────
@@ -2948,7 +3333,7 @@ static void hzstd_thread_end(hzstd_sched_t *s)
   uv_mutex_unlock(&g_hzstd_sched_list_lock);
   uv_mutex_destroy(&s->inbox_lock);
   uv_close((uv_handle_t *)&s->wake, NULL);
-  uv_run(&s->loop, UV_RUN_NOWAIT);
+  hzstd_streams_run_loop(s, UV_RUN_NOWAIT);
   if (uv_loop_close(&s->loop) != 0) {
     hzstd_panic("a thread's event loop could not be closed after its last task ended");
   }
@@ -2972,7 +3357,7 @@ static void hzstd_thread_run(hzstd_thread_start_t *start)
   hzstd_thread_t *thread = start->thread;
   hzstd_current_thread = thread;
   hzstd_sched_t *s = hzstd_sched_init_thread(thread, start->stall_warning);
-  hzstd_sched_spawn(s, NULL, start->parent_id, hzstd_context_settings_default(), start->entry, start->arg, false, start->future, start->spawned_at);
+  hzstd_sched_spawn(s, NULL, start->parent_id, HZSTD_PRIORITY_STANDARD, hzstd_context_settings_default(), start->entry, start->arg, false, start->future, start->spawned_at);
   hzstd_uncollectable_free(start);
   hzstd_sched_loop(s);
   hzstd_thread_end(s);
@@ -3073,19 +3458,27 @@ int hzstd_exit_status(void)
   return atomic_load(&g_hzstd_exit_status);
 }
 
-_Noreturn void hzstd_task_exit(hzstd_context_t *ctx, hzstd_int_t status)
+// What a graceful exit does to the process, whoever starts it: the status is
+// recorded (the first one wins) and every scheduler is told to stop and woken.
+// Callable from any thread, also one Haze does not manage (the signal thread).
+static void hzstd_exit_begin(int status)
 {
-  if (status < 0 || status > 255) {
-    hzstd_panic_fmt_n(1, "sys.exit: the exit status must be between 0 and 255, not %lld", (long long)status);
-  }
   int expected = -1;
-  atomic_compare_exchange_strong(&g_hzstd_exit_status, &expected, (int)status);
+  atomic_compare_exchange_strong(&g_hzstd_exit_status, &expected, status);
   uv_mutex_lock(&g_hzstd_sched_list_lock);
   for (hzstd_sched_t *s = atomic_load_explicit(&g_hzstd_scheds, memory_order_acquire); s != NULL; s = s->next) {
     atomic_store_explicit(&s->stopping, true, memory_order_release);
     uv_async_send(&s->wake);
   }
   uv_mutex_unlock(&g_hzstd_sched_list_lock);
+}
+
+_Noreturn void hzstd_task_exit(hzstd_context_t *ctx, hzstd_int_t status)
+{
+  if (status < 0 || status > 255) {
+    hzstd_panic_fmt_n(1, "sys.exit: the exit status must be between 0 and 255, not %lld", (long long)status);
+  }
+  hzstd_exit_begin((int)status);
   ctx->task->state = HZSTD_TASK_SUSPENDED; // readied by nothing: killed with the rest
   hzstd_task_suspend(ctx);
   hzstd_panic("a task resumed after sys.exit");
@@ -3094,6 +3487,202 @@ _Noreturn void hzstd_task_exit(hzstd_context_t *ctx, hzstd_int_t status)
 _Noreturn void hzstd_abort(void)
 {
   _exit(134); // what a shell reports for SIGABRT; no handlers, no flushing (C547)
+}
+
+// ── Signals (S6-7) ───────────────────────────────────────────────────────────
+//
+// The operating system's signal is received once, by a thread Haze does not
+// manage (hzstd_platform_signals_start; it runs no Haze code and allocates
+// nothing on the GC heap), which calls hzstd_signal_arrived. Each scheduler
+// lists the handlers its thread registered; one process-wide lock guards every
+// list and the routing, so "no thread registered, end the process" and "tell
+// these threads" are decided on one consistent state. A thread that ends takes
+// its registrations away under the same lock (hzstd_signals_release), so a
+// scheduler the routing finds with registrations is alive, and one that ends
+// between the routing and its next turn takes its pending delivery with it.
+
+struct hzstd_signal_registration_t {
+  hzstd_event_registration_t event;
+  hzstd_int_t signal; // HZSTD_SIGNAL_*
+  // sys.SignalOptions.exitOnRepeat, and how often the signal arrived since this
+  // registration was made (both under g_hzstd_signal_lock).
+  bool exit_on_repeat;
+  uint64_t arrivals;
+  hzstd_task_entry_t entry;
+  void *arg;
+  hzstd_sched_t *sched;
+  hzstd_signal_registration_t *next; // the scheduler's list
+};
+
+// Per signal, under g_hzstd_signal_lock: a registration with exitOnRepeat that
+// had seen an arrival was released by a graceful exit, so the next arrival
+// still ends the process (a graceful exit can hang).
+static bool g_hzstd_signal_exit_on_next[HZSTD_SIGNAL_COUNT];
+
+// 128 plus the signal's number, the shell's convention (also on Windows).
+static int hzstd_signal_exit_status(hzstd_int_t signal)
+{
+  return signal == HZSTD_SIGNAL_INTERRUPT ? 130 : 143;
+}
+
+hzstd_signal_registration_t *hzstd_signal_register(hzstd_context_t *ctx, hzstd_int_t signal, bool exit_on_repeat, hzstd_task_entry_t entry, void *arg)
+{
+  if (signal < 0 || signal >= HZSTD_SIGNAL_COUNT) {
+    hzstd_panic("Internal Runtime Error: a signal handler was registered for a signal that does not exist");
+  }
+  // Uncollectable, so scanned and never collected: it keeps `arg`, the handler,
+  // alive until hzstd_signal_unregister or hzstd_signals_release frees it.
+  hzstd_signal_registration_t *r = hzstd_uncollectable_allocate(sizeof(hzstd_signal_registration_t));
+  memset(r, 0, sizeof(*r));
+  hzstd_event_registration_init(&r->event, ctx, HZSTD_PRIORITY_SIGNALS);
+  r->signal = signal;
+  r->exit_on_repeat = exit_on_repeat;
+  r->entry = entry;
+  r->arg = arg;
+  r->sched = ctx->thread->sched;
+  uv_mutex_lock(&g_hzstd_signal_lock);
+  hzstd_signal_registration_t **at = &r->sched->signal_regs;
+  while (*at != NULL) {
+    at = &(*at)->next;
+  }
+  *at = r;
+  uv_mutex_unlock(&g_hzstd_signal_lock);
+  return r;
+}
+
+void hzstd_signal_unregister(hzstd_context_t *ctx, hzstd_signal_registration_t *registration)
+{
+  uv_mutex_lock(&g_hzstd_signal_lock);
+  hzstd_signal_registration_t **at = &ctx->thread->sched->signal_regs;
+  while (*at != NULL && *at != registration) {
+    at = &(*at)->next;
+  }
+  if (*at == NULL) {
+    uv_mutex_unlock(&g_hzstd_signal_lock);
+    hzstd_panic("Internal Runtime Error: a signal handler that is not registered on this thread was stopped");
+  }
+  *at = registration->next;
+  uv_mutex_unlock(&g_hzstd_signal_lock);
+  hzstd_uncollectable_free(registration);
+}
+
+// At the top of a scheduler's turn: one background task per handler and arrival
+// since the last one, through the handler's event registration, the arrivals in
+// their order and the handlers of one arrival in registration order.
+static void hzstd_signals_deliver(hzstd_sched_t *s)
+{
+  if (atomic_load_explicit(&s->signal_arrival_count, memory_order_acquire) == 0) {
+    return;
+  }
+  uv_mutex_lock(&g_hzstd_signal_lock);
+  size_t count = atomic_load_explicit(&s->signal_arrival_count, memory_order_relaxed);
+  for (size_t i = 0; i < count; i++) {
+    for (hzstd_signal_registration_t *r = s->signal_regs; r != NULL; r = r->next) {
+      if (r->signal == s->signal_arrivals[i]) {
+        hzstd_event_spawn(&r->event, r->entry, r->arg, true);
+      }
+    }
+  }
+  atomic_store_explicit(&s->signal_arrival_count, 0, memory_order_relaxed);
+  uv_mutex_unlock(&g_hzstd_signal_lock);
+}
+
+// A thread's loop ended: its registrations go, and with them what was still
+// to be delivered.
+static void hzstd_signals_release(hzstd_sched_t *s)
+{
+  uv_mutex_lock(&g_hzstd_signal_lock);
+  hzstd_signal_registration_t *r = s->signal_regs;
+  s->signal_regs = NULL;
+  if (hzstd_exit_status() >= 0) {
+    for (hzstd_signal_registration_t *each = r; each != NULL; each = each->next) {
+      if (each->exit_on_repeat && each->arrivals > 0) {
+        g_hzstd_signal_exit_on_next[each->signal] = true;
+      }
+    }
+  }
+  atomic_store_explicit(&s->signal_arrival_count, 0, memory_order_relaxed);
+  free(s->signal_arrivals);
+  s->signal_arrivals = NULL;
+  s->signal_arrival_capacity = 0;
+  uv_mutex_unlock(&g_hzstd_signal_lock);
+  while (r != NULL) {
+    hzstd_signal_registration_t *next = r->next;
+    hzstd_uncollectable_free(r);
+    r = next;
+  }
+}
+
+// Whether any thread has a handler: a signal could still make a task there.
+static bool hzstd_signals_may_arrive(void)
+{
+  bool any = false;
+  uv_mutex_lock(&g_hzstd_signal_lock);
+  uv_mutex_lock(&g_hzstd_sched_list_lock);
+  for (hzstd_sched_t *s = atomic_load_explicit(&g_hzstd_scheds, memory_order_acquire); s != NULL && !any; s = s->next) {
+    any = s->signal_regs != NULL;
+  }
+  uv_mutex_unlock(&g_hzstd_sched_list_lock);
+  uv_mutex_unlock(&g_hzstd_signal_lock);
+  return any;
+}
+
+// One more arrival for a thread to make tasks of. Under g_hzstd_signal_lock, on
+// the signal thread.
+static void hzstd_signal_queue_arrival(hzstd_sched_t *s, hzstd_int_t signal)
+{
+  size_t count = atomic_load_explicit(&s->signal_arrival_count, memory_order_relaxed);
+  if (count == s->signal_arrival_capacity) {
+    size_t capacity = count == 0 ? 8 : count * 2;
+    uint8_t *grown = realloc(s->signal_arrivals, capacity);
+    if (grown == NULL) {
+      hzstd_trap_ccstr("System Out Of Memory while recording a signal");
+    }
+    s->signal_arrivals = grown;
+    s->signal_arrival_capacity = capacity;
+  }
+  s->signal_arrivals[count] = (uint8_t)signal;
+  atomic_store_explicit(&s->signal_arrival_count, count + 1, memory_order_release);
+}
+
+void hzstd_signal_arrived(hzstd_int_t signal)
+{
+  if (signal < 0 || signal >= HZSTD_SIGNAL_COUNT) {
+    hzstd_trap_ccstr("Internal Runtime Error: the signal thread received a signal that does not exist");
+  }
+  bool delivered = false;
+  uv_mutex_lock(&g_hzstd_signal_lock);
+  uv_mutex_lock(&g_hzstd_sched_list_lock);
+  // exitOnRepeat: decided here, on the signal thread, so it also works while
+  // every Haze thread is busy. No cleanup (C547).
+  bool end_now = g_hzstd_signal_exit_on_next[signal];
+  for (hzstd_sched_t *s = atomic_load_explicit(&g_hzstd_scheds, memory_order_acquire); s != NULL; s = s->next) {
+    for (hzstd_signal_registration_t *r = s->signal_regs; r != NULL; r = r->next) {
+      end_now |= r->signal == signal && r->exit_on_repeat && r->arrivals > 0;
+    }
+  }
+  if (end_now) {
+    _exit(hzstd_signal_exit_status(signal));
+  }
+  for (hzstd_sched_t *s = atomic_load_explicit(&g_hzstd_scheds, memory_order_acquire); s != NULL; s = s->next) {
+    bool registered = false;
+    for (hzstd_signal_registration_t *r = s->signal_regs; r != NULL; r = r->next) {
+      if (r->signal == signal) {
+        r->arrivals++;
+        registered = true;
+      }
+    }
+    if (registered) {
+      hzstd_signal_queue_arrival(s, signal);
+      uv_async_send(&s->wake);
+      delivered = true;
+    }
+  }
+  uv_mutex_unlock(&g_hzstd_sched_list_lock);
+  uv_mutex_unlock(&g_hzstd_signal_lock);
+  if (!delivered) {
+    hzstd_exit_begin(hzstd_signal_exit_status(signal));
+  }
 }
 
 // ── main (section 5.3) ───────────────────────────────────────────────────────
@@ -3127,7 +3716,7 @@ int32_t hzstd_sched_run_main(int32_t (*main_fn)(hzstd_context_t *ctx), void (*en
   call = (hzstd_main_call_t) { .main_fn = main_fn, .end_fn = end_fn, .exit_code = 0 };
   // `main` is a task like any other (C216); returning from it does not end
   // the thread while other tasks still keep it alive (C237).
-  hzstd_sched_spawn(s, NULL, 0, hzstd_context_settings_default(), hzstd_main_task_entry, &call, false, NULL, (hzstd_source_location_t) { 0 });
+  hzstd_sched_spawn(s, NULL, 0, HZSTD_PRIORITY_STANDARD, hzstd_context_settings_default(), hzstd_main_task_entry, &call, false, NULL, (hzstd_source_location_t) { 0 });
   hzstd_sched_loop(s);
   // The process ends once every thread has (C237).
   hzstd_threads_live_leave();
@@ -3140,7 +3729,7 @@ int32_t hzstd_sched_run_main(int32_t (*main_fn)(hzstd_context_t *ctx), void (*en
     // The thread's last task, also after sys.exit (a graceful exit).
     hzstd_threads_live_enter();
     atomic_store_explicit(&s->stopping, false, memory_order_release);
-    hzstd_sched_spawn(s, NULL, 0, hzstd_context_settings_default(), hzstd_main_end_entry, &call, false, NULL, (hzstd_source_location_t) { 0 });
+    hzstd_sched_spawn(s, NULL, 0, HZSTD_PRIORITY_STANDARD, hzstd_context_settings_default(), hzstd_main_end_entry, &call, false, NULL, (hzstd_source_location_t) { 0 });
     hzstd_sched_loop(s);
     hzstd_threads_live_leave();
   }

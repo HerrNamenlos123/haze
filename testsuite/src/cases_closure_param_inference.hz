@@ -218,7 +218,7 @@ fn main(): int {
         // died with "cannot infer the type of closure parameter 'v'". Only
         // the getter can stand alone; once it is promoted T is known, and
         // the callback is elaborated against the substituted signature
-        // like any other deferred closure. This is rx.watch's shape.
+        // like any other deferred closure. This is the shape of rx's watch functions.
         s.run(
             "promotion skips closures whose parameters need the callee's signature",
             """

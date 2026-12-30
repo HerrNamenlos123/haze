@@ -177,6 +177,8 @@ export fn describeAttachment(path: str): Attachment {
 //
 // Images and PDFs are base64-encoded; anything else is sent as text, which
 // costs far fewer tokens and lets the model quote it back accurately.
+// Suspends the calling task while a large attachment is encoded (base64.encode),
+// so it panics inside a computed or a template.
 export fn attachmentBlock(path: str): json.Node | none {
     let attachment = describeAttachment(path);
     if !attachment.isUsable() {

@@ -21,9 +21,7 @@
 //     "übung" < "Übung"), umlauts sort with their base letter, ß after ss;
 //   - spaces < punctuation < symbols < digits < letters.
 //
-// haze-notes is an executable, so nothing can depend on it: run this from a
-// throwaway exe project inside the repository that depends on unicode, with
-// src/vault.hz copied in verbatim and this file as its main.hz.
+// Run: haze-notes/tests/run-test.sh haze-notes/tests/vault-order-tests.hz vault.hz filetree.hz
 
 ref struct State {
     checks: int = 0;
@@ -255,7 +253,7 @@ fn fixtureDir(): str {
 
 // The index as the expected list writes it: a folder's name with "/", each
 // level indented two spaces.
-fn flatten(index: VaultIndex, lines: []str) {
+fn flatten(index: VaultIndex, lines: mut []str) {
     for (let i = 0; i < index.count; i++) {
         let e = index.entry(i);
         let indent = "";
@@ -285,7 +283,7 @@ fn main(): int {
         state.check(f"fixture written: {file}", fs.writeText(path, "") ? true : false);
     }
 
-    let actual: []str = [];
+    let actual: mut []str = [];
     flatten(indexNotes(root), actual);
     let expected = expectedOrder();
 

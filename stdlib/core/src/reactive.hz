@@ -9,11 +9,11 @@ namespace rx {
     export type Reactive<T> = builtin.__hz_reactive_t<T>;
     export type Computed<T> = builtin.__hz_computed_t<T>;
 
-    // A Haze closure handed to the reactive core: a computed's body, or an
-    // effect's scheduler. Boxed, so C can hold it as one pointer (the thunk
-    // of hzstd_computed_entry_t). C never runs it itself (Axiom C402): it
-    // calls __hz_rx_run_thunk with the context pointer of the Haze code that
-    // read the computed or wrote the cell that triggered it.
+    // A Haze closure handed to the reactive core: a computed's body, or a spawn
+    // watcher's job. Boxed, so C can hold it as one pointer (the thunk of
+    // hzstd_computed_entry_t). C never runs it itself (Axiom C402): it calls
+    // __hz_rx_run_thunk with the context pointer of the Haze code that read the
+    // computed, or of the watcher's job task.
     export ref struct Thunk {
         run: () => cptr;
     }
@@ -21,8 +21,9 @@ namespace rx {
     // hzstd_computed_entry_t: runs a Thunk. An `extern C` function defined in
     // Haze, so it takes the context C hands over as its first C parameter
     // (C401) and has `context` like every Haze function (C402): the thunk runs
-    // under the context of the code that read or wrote. Not exported: it takes
-    // any pointer for a Thunk, so only _computedNode below names it.
+    // under the context of the code that read, or of the job task. Not
+    // exported: it takes any pointer for a Thunk, so only the functions below
+    // name it.
     extern C fn __hz_rx_run_thunk(thunk: cptr): cptr {
         let box = do unsafe {
             let b: Thunk = uninitialized;
@@ -32,24 +33,15 @@ namespace rx {
         return box.run();
     }
 
-    // The C node of a computed whose value `body` computes, with the
-    // scheduler rx.watch installs (run once per clean -> dirty transition)
-    // if there is one. Not generic, so it is compiled here: rx.computed and
-    // rx.watch are re-elaborated in the importing module, which cannot name
-    // the entry.
-    export fn _computedNode(body: Thunk, scheduler: Thunk | none): cptr {
+    // The C node of a computed whose value `body` computes. Not generic, so it
+    // is compiled here: rx.computed and the watch functions are re-elaborated
+    // in the importing module, which cannot name the entry.
+    export fn _computedNode(body: Thunk): cptr {
         let entry = __hz_rx_run_thunk;
         let node = none as cptr;
         do unsafe {
             __c__("node = (void*)hzstd_computed_create(entry, (void*)body);");
         };
-        if scheduler is Thunk {
-            // Copied into a plain local: raw C can only name those.
-            let effect = scheduler;
-            do unsafe {
-                __c__("hzstd_computed_set_scheduler((hzstd_computed_node_t*)node, entry, (void*)effect);");
-            };
-        }
         return node;
     }
 
@@ -129,12 +121,6 @@ namespace rx {
     }
 
     export fn computed<T>(func: () => T): rx.Computed<rx.UnwrapReactive<T>> {
-        return _computedWith<T>(func, none);
-    }
-
-    // rx.computed, with the scheduler of rx.watch when there is one (see
-    // _computedNode).
-    export fn _computedWith<T>(func: () => T, scheduler: Thunk | none): rx.Computed<rx.UnwrapReactive<T>> {
         return do unsafe {
             let fnWrapper = (): cptr => {
                 let resultValue = rx.get(func());
@@ -152,7 +138,7 @@ namespace rx {
                 };
             };
 
-            let node = _computedNode(Thunk { run: fnWrapper }, scheduler);
+            let node = _computedNode(Thunk { run: fnWrapper });
             let result: rx.Computed<rx.UnwrapReactive<T>> = uninitialized;
             __c__("result = node;");
             result
@@ -161,7 +147,7 @@ namespace rx {
 
     // Whether `c` has been invalidated by a write since it was last
     // evaluated -- i.e. whether rx.get(c) would actually re-run it, or just
-    // hand back the cache. The pull-based counterpart to a scheduler: a
+    // hand back the cache. The pull-based counterpart to a watcher: a
     // host with a frame loop asks this to decide whether there is any work
     // to do at all, WITHOUT evaluating anything (see
     // ui_components.UIContext.needsUpdate). Reading it is not a dependency:
@@ -204,25 +190,20 @@ namespace rx {
     // ── watch ────────────────────────────────────────────────────────────
     //
     // Vue 3's `watch(source, callback, options)` over this pull-based graph.
-    // A watcher is a computed node (the "effect") that evaluates `getter`
-    // and so subscribes to everything it read, plus a scheduler hooked into
-    // the C core (hzstd_computed_set_scheduler) that is told the moment a
-    // write turns that node dirty. What the scheduler does with the job is
-    // the one thing that differs by host, so it is REQUIRED: core has no
-    // frame loop to default to, and defaulting to "run it inside the write"
-    // would hand every caller Vue's `flush: 'sync'` -- the one mode Vue
-    // makes you ask for -- firing callbacks against half-updated state
-    // under a name that promises the opposite. Say it out loud instead:
-    // `{ scheduler: (job) => job.run() }` is sync, and ui_components hands
-    // in one that queues the job for the frame's flush (Vue's
-    // `pre`/`post`). Everything else -- the dirty check that
-    // coalesces any number of writes into one callback, the old/new value
-    // comparison, `immediate`, `deep`, `once`, cleanups, stop/pause/resume
-    // -- is host-independent and lives here.
+    // A watcher is a computed node that evaluates `getter`, and so subscribes
+    // to everything it read, plus a mark in the C core (hzstd_reactive.c,
+    // "Watchers") that the write turning that node dirty triggers it.
+    //
+    // A write never runs a watcher's code: the callback runs later, either in
+    // a task of its own (watchBySpawn) or when the owner of a queue takes the
+    // job out and runs it (watchByQueue). So a write is safe wherever it
+    // stands: inside a lock, a computed, sys.limitSuspensions, halfway through
+    // updating several cells.
 
     export ref struct WatchOptions {
-        // Run the callback right away, with `oldValue` none. Otherwise the
-        // source is only evaluated to subscribe and remember its value.
+        // Run the callback right away, inside the registering call, with
+        // `oldValue` none. Otherwise the source is only evaluated to subscribe
+        // and remember its value.
         immediate?: bool;
         // Also read every reactive nested inside the value the getter
         // returns (see traverse), so a write anywhere inside it triggers,
@@ -230,39 +211,35 @@ namespace rx {
         deep?: bool;
         // Stop after the callback has fired once.
         once?: bool;
-        // How a triggered watcher's job gets run. Required -- there is no
-        // default that is not a trap (see above). `(job) => job.run()` is
-        // Vue's `flush: 'sync'`.
-        scheduler: (job: mut WatchJob) => none;
     }
 
-    // What a scheduler is handed (Vue's SchedulerJob): the job to run, and
-    // the id of the watcher it belongs to -- creation order, so a queue
-    // sorted by it runs a parent's watchers before a child's, and a job can
-    // be recognised as already queued.
+    // One watcher's job: `run()` evaluates the getter if a write reached it and
+    // calls the callback if the value changed. A queue's owner runs it (see
+    // WatchQueue). `id` is the watcher's creation order, so a list sorted by
+    // it runs a parent's watchers before a child's, and a job can be
+    // recognised as already listed.
     export ref struct WatchJob {
         id: int;
         run: () => none;
-        // Scheduler bookkeeping (Vue keeps the same on job.flags / its
+        // The queue owner's bookkeeping (Vue keeps the same on job.flags / its
         // `seen` map): how often this job ran in the flush identified by
-        // `flushGeneration`, for the recursion limit.
+        // `flushGeneration`, for a recursion limit.
         runs: int = 0;
         flushGeneration: int = 0;
     }
 
-    // What watch() returns. `stop()` is final; pause()/resume() are the
-    // reversible form -- a write while paused is remembered and fires one
-    // job on resume, never lost.
+    // What watchBySpawn() and watchByQueue() return. `stop()` is final: a job
+    // already spawned or queued does not call the callback any more.
+    // pause()/resume() are the reversible form: a paused watcher calls nothing,
+    // and a write while it is paused gives one job on resume.
     export ref struct WatchHandle {
-        // Creation order, unique per process. See WatchJob.id.
+        // Creation order, unique per thread. See WatchJob.id.
         id: int;
         _node: cptr;
         _active: bool = true;
-        _paused: bool = false;
         // Registered through onWatcherCleanup from inside the callback; run
         // before the callback fires next, and on stop.
         _cleanups: mut [](() => none) = [];
-        _schedule: () => none;
 
         mut fn stop() {
             if !this._active {
@@ -277,28 +254,18 @@ namespace rx {
         }
 
         mut fn pause() {
-            this._paused = true;
+            let node = this._node;
+            do unsafe {
+                __c__("hzstd_watch_pause((hzstd_computed_node_t*)node);");
+            };
         }
 
         mut fn resume() {
-            if !this._paused {
-                return;
-            }
-            this._paused = false;
-            if !this._active {
-                return;
-            }
-            // A write that arrived while paused left the node dirty and its
-            // scheduler call swallowed (see the trigger in watch()); deliver
-            // it now. Vue: pausedQueueEffects.
             let node = this._node;
-            let dirty = false;
+            let p = sys.contextPtr();
             do unsafe {
-                __c__("dirty = hzstd_computed_is_dirty((hzstd_computed_node_t*)node) != 0;");
+                __c__("hzstd_watch_resume((hzstd_context_t *)p, (hzstd_computed_node_t*)node);");
             };
-            if dirty {
-                this._schedule();
-            }
         }
 
         mut fn runCleanups() {
@@ -310,6 +277,58 @@ namespace rx {
             for cleanup in cleanups {
                 cleanup();
             }
+        }
+    }
+
+    // A queue watcher as the queue's owner takes it out: the job to run and the
+    // owner's own data for that watcher (`tag`, as given to watchByQueue).
+    // Each watcher has one, so pop() allocates nothing.
+    export ref struct QueuedWatch<Tag> {
+        job: mut WatchJob;
+        tag: Tag;
+    }
+
+    // Where queue watchers wait for their owner: a write that reaches one
+    // appends it, the owner takes them out and runs their jobs when and how it
+    // wants, typically a frame loop once per frame. Many watchers share one
+    // queue. A watcher is in the queue at most once, however many writes reach
+    // it, and it belongs to the thread that registered its watchers.
+    //
+    // Run every job you take out: until a popped job ran, further writes do
+    // not queue its watcher again.
+    //
+    //     let queue = rx.WatchQueue<str> {};
+    //     rx.watchByQueue(queue, "title", () => title, (value, old) => { ... });
+    //     title := "new";                  // only queues
+    //     while !queue.isEmpty() {
+    //         if let next = queue.pop() {
+    //             next.job.run();          // calls the callback
+    //         }
+    //     }
+    export ref struct WatchQueue<Tag> {
+        // The C list (hzstd_watch_list_t), made by the first watcher.
+        _list: cptr = none as cptr;
+
+        // Takes out the watcher that has waited longest, none if none waits.
+        mut fn pop(): mut rx.QueuedWatch<Tag> | none {
+            if this.isEmpty() {
+                return none;
+            }
+            let list = this._list;
+            do unsafe {
+                let item: mut rx.QueuedWatch<Tag> = uninitialized;
+                __c__("item = hzstd_watch_queue_pop((hzstd_watch_list_t*)list);");
+                return item;
+            };
+        }
+
+        fn isEmpty(): bool {
+            let list = this._list;
+            let empty = true;
+            do unsafe {
+                __c__("empty = list == NULL || ((hzstd_watch_list_t*)list)->head == NULL;");
+            };
+            return empty;
         }
     }
 
@@ -515,7 +534,8 @@ namespace rx {
     // the computed this runs in subscribes to all of them. Reactive layers
     // are read through, struct (and Deep struct) fields and array elements
     // are walked, union variants are narrowed and walked; primitives, enums
-    // and callables are leaves. A reactive array is iterated directly
+    // and callables are leaves, and a private field is not looked at (its
+    // struct's own business, S0-19). A reactive array is iterated directly
     // rather than read as a whole, which is how its elements' own cells get
     // read (see the for-each unwrapping in Elaborate.ts).
     export fn traverse<T>(value: T): none :: final {
@@ -530,7 +550,9 @@ namespace rx {
         }
         else if comptime T.category == meta.TypeCategory.Deep || T.category == meta.TypeCategory.Struct {
             for comptime field in T.fields {
-                traverse(value.[field.name]);
+                if comptime T.isFieldPrivate(field.name) == false {
+                    traverse(value.[field.name]);
+                }
             }
         }
         else if comptime T.category == meta.TypeCategory.DynamicArray || T.category == meta.TypeCategory.Array {
@@ -555,19 +577,24 @@ namespace rx {
     // type-erased so hosts can keep watchers in a plain list.
     export ref struct WatchState<V> {
         oldValue: V | none = none;
+        // A `once` watcher's callback has been called.
+        fired: bool = false;
     }
 
-    // Runs `callback(value, oldValue)` whenever the value `getter` returns
-    // changes -- see the section comment above for the mechanics, and
-    // ui_components.UIContext.watch for the frame-scheduled version.
-    //
-    // `getter` runs tracked, inside the watcher's own node. `callback` runs
-    // untracked: nothing it reads becomes a dependency of anything.
-    export fn watch<T>(
+    // A watcher that is built but not attached to anything yet: what
+    // watchBySpawn and watchByQueue share. `start` is its first evaluation,
+    // after it was attached.
+    export ref struct _Watcher {
+        handle: mut WatchHandle;
+        job: mut WatchJob;
+        start: () => none;
+    }
+
+    export fn _watcher<T>(
         getter: () => T,
         callback: (value: rx.UnwrapReactive<T>, oldValue: rx.UnwrapReactive<T> | none) => none,
         options: WatchOptions
-    ): mut WatchHandle {
+    ): mut _Watcher {
         let deep = false;
         if options.deep {
             deep = true;
@@ -576,66 +603,48 @@ namespace rx {
         if options.once {
             once = true;
         }
+        let immediate = false;
+        if options.immediate {
+            immediate = true;
+        }
 
-        // C runs the node's scheduler once per clean -> dirty transition. It
-        // is installed with the node and calls the trigger below, which needs
-        // the node and so is put in the box afterwards; nothing makes the
-        // node dirty before that.
-        let scheduled: mut ref Box<() => none> = { value: (): none => {} };
-        let schedulerWrapper = (): cptr => {
-            scheduled.value();
-            return none as cptr;
-        };
-        let node = _computedWith(() => {
+        let node = computed(() => {
             let value = getter();
             if deep {
                 traverse(value);
             }
             return value;
-        }, Thunk { run: schedulerWrapper });
+        });
         let nodePtr: cptr = none as cptr;
         do unsafe {
             __c__("nodePtr = (void*)node;");
         };
 
         let state = WatchState<rx.UnwrapReactive<T>> { oldValue: none };
-        // `_schedule` is filled in below once the trigger exists; the trigger
-        // has to capture the handle, so the handle comes first.
-        let handle = WatchHandle { id: allocateWatcherId(), _node: nodePtr, _schedule: (): none => {} };
+        let handle = WatchHandle { id: allocateWatcherId(), _node: nodePtr };
 
         // Vue: effect.run(). The source is evaluated with the watcher's node
-        // as the only tracking context, never the caller's: watch() is
-        // routinely called from inside a component's setup, which runs
+        // as the only tracking context, never the caller's: a watcher is
+        // routinely registered from inside a component's setup, which runs
         // under the parent's template computed, and the watcher must not
         // become a dependency of that.
         let run = () => {
-            let prev: cptr = none as cptr;
-            let p = sys.contextPtr();
-            do unsafe {
-                __c__("prev = (void*)hzstd_reactive_pause_tracking((hzstd_context_t *)p);");
-            };
+            let prev = _pauseTracking();
             let value = rx.get(node);
-            do unsafe {
-                __c__("hzstd_reactive_resume_tracking((hzstd_context_t *)p, (hzstd_computed_node_t*)prev);");
-            };
+            _resumeTracking(prev);
             return value;
         };
 
         // Vue: job(immediateFirstRun).
         let job = (immediateFirstRun: bool): none => {
-            if !handle._active {
-                return;
-            }
             // Copied out of the capture: raw C can only name plain locals.
             let ptr = nodePtr;
-            let dirty = false;
-            do unsafe {
-                __c__("dirty = hzstd_computed_is_dirty((hzstd_computed_node_t*)ptr) != 0;");
-            };
-            // Any number of writes between two runs mark the node dirty
-            // once and so schedule once; a job that finds it clean has
-            // nothing to do (Vue: `!effect.dirty && !immediateFirstRun`).
-            if !dirty && !immediateFirstRun {
+            if !handle._active || state.fired || _isPaused(ptr) {
+                return;
+            }
+            // A job that finds the node clean has nothing to do (Vue:
+            // `!effect.dirty && !immediateFirstRun`).
+            if !_isDirty(ptr) && !immediateFirstRun {
                 return;
             }
             let newValue = run();
@@ -643,7 +652,14 @@ namespace rx {
                 handle.runCleanups();
                 let prevActive = activeWatcher();
                 setActiveWatcher(handle);
+                // Before the call: a callback that suspends must not be
+                // entered a second time.
+                state.fired = once;
+                // The callback runs untracked: nothing it reads becomes a
+                // dependency of anything.
+                let prev = _pauseTracking();
                 callback(newValue, state.oldValue);
+                _resumeTracking(prev);
                 setActiveWatcher(prevActive);
                 state.oldValue = newValue;
                 if once {
@@ -651,28 +667,121 @@ namespace rx {
                 }
             }
         };
-        let runJob = (): none => {
-            job(false);
-        };
-        let watchJob: mut WatchJob = WatchJob { id: handle.id, run: runJob };
 
-        // Vue: effect.scheduler / effect.trigger(). Called by the C core once
-        // per clean -> dirty transition of the node (see `scheduled` above).
-        let trigger = (): none => {
-            if handle._paused {
-                // The node stays dirty; resume() delivers it.
-                return;
+        let start = (): none => {
+            if immediate {
+                job(true);
+            } else {
+                state.oldValue = run();
             }
-            options.scheduler(watchJob);
         };
-        handle._schedule = trigger;
-        scheduled.value = trigger;
+        return _Watcher {
+            handle: handle,
+            job: WatchJob { id: handle.id, run: () => { job(false); } },
+            start: start,
+        };
+    }
 
-        if options.immediate {
-            job(true);
-        } else {
-            state.oldValue = run();
-        }
-        return handle;
+    export fn _isDirty(node: cptr): bool {
+        let dirty = false;
+        do unsafe {
+            __c__("dirty = hzstd_computed_is_dirty((hzstd_computed_node_t*)node) != 0;");
+        };
+        return dirty;
+    }
+
+    export fn _isPaused(node: cptr): bool {
+        let paused = false;
+        do unsafe {
+            __c__("paused = hzstd_watch_is_paused((hzstd_computed_node_t*)node) != 0;");
+        };
+        return paused;
+    }
+
+    // Attaches a spawn watcher and makes its first evaluation. Not generic: the
+    // job task's entry runs the thunk through __hz_rx_run_thunk.
+    export fn _startBySpawn(watcher: mut _Watcher) {
+        let job = watcher.job;
+        let thunk = Thunk { run: (): cptr => { job.run(); return none as cptr; } };
+        let entry = __hz_rx_run_thunk;
+        let node = watcher.handle._node;
+        let p = sys.contextPtr();
+        do unsafe {
+            __c__("""
+                hzstd_watch_by_spawn((hzstd_context_t *)p, (hzstd_computed_node_t*)node, entry, (void*)thunk);
+                hzstd_watch_run_begin((hzstd_computed_node_t*)node);
+            """);
+        };
+        // The first evaluation and the immediate callback count as a running
+        // job: a write during them gets its task afterwards.
+        let start = watcher.start;
+        start();
+        do unsafe {
+            __c__("hzstd_watch_run_end((hzstd_context_t *)p, (hzstd_computed_node_t*)node);");
+        };
+    }
+
+    // Runs `callback(value, oldValue)` in a task of its own whenever the value
+    // `getter` returns has changed (Vue's watch()). Meant for frameworks: the
+    // callback runs some time after the write, at the next point where the
+    // writing task suspends or ends, never inside the write.
+    //
+    // The job task runs on the registering thread, with the context settings
+    // and the priority the registering code had, and keeps the thread alive
+    // until it ran. `getter` runs tracked and must not suspend. The callback
+    // runs untracked and may suspend: a write meanwhile gives one further job,
+    // which starts after the running one ended, so a watcher never runs twice
+    // at once. Any number of writes before a job begins give that one job. A
+    // panic in the job is the task's uncaught panic.
+    //
+    // The first evaluation of `getter`, and the callback of an `immediate`
+    // watcher, run in this call.
+    //
+    //     let handle = rx.watchBySpawn(() => query, (value, old) => {
+    //         results := search(value);    // may suspend
+    //     });
+    //     query := "haze";                 // returns at once
+    //     handle.stop();
+    export fn watchBySpawn<T>(
+        getter: () => T,
+        callback: (value: rx.UnwrapReactive<T>, oldValue: rx.UnwrapReactive<T> | none) => none,
+        options: WatchOptions = {}
+    ): mut WatchHandle {
+        let watcher = _watcher<T>(getter, callback, options);
+        _startBySpawn(watcher);
+        return watcher.handle;
+    }
+
+    // Like watchBySpawn, but the write only appends the watcher to `queue`, and
+    // the queue's owner calls the callback by running the job it takes out (see
+    // WatchQueue): for code that has a point of its own where watchers run,
+    // such as a frame. `tag` is handed back with the job; give what the owner
+    // needs to know about this watcher, `none` if nothing.
+    //
+    // The job runs in the task and under the context of whoever calls run().
+    // The first evaluation of `getter`, and the callback of an `immediate`
+    // watcher, run in this call.
+    export fn watchByQueue<T, Tag>(
+        queue: mut WatchQueue<Tag>,
+        tag: Tag,
+        getter: () => T,
+        callback: (value: rx.UnwrapReactive<T>, oldValue: rx.UnwrapReactive<T> | none) => none,
+        options: WatchOptions = {}
+    ): mut WatchHandle {
+        let watcher = _watcher<T>(getter, callback, options);
+        let queued: mut rx.QueuedWatch<Tag> = QueuedWatch<Tag> { job: watcher.job, tag: tag };
+        let node = watcher.handle._node;
+        let list = queue._list;
+        let p = sys.contextPtr();
+        do unsafe {
+            __c__("""
+                if (list == NULL) list = hzstd_watch_queue_new();
+                hzstd_watch_by_queue((hzstd_context_t *)p, (hzstd_computed_node_t*)node, (hzstd_watch_list_t*)list, (void*)queued);
+            """);
+        };
+        queue._list = list;
+        let start = watcher.start;
+        start();
+        return watcher.handle;
     }
 }

@@ -51,8 +51,8 @@ fn pngish(n: int): Bytes {
     return b.bytes();
 }
 
-fn stroke(n: int, color: str, seed: real): LineShape {
-    let points: []Point = [];
+fn stroke(n: int, color: str, seed: real): mut LineShape {
+    let points: mut []Point = [];
     for (let i = 0; i < n; i++) {
         points.push(Point { x: seed + i as real * 0.37, y: seed * 2.0 - i as real * 0.11, pressure: 0.5 });
     }
@@ -60,9 +60,9 @@ fn stroke(n: int, color: str, seed: real): LineShape {
 }
 
 fn sampleDocument(): DocumentFile {
-    let pages: []Page = [];
+    let pages: mut []mut Page = [];
     // Page 0: strokes of 0, 1 and many points, odd numbers, an image, text.
-    let shapes: []Shape = [];
+    let shapes: mut []mut Shape = [];
     shapes.push(stroke(0, "#000000", 1.0));
     shapes.push(stroke(1, "#1D4ED8", 2.0));
     shapes.push(stroke(500, "#1d4ed8", 3.0));
@@ -76,9 +76,9 @@ fn sampleDocument(): DocumentFile {
     shapes.push(TextblockShape { variant: "Textblock", position: Vec2(0.0, 0.0), size: Vec2(0.0, 0.0), rawText: "" });
     pages.push(Page { shapes: shapes });
     // An empty page, then one with an empty image and many strokes.
-    let empty: []Shape = [];
+    let empty: mut []mut Shape = [];
     pages.push(Page { shapes: empty });
-    let more: []Shape = [];
+    let more: mut []mut Shape = [];
     more.push(ImageShape { variant: "Image", position: Vec2(0.0, 0.0), size: Vec2(1.0, 1.0), png: Bytes() });
     for (let i = 0; i < 300; i++) {
         more.push(stroke(i % 40, i % 3 == 0 ? "#ff0000" : "#00ff00", i as real));
@@ -173,13 +173,13 @@ fn testRoundTrip() {
     s.getBBox();
     s.getOutline();
     s.hidden = true;
-    let page: []Shape = [s];
-    let pages: []Page = [Page { shapes: page }];
+    let page: mut []mut Shape = [s];
+    let pages: mut []mut Page = [Page { shapes: page }];
     let withCaches = DocumentFile { data: DocumentBody { pageColor: "#fff", gridColor: "#000", gridType: "lines", pages: pages, pageWidthMm: 1.0, pageHeightMm: 1.0, currentPageIndex: 0 } };
     let decoded = decodeNote(encodeNote(withCaches));
     if decoded is DocumentFile {
         let shape = decoded.data.pages[0].shapes[0];
-        check("caches and hidden are not stored", shape is LineShape ? !shape.bbox && !shape.cachedOutline && !shape.hidden : false);
+        check("caches and hidden are not stored", shape is mut LineShape ? !shape.bbox && !shape.cachedOutline && !shape.hidden : false);
     } else {
         check("decodes with caches", false);
     }
@@ -188,7 +188,7 @@ fn testRoundTrip() {
     if clip is binfile.Error {
         check(f"clipboard shapes decode: {clip.describe()}", false);
     } else {
-        let shapes: []Shape = clip;
+        let shapes: []mut Shape = clip;
         let all = shapes.length == doc.data.pages[0].shapes.length;
         for (let i = 0; all && i < shapes.length; i++) {
             all = sameShapeContent(shapes[i], doc.data.pages[0].shapes[i]);
@@ -200,8 +200,8 @@ fn testRoundTrip() {
 // ── Damage ──────────────────────────────────────────────────────────────
 
 fn small(): DocumentFile {
-    let shapes: []Shape = [stroke(3, "#000", 1.0), ImageShape { variant: "Image", position: Vec2(1.0, 2.0), size: Vec2(3.0, 4.0), png: pngish(5) }];
-    let pages: []Page = [Page { shapes: shapes }];
+    let shapes: mut []mut Shape = [stroke(3, "#000", 1.0), ImageShape { variant: "Image", position: Vec2(1.0, 2.0), size: Vec2(3.0, 4.0), png: pngish(5) }];
+    let pages: mut []mut Page = [Page { shapes: shapes }];
     return DocumentFile { data: DocumentBody { pageColor: "#fff", gridColor: "#000", gridType: "lines", pages: pages, pageWidthMm: 210.0, pageHeightMm: 297.0, currentPageIndex: 0, viewport: Viewport {} } };
 }
 

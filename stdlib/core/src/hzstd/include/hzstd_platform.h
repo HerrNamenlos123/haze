@@ -44,10 +44,11 @@ bool hzstd_wait_for_semaphore_timed(hzstd_semaphore_t *semaphore, uint64_t timeo
 
 // Runs fn(arg) on a thread of its own, which ends when fn returns: for C work
 // too slow for the thread that would otherwise wait for it (decoding an image,
-// filtering pixels). fn must not run Haze code. It may allocate from the GC
-// heap -- the thread is registered with the collector -- and whatever `arg`
+// filtering pixels). fn must not run Haze code and does not allocate from the
+// GC heap. The thread is registered with the collector, so whatever `arg`
 // points at stays alive while it runs. Returns false, without running fn,
-// if no thread could be started.
+// if no thread could be started. A task waits for such a job with
+// hzstd_worker_job.h.
 bool hzstd_run_on_worker_thread(void (*fn)(void *arg), void *arg);
 
 // ── Command-line arguments ──────────────────────────────────────────────────
@@ -88,10 +89,39 @@ bool hzstd_cgroup_cpu_limit(const char *cgroupFile, const char *mountinfoFile, c
 hzstd_str_t hzstd_app_id_get(void);
 
 void hzstd_initialize_platform(void);
+
+// ── Signals (docs/async-decisions.md S6-7) ──────────────────────────────────
+//
+// Linux: blocks SIGINT and SIGTERM in the calling thread, so that every thread
+// created afterwards inherits the mask and only the signal thread (below) takes
+// them. The generated `main` calls it before anything else, hzstd_initialize
+// included. Windows: nothing to do.
+void hzstd_signals_block(void);
+// Linux only: for the child of a fork, between fork and exec. Sets the calling
+// thread's signal mask to the one the process started with (the mask before
+// hzstd_signals_block), which an exec'd program inherits. Async-signal-safe.
+// Children the process module spawns get the same mask.
+#if defined(HAZE_PLATFORM_LINUX)
+void hzstd_signals_restore_startup_mask(void);
+#endif
+// Starts what receives the signals and calls hzstd_signal_arrived for each
+// (Linux: one hidden thread in sigwait, Windows: a console control routine).
+// Called once, from the main thread's scheduler setup; returns when the
+// receiver is ready, so no signal can be missed after it.
+void hzstd_platform_signals_start(void);
 _Noreturn void hzstd_block_thread_forever(void);
 void hzstd_setup_panic_handler(void);
 
-int hzstd_spawn_process(hzstd_str_t exe,
+// Child processes (hzstd_streams.c, S6-9): spawned on the calling thread's
+// loop, their exit and their pipes are events of it; no thread waits for them.
+
+// process.run and runCaptured: runs the child to its end. The calling task is
+// suspended meanwhile (a suspension point). With `inherit_stdio` false the
+// child's stdout and stderr are collected, both read until they end. Returns 0,
+// or the error number that kept the child from starting (its text in
+// out->stderr_data).
+int hzstd_spawn_process(hzstd_context_t *ctx,
+                        hzstd_str_t exe,
                         hzstd_dynamic_array_t *argv, /* hzstd_str_t elements */
                         hzstd_dynamic_array_t *envp, /* hzstd_str_t elements, empty → inherit */
                         hzstd_str_t cwd, /* empty → use current working directory */
@@ -100,34 +130,36 @@ int hzstd_spawn_process(hzstd_str_t exe,
 
 // ── Background process handle ────────────────────────────────────────────────
 //
-// Opaque handle (defined privately per-platform) for a process spawned in the
-// background. stdin/stdout/stderr are always piped so the caller can interact
-// with the child; use hzstd_process_release once the process is no longer needed.
+// Opaque handle (hzstd_streams.c) for a process spawned in the background.
+// stdin, stdout and stderr are always piped. It belongs to the thread that
+// spawned it: every call below from another thread panics. hzstd_process_join
+// releases it; a thread's end releases what was never joined, the child runs on.
 
 hzstd_process_spawn_result_t
-hzstd_process_spawn(hzstd_str_t exe,
+hzstd_process_spawn(hzstd_context_t *ctx,
+                    hzstd_str_t exe,
                     hzstd_dynamic_array_t *argv, /* hzstd_str_t elements */
                     hzstd_dynamic_array_t *envp, /* hzstd_str_t elements, empty → inherit */
                     hzstd_str_t cwd); /* empty → use current working directory */
 
-/* Whatever output is buffered now, as bytes (none when nothing is there yet),
-   and whether the stream has ended. */
+/* Whatever output came until now, as bytes (none when nothing is there yet),
+   and whether the stream has ended. Never waits. */
 hzstd_process_output_t hzstd_process_read_stdout(void *proc);
 hzstd_process_output_t hzstd_process_read_stderr(void *proc);
 
-/* Writes the bytes to the child's stdin; returns false if the pipe is closed or the write failed. */
-bool hzstd_process_write_stdin(void *proc, const void *data, hzstd_int_t length);
+/* Writes the bytes to the child's stdin; returns false if the pipe is closed or
+   the write failed. What the pipe does not take at once suspends the calling
+   task until the child read it. */
+bool hzstd_process_write_stdin(hzstd_context_t *ctx, void *proc, const void *data, hzstd_int_t length);
 void hzstd_process_close_stdin(void *proc);
 
-/* Non-blocking: reaps the child if it has already exited. */
+/* Never wait. */
 bool hzstd_process_is_alive(void *proc);
 void hzstd_process_kill(void *proc);
 
-/* Blocks until the child exits and returns its exit code. */
-int hzstd_process_join(void *proc);
-
-/* Releases the handle and any remaining OS resources. Call after hzstd_process_join. */
-void hzstd_process_release(void *proc);
+/* Suspends the calling task until the child exits and returns its exit code, -1
+   when a signal ended it or its status was collected elsewhere. Releases the handle: it must not be used afterwards. */
+int hzstd_process_join(hzstd_context_t *ctx, void *proc);
 
 /* Blocks the whole OS thread for `nanoseconds`: C only, for hzstd's own
    helper threads (the profiler's reader). Never Haze's sleep, which

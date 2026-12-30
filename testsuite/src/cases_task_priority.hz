@@ -1,0 +1,314 @@
+// ============================================================================
+// Task priorities (docs/async-decisions.md S6-1). A task has a priority, 0 to
+// 255, higher runs first; within a level the task that became ready first
+// runs first. Wait queues of futures, mutexes and flags keep request order.
+// ============================================================================
+
+namespace cases_task_priority {
+
+    export fn register(s: mut testsuite.Suite) {
+
+        // Three tasks at 10, 200 and 64, spawned by a task at 64 that yields:
+        // the yield puts it behind the 64 task already ready and before the
+        // 10 one, so the 10 runs once the spawner joins. Exactly 200, 64, 10.
+        s.run(
+            "task priority: the highest level runs first, by level not by spawn order",
+            """
+fn show(log: []str): str {
+    let out = "";
+    for e in log { out = out + e + " "; }
+    return out;
+}
+
+fn main(): int {
+    let log: mut []str = [];
+    let low = task.spawn(() => { log.push("p10"); }, { priority: 10 });
+    let high = task.spawn(() => { log.push("p200"); }, { priority: 200 });
+    let standard = task.spawn(() => { log.push("p64"); }, { priority: 64 });
+    sys.yield();
+    log.push("main");
+    let r1 = low.join();
+    let r2 = high.join();
+    let r3 = standard.join();
+    fmt.println(show(log));
+    return 0;
+}
+""",
+            "p200 p64 main p10 ");
+
+        // Same level: the task ready first runs first, whatever the level.
+        s.run(
+            "task priority: within a level the earliest ready runs first",
+            """
+fn show(log: []str): str {
+    let out = "";
+    for e in log { out = out + e + " "; }
+    return out;
+}
+
+fn main(): int {
+    let log: mut []str = [];
+    let fs: mut []Future<none> = [];
+    fs.push(task.spawn(() => { log.push("A"); }, { priority: 90 }));
+    fs.push(task.spawn(() => { log.push("B"); }, { priority: 90 }));
+    fs.push(task.spawn(() => { log.push("C"); }, { priority: 90 }));
+    fs.push(task.spawn(() => { log.push("D"); }, { priority: 0 }));
+    fs.push(task.spawn(() => { log.push("E"); }, { priority: 0 }));
+    fs.push(task.spawn(() => { log.push("F"); }, { priority: 255 }));
+    for f in fs { let r = f.join(); }
+    fmt.println(show(log));
+    return 0;
+}
+""",
+            "F A B C D E ");
+
+        // Absent: the spawner's own priority. The main task is at the
+        // standard level, so a task spawned without options sits between 63
+        // and 65.
+        s.run(
+            "task priority: main is at the standard level, an absent priority is the spawner's",
+            """
+fn show(log: []str): str {
+    let out = "";
+    for e in log { out = out + e + " "; }
+    return out;
+}
+
+fn main(): int {
+    let log: mut []str = [];
+    let below = task.spawn(() => { log.push("below"); }, { priority: 63 });
+    let inherited = task.spawn(() => { log.push("inherited"); });
+    let above = task.spawn(() => { log.push("above"); }, { priority: 65 });
+    let r1 = below.join();
+    let r2 = inherited.join();
+    let r3 = above.join();
+    fmt.println(show(log));
+    return 0;
+}
+""",
+            "above inherited below ");
+
+        // A task at 200 spawns one without options (it inherits 200) and one
+        // at 10, while a task at 100 is already ready: the inherited one runs
+        // before the 100 one, the 10 one last.
+        s.run(
+            "task priority: a task spawned without a priority inherits the spawner's",
+            """
+fn show(log: []str): str {
+    let out = "";
+    for e in log { out = out + e + " "; }
+    return out;
+}
+
+fn main(): int {
+    let log: mut []str = [];
+    let fs: mut []Future<none> = [];
+    fs.push(task.spawn(() => {
+        log.push("spawner");
+        fs.push(task.spawn(() => { log.push("inherited"); }));
+        fs.push(task.spawn(() => { log.push("low"); }, { priority: 10 }));
+    }, { priority: 200 }));
+    fs.push(task.spawn(() => { log.push("hundred"); }, { priority: 100 }));
+    sys.yield();
+    let i = 0;
+    while i < fs.length {
+        let r = fs[i].join();
+        i++;
+    }
+    fmt.println(show(log));
+    return 0;
+}
+""",
+            "spawner inherited hundred low ");
+
+        // A new thread's first task is at the standard level.
+        s.run(
+            "task priority: a thread's first task is at the standard level",
+            """
+fn main(): int {
+    let t = thread.spawn(() => {
+        let log: mut []str = [];
+        let below = task.spawn(() => { log.push("below"); }, { priority: 63 });
+        let inherited = task.spawn(() => { log.push("inherited"); });
+        let above = task.spawn(() => { log.push("above"); }, { priority: 65 });
+        let r1 = below.join();
+        let r2 = inherited.join();
+        let r3 = above.join();
+        return log[0] + " " + log[1] + " " + log[2];
+    });
+    let r = t.join();
+    if r is str { fmt.println(r); }
+    return 0;
+}
+""",
+            "above inherited below");
+
+        // Three tasks at 50 are ready; the first spawns one at 150 while it
+        // runs: that one runs next, before the other two at 50.
+        s.run(
+            "task priority: a higher level readied during a batch runs before the lower ones ready",
+            """
+fn show(log: []str): str {
+    let out = "";
+    for e in log { out = out + e + " "; }
+    return out;
+}
+
+fn main(): int {
+    let log: mut []str = [];
+    let fs: mut []Future<none> = [];
+    fs.push(task.spawn(() => {
+        log.push("first");
+        fs.push(task.spawn(() => { log.push("high"); }, { priority: 150 }));
+    }, { priority: 50 }));
+    fs.push(task.spawn(() => { log.push("second"); }, { priority: 50 }));
+    fs.push(task.spawn(() => { log.push("third"); }, { priority: 50 }));
+    let i = 0;
+    while i < fs.length {
+        let r = fs[i].join();
+        i++;
+    }
+    fmt.println(show(log));
+    return 0;
+}
+""",
+            "first high second third ");
+
+        // A high priority waiter does not jump the queue of a mutex: the low
+        // one that asked first is served first. A future readies all its
+        // waiters together; priority then orders them in the ready queue.
+        s.run(
+            "task priority: a mutex hands over in request order whatever the priority, a future's waiters run by priority",
+            """
+fn show(log: []str): str {
+    let out = "";
+    for e in log { out = out + e + " "; }
+    return out;
+}
+
+fn main(): int {
+    let log: mut []str = [];
+    let m = sys.Mutex();
+    let gate = Future<int>();
+    let holder = task.spawn(() => {
+        m.lock(() => {
+            log.push("held");
+            let g = gate.join();
+        });
+    });
+    time.sleep(0.001);
+    let low = task.spawn(() => { m.lock(() => { log.push("low"); }); }, { priority: 1 });
+    time.sleep(0.001);
+    let high = task.spawn(() => { m.lock(() => { log.push("high"); }); }, { priority: 250 });
+    time.sleep(0.001);
+    gate.complete(1);
+    let r1 = holder.join();
+    let r2 = low.join();
+    let r3 = high.join();
+
+    // Futures: complete readies the waiters in the order they joined, so both
+    // are ready at once, and the ready queue then runs the higher level first.
+    let done = Future<int>();
+    let wlow = task.spawn(() => { let d = done.join(); log.push("wlow"); }, { priority: 1 });
+    time.sleep(0.001);
+    let whigh = task.spawn(() => { let d = done.join(); log.push("whigh"); }, { priority: 250 });
+    time.sleep(0.001);
+    done.complete(3);
+    let r4 = wlow.join();
+    let r5 = whigh.join();
+    fmt.println(show(log));
+    return 0;
+}
+""",
+            "held low high whigh wlow ");
+
+        // The kill path: tasks of every level still ready when the thread
+        // ends are killed and never run.
+        s.run(
+            "task priority: ready tasks of every level are killed when the thread ends",
+            """
+fn main(): int {
+    let ran: mut ref Box<int> = { value: 0 };
+    let levels: []int = [0, 1, 63, 64, 65, 127, 128, 200, 255];
+    let fs: mut []Future<none> = [];
+    for l in levels {
+        fs.push(task.spawn(() => { ran.value += 1; }, { priority: l, background: true }));
+    }
+    fmt.println(f"{ran.value}");
+    return 0;
+}
+""",
+            "0");
+
+        // Outside 0 to 255 panics (a child process, since the panic ends it).
+        s.run(
+            "task priority: a priority above 255 panics",
+            """
+fn main(): int {
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
+    if args.length > 1 && args[1] == "child" {
+        let f = task.spawn(() => {}, { priority: 256 });
+        fmt.println("not reached");
+        return 0;
+    }
+    let r = process.runCaptured(args[0], ["child"]);
+    fmt.println(f"{r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("task.spawn: priority 256")} {(attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).length}");
+    return 0;
+}
+""",
+            "255 true 0");
+
+        s.run(
+            "task priority: a negative priority panics",
+            """
+fn main(): int {
+    let args = attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
+    if args.length > 1 && args[1] == "child" {
+        let f = task.spawn(() => {}, { priority: -1 });
+        fmt.println("not reached");
+        return 0;
+    }
+    let r = process.runCaptured(args[0], ["child"]);
+    fmt.println(f"{r.exitCode} {(attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).contains("task.spawn: priority -1")} {(attempt { r.stdoutText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") }).length}");
+    return 0;
+}
+""",
+            "255 true 0");
+
+        s.run(
+            "task priority: the named levels, read from another module, order as documented",
+            """
+fn main(): int {
+    let order: mut []str = [];
+    let standard = task.spawn(() => { order.push("standard"); }, { priority: task.priorityStandard });
+    let events = task.spawn(() => { order.push("events"); }, { priority: task.priorityEvents });
+    let signals = task.spawn(() => { order.push("signals"); }, { priority: task.prioritySignals });
+    let a = standard.join();
+    let b = events.join();
+    let c = signals.join();
+    fmt.println(f"{task.priorityStandard} {task.priorityEvents} {task.prioritySignals}");
+    for o in order { fmt.println(o); }
+    return 0;
+}
+""",
+            "64 128 255\nsignals\nevents\nstandard");
+
+        // The bounds themselves are fine.
+        s.run(
+            "task priority: 0 and 255 are valid",
+            """
+fn main(): int {
+    let a = task.spawn(() => 1, { priority: 0 });
+    let b = task.spawn(() => 2, { priority: 255 });
+    let ra = a.join();
+    let rb = b.join();
+    let sum = 0;
+    if ra is int { sum += ra; }
+    if rb is int { sum += rb; }
+    fmt.println(f"{sum}");
+    return 0;
+}
+""",
+            "3");
+    }
+}

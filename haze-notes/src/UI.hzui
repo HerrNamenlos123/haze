@@ -79,7 +79,7 @@ fn globalCachePath(): str {
 // A folder picker in flight. The dialog runs beside the app rather than
 // blocking it, and is asked every frame whether it is done.
 ref struct VaultPicker {
-    pending?: filedialog.PendingDialog;
+    pending?: Future<filedialog.DialogResult>;
 }
 
 @props
@@ -139,14 +139,18 @@ let openVault = (dir: str) => {
 let picker = VaultPicker {};
 let pickVault = () => {
     if picker.pending { return; }
-    picker.pending = filedialog.pickFolderAsync();
+    picker.pending = task.spawn((): filedialog.DialogResult => filedialog.pickFolder({}), { background: true });
 };
 
 onFrame(() => {
     if let pending = picker.pending {
-        if pending.done() {
-            let result = pending.result();
+        if pending.isDone() {
             picker.pending = none;
+            let joined = pending.join();
+            if joined is TaskError {
+                sys.panic("The folder picker task was killed while the app runs");
+            }
+            let result: filedialog.DialogResult = joined;
             if result is filedialog.DialogSuccess {
                 openVault(result.path);
             }

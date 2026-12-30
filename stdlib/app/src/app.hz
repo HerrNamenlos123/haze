@@ -1257,6 +1257,11 @@ export opaque ref struct App {
         }
         this._tickStart = sdl.getTime();
 
+        // Every tick lets the thread's other ready tasks run: a task the last
+        // tick spawned starts, and one whose work finished goes on, also while
+        // the loop renders back to back and never sleeps.
+        sys.yield();
+
         // A pending show. Where the first frame is what maps the window, show
         // it now and let this tick's frame bring it on screen; elsewhere the
         // second time around the caller's loop, when frame 0 is rendered and

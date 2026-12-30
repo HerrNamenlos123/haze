@@ -1,0 +1,504 @@
+// What a reactive write does to the watchers it reaches (docs/async-decisions.md
+// S6-3 to S6-5): it runs none of them. A queue watcher (rx.watchByQueue) is
+// appended to its queue, a spawn watcher (rx.watchBySpawn) gets a task of its
+// own. The watch() semantics themselves are cases_watch.hz, what a recovered
+// panic does is cases_panic_recovery_reactive.hz.
+//
+// Everything is two compile + runs, per the note in framework.hz.
+
+namespace cases_watch_modes {
+
+    export fn register(s: mut testsuite.Suite) {
+
+        s.run(
+            "rx watchers: a write runs no callback, coalescing, order, stop and pause while owed, job tasks, no overlap, allocation limit",
+            """ref struct Checks {
+    checks: int = 0;
+    failures: int = 0;
+
+    mut fn check(name: str, ok: bool) {
+        this.checks = this.checks + 1;
+        if !ok {
+            this.failures = this.failures + 1;
+            fmt.println(f"FAIL: {name}");
+        }
+    }
+}
+
+fn heldOf(c: Context): int {
+    let copy = c;
+    let v = 0;
+    do unsafe { __c__("v = copy.userBox2.fingerprint;"); };
+    return v;
+}
+
+fn held(): int {
+    return heldOf(context);
+}
+
+fn setHeld(n: int) {
+    let c = context;
+    do unsafe { __c__("c.userBox2.fingerprint = n;"); };
+    context = c;
+}
+
+fn priority(): int {
+    return task._priorityFor(task.SpawnOptions {});
+}
+
+// Every ready task runs, and what those make ready.
+fn settle() {
+    for (let i = 0; i < 5; i++) {
+        sys.yield();
+    }
+}
+
+fn runAll(queue: mut rx.WatchQueue<str>) {
+    while true {
+        let next = queue.pop();
+        if next is none {
+            return;
+        }
+        next.job.run();
+    }
+}
+
+// The tags waiting in the queue, in order; runs their jobs.
+fn popTags(queue: mut rx.WatchQueue<str>): []str {
+    let tags: mut []str = [];
+    while true {
+        let next = queue.pop();
+        if next is none {
+            break;
+        }
+        tags.push(next.tag);
+        next.job.run();
+    }
+    return tags;
+}
+
+fn joined(log: []str): str {
+    let out = "";
+    for entry in log {
+        out = out + entry + ";";
+    }
+    return out;
+}
+
+fn testWritesRunNothing(state: mut Checks) {
+    let log: mut []str = [];
+    let queue: mut rx.WatchQueue<str> = rx.WatchQueue<str> {};
+    let a = rx.reactive<int>(0);
+    let h1 = rx.watchBySpawn(() => a, (v, old) => { log.push(f"spawn {v}"); });
+    let h2 = rx.watchByQueue(queue, "q", () => a, (v, old) => { log.push(f"queue {v}"); });
+
+    let m = sys.Mutex();
+    m.lock(() => {
+        a := 1;
+        log.push("in lock");
+    });
+    state.check("lock: the write returned without a callback", joined(log) == "in lock;");
+    settle();
+    state.check("lock: the spawn watcher's task ran after, the queued job did not", joined(log) == "in lock;spawn 1;");
+    runAll(queue);
+    state.check("lock: the queue's owner runs the job", joined(log) == "in lock;spawn 1;queue 1;");
+
+    log.clear();
+    let c = rx.computed(() => {
+        a := 2;
+        log.push("in computed");
+        return 0;
+    });
+    let z = rx.get(c);
+    state.check("computed: the write returned without a callback", joined(log) == "in computed;");
+    settle();
+    runAll(queue);
+    state.check("computed: both ran afterwards", joined(log) == "in computed;spawn 2;queue 2;");
+
+    log.clear();
+    sys.limitSuspensions({ count: 0 }, () => {
+        a := 3;
+        log.push("in limit");
+    });
+    state.check("limitSuspensions: the write returned without a callback", joined(log) == "in limit;");
+    settle();
+    runAll(queue);
+    state.check("limitSuspensions: both ran afterwards", joined(log) == "in limit;spawn 3;queue 3;");
+
+    // Coalescing: any number of writes before a job begins give that one job.
+    log.clear();
+    a := 4;
+    a := 5;
+    a := 6;
+    settle();
+    let tags = popTags(queue);
+    state.check("coalescing: one spawned job and one queued job", joined(log) == "spawn 6;queue 6;" && joined(tags) == "q;");
+    h1.stop();
+    h2.stop();
+}
+
+fn testQueueOrder(state: mut Checks) {
+    let queue: mut rx.WatchQueue<str> = rx.WatchQueue<str> {};
+    let x = rx.reactive<int>(0);
+    let y = rx.reactive<int>(0);
+    let h1 = rx.watchByQueue(queue, "x1", () => x, (v, old) => {});
+    let h2 = rx.watchByQueue(queue, "y", () => y, (v, old) => {});
+    let h3 = rx.watchByQueue(queue, "x2", () => x, (v, old) => {});
+    state.check("order: an empty queue pops none", queue.isEmpty() && queue.pop() is none);
+    y := 1;
+    x := 1;
+    y := 2;
+    let tags = popTags(queue);
+    // Watchers one write reaches have no order among themselves.
+    state.check("order: oldest write first, each watcher once",
+        tags.length == 3 && tags[0] == "y" && ((tags[1] == "x1" && tags[2] == "x2") || (tags[1] == "x2" && tags[2] == "x1")));
+    // Taken out and run, each is queued again by the next write that reaches it.
+    x := 2;
+    state.check("order: queued again after its job ran", popTags(queue).length == 2);
+
+    let untagged: mut rx.WatchQueue<none> = rx.WatchQueue<none> {};
+    let seen: mut ref Box<int> = { value: 0 };
+    let h4 = rx.watchByQueue(untagged, none, () => y, (v, old) => { seen.value = v; });
+    y := 3;
+    if let next = untagged.pop() {
+        next.job.run();
+    }
+    state.check("order: a queue whose watchers need no tag", seen.value == 3 && untagged.isEmpty());
+    h4.stop();
+    h1.stop();
+    h2.stop();
+    h3.stop();
+}
+
+fn testWriteDuringJob(state: mut Checks) {
+    let queue: mut rx.WatchQueue<str> = rx.WatchQueue<str> {};
+    let z = rx.reactive<int>(0);
+    let log: mut []str = [];
+    let depth: mut ref Box<int> = { value: 0 };
+    let h = rx.watchByQueue(queue, "z", () => z, (v, old) => {
+        depth.value++;
+        if v == 1 {
+            z := 2;
+        }
+        log.push(f"{v}@{depth.value}");
+        depth.value--;
+    });
+    z := 1;
+    if let next = queue.pop() {
+        next.job.run();
+    }
+    state.check("own write: queued again, not run inside", joined(log) == "1@1;" && !queue.isEmpty());
+    runAll(queue);
+    state.check("own write: the further job sees it", joined(log) == "1@1;2@1;" && queue.isEmpty());
+
+    // Popped but not yet run: the watcher stays out of the queue until its job ran.
+    log.clear();
+    z := 3;
+    let held = queue.pop();
+    z := 4;
+    state.check("popped: not queued again before the job ran", queue.isEmpty());
+    if held is not none {
+        held.job.run();
+        held.job.run();
+    }
+    state.check("popped: the job sees the latest value, running it again does nothing", joined(log) == "4@1;");
+    h.stop();
+
+    // The same for a spawn watcher.
+    let w = rx.reactive<int>(0);
+    let spawnLog: mut []str = [];
+    let h2 = rx.watchBySpawn(() => w, (v, old) => {
+        depth.value++;
+        if v == 1 {
+            w := 2;
+        }
+        spawnLog.push(f"{v}@{depth.value}");
+        depth.value--;
+    });
+    w := 1;
+    settle();
+    state.check("own write: a spawn watcher gets a further job, never a recursion", joined(spawnLog) == "1@1;2@1;");
+    h2.stop();
+}
+
+fn testStopAndPause(state: mut Checks) {
+    let queue: mut rx.WatchQueue<str> = rx.WatchQueue<str> {};
+    let a = rx.reactive<int>(0);
+    let log: mut []str = [];
+
+    // Stop while owed.
+    let q1 = rx.watchByQueue(queue, "s", () => a, (v, old) => { log.push(f"q1 {v}"); });
+    let s1 = rx.watchBySpawn(() => a, (v, old) => { log.push(f"s1 {v}"); });
+    a := 1;
+    q1.stop();
+    s1.stop();
+    state.check("stop: the queued watcher left the queue", queue.isEmpty());
+    settle();
+    state.check("stop: a spawned job calls nothing", joined(log) == "");
+
+    // Stopped after the job was taken out.
+    let q2 = rx.watchByQueue(queue, "s", () => a, (v, old) => { log.push(f"q2 {v}"); });
+    a := 2;
+    let taken = queue.pop();
+    q2.stop();
+    if taken is not none {
+        taken.job.run();
+    }
+    state.check("stop: a popped job calls nothing", joined(log) == "");
+
+    // Pause while owed, queue.
+    let q3 = rx.watchByQueue(queue, "p", () => a, (v, old) => { log.push(f"q3 {v}"); });
+    a := 3;
+    q3.pause();
+    state.check("pause: the queued watcher left the queue", queue.isEmpty());
+    a := 4;
+    a := 5;
+    state.check("pause: a write queues nothing", queue.isEmpty());
+    q3.resume();
+    q3.resume();
+    state.check("resume: one job for the writes", popTags(queue).length == 1 && joined(log) == "q3 5;");
+    q3.pause();
+    q3.resume();
+    state.check("resume: nothing pending, nothing queued", queue.isEmpty());
+    q3.stop();
+
+    // Pause while owed, spawn: the task exists already and finds the pause.
+    log.clear();
+    let s2 = rx.watchBySpawn(() => a, (v, old) => { log.push(f"s2 {v}"); });
+    a := 6;
+    s2.pause();
+    settle();
+    state.check("pause: a spawned job calls nothing", joined(log) == "");
+    a := 7;
+    settle();
+    state.check("pause: a write spawns nothing", joined(log) == "");
+    s2.resume();
+    state.check("resume: runs no callback itself", joined(log) == "");
+    settle();
+    state.check("resume: one job", joined(log) == "s2 7;");
+    s2.stop();
+
+    // Resumed again before the spawned task ran: that task does the job.
+    log.clear();
+    let s3 = rx.watchBySpawn(() => a, (v, old) => { log.push(f"s3 {v}"); });
+    a := 8;
+    s3.pause();
+    s3.resume();
+    settle();
+    state.check("resume before the job began: one job", joined(log) == "s3 8;");
+    s3.stop();
+}
+
+fn testRegisteringContext(state: mut Checks) {
+    let a = rx.reactive<int>(0);
+    let log: mut []str = [];
+    let registrar = task.spawn(() => {
+        context.clone(() => {
+            setHeld(40);
+            let h = rx.watchBySpawn(() => a, (v, old) => { log.push(f"{held()} {priority()}"); });
+        });
+    }, { priority: 100 });
+    let r = registrar.join();
+    let low = task.spawn(() => { log.push("standard"); });
+    context.clone(() => {
+        setHeld(50);
+        a := 1;
+    });
+    state.check("spawn: nothing ran in the write", joined(log) == "");
+    settle();
+    // Priority 100 runs before the standard task spawned before the write.
+    state.check("spawn: the registering code's context settings and priority", joined(log) == "40 100;standard;");
+}
+
+fn testNoOverlap(state: mut Checks) {
+    let s = rx.reactive<int>(0);
+    let gate = sys.Flag();
+    let log: mut []str = [];
+    let active: mut ref Box<int> = { value: 0 };
+    let h = rx.watchBySpawn(() => s, (v, old) => {
+        active.value++;
+        log.push(f"start {v} {active.value}");
+        gate.wait();
+        active.value--;
+        log.push(f"end {v}");
+    });
+    s := 1;
+    settle();
+    s := 2;
+    s := 3;
+    settle();
+    state.check("suspending callback: the next job waits", joined(log) == "start 1 1;");
+    gate.set();
+    settle();
+    state.check("suspending callback: then exactly one further job", joined(log) == "start 1 1;end 1;start 3 1;end 3;");
+    h.stop();
+
+    // The immediate callback counts as a running job.
+    log.clear();
+    let gate2 = sys.Flag();
+    let t = rx.reactive<int>(0);
+    let registrar = task.spawn(() => {
+        let h2 = rx.watchBySpawn(() => t, (v, old) => {
+            active.value++;
+            log.push(f"start {v} {active.value}");
+            gate2.wait();
+            active.value--;
+        }, { immediate: true });
+    });
+    settle();
+    t := 1;
+    settle();
+    state.check("suspending immediate callback: no job beside it", joined(log) == "start 0 1;");
+    gate2.set();
+    settle();
+    state.check("suspending immediate callback: its job follows", joined(log) == "start 0 1;start 1 1;");
+
+    // `once` fires once, also when a write arrives while it runs.
+    log.clear();
+    let gate3 = sys.Flag();
+    let u = rx.reactive<int>(0);
+    let h3 = rx.watchBySpawn(() => u, (v, old) => {
+        log.push(f"once {v}");
+        gate3.wait();
+    }, { once: true });
+    u := 1;
+    settle();
+    u := 2;
+    gate3.set();
+    settle();
+    state.check("once: a write during its callback gives no second call", joined(log) == "once 1;");
+}
+
+fn testAllocationLimit(state: mut Checks) {
+    let a = rx.reactive<int>(0);
+    let other = rx.reactive<int>(0);
+    let log: mut []str = [];
+    let h1 = rx.watchBySpawn(() => a, (v, old) => { log.push(f"one {v}"); });
+    let h2 = rx.watchBySpawn(() => a, (v, old) => { log.push(f"two {v}"); });
+
+    let first = attempt {
+        sys.limitAllocations({ count: 0 }, () => { a := 1; });
+        "returned"
+    } recover e { "panicked" };
+    state.check("allocation limit: making the job task panics in the write", first == "panicked");
+    state.check("allocation limit: nothing ran", log.length == 0);
+    settle();
+    state.check("allocation limit: the thread's next turn makes both, once", log.length == 2 && log.contains("one 1") && log.contains("two 1"));
+
+    // Every point at which the limit can strike: before the first task, between
+    // the two, not at all.
+    let once = true;
+    let returned = false;
+    for (let count = 0; count < 12 && !returned; count++) {
+        log.clear();
+        let value = count + 2;
+        let outcome = attempt {
+            sys.limitAllocations({ count: count }, () => { a := value; });
+            "returned"
+        } recover e { "panicked" };
+        // A write elsewhere makes the tasks the panic left out.
+        other := value;
+        settle();
+        returned = outcome == "returned";
+        once = once && log.length == 2 && log.contains(f"one {value}") && log.contains(f"two {value}");
+    }
+    state.check("allocation limit: at whichever allocation it strikes, both jobs run exactly once", once);
+    state.check("allocation limit: with enough allocations the write returns", returned);
+    h1.stop();
+    h2.stop();
+
+    // A steady-state write with a queue watcher allocates nothing.
+    let queue: mut rx.WatchQueue<str> = rx.WatchQueue<str> {};
+    let b = rx.reactive<int>(0);
+    let doubled = rx.computed(() => b * 2);
+    let seen: mut ref Box<int> = { value: 0 };
+    let h3 = rx.watchByQueue(queue, "a", () => doubled, (v, old) => { seen.value = v; });
+    b := 1;
+    runAll(queue);
+    sys.limitAllocations({ count: 0 }, () => {
+        b := 2;
+        let next = queue.pop();
+    });
+    state.check("steady state: write and pop allocate nothing", queue.isEmpty());
+    b := 3;
+    state.check("steady state: the popped job was never run, so nothing is queued", queue.isEmpty());
+}
+
+fn testUntrackedImmediate(state: mut Checks) {
+    let queue: mut rx.WatchQueue<str> = rx.WatchQueue<str> {};
+    let k = rx.reactive<int>(0);
+    let other = rx.reactive<int>(0);
+    let outer = rx.computed(() => {
+        let h = rx.watchByQueue(queue, "k", () => k, (v, old) => { let peek = other + 0; }, { immediate: true });
+        return 0;
+    });
+    let z = rx.get(outer);
+    other := 1;
+    state.check("immediate: the callback's reads are not the enclosing computed's", !rx.isDirty(outer));
+}
+
+fn testOtherThread(state: mut Checks) {
+    let t = thread.spawn(() => {
+        let queue: mut rx.WatchQueue<str> = rx.WatchQueue<str> {};
+        let a = rx.reactive<int>(0);
+        let log: mut []str = [];
+        let h1 = rx.watchBySpawn(() => a, (v, old) => { log.push(f"spawn {v}"); });
+        let h2 = rx.watchByQueue(queue, "q", () => a, (v, old) => { log.push(f"queue {v}"); });
+        a := 1;
+        settle();
+        runAll(queue);
+        return joined(log);
+    });
+    let r = t.join();
+    let ran = "";
+    if r is str {
+        ran = r;
+    }
+    state.check("another thread: its own watchers", ran == "spawn 1;queue 1;");
+}
+
+fn main(): int {
+    let state = Checks {};
+    testWritesRunNothing(state);
+    testQueueOrder(state);
+    testWriteDuringJob(state);
+    testStopAndPause(state);
+    testRegisteringContext(state);
+    testNoOverlap(state);
+    testAllocationLimit(state);
+    testUntrackedImmediate(state);
+    testOtherThread(state);
+    if state.failures > 0 {
+        fmt.println(f"{state.failures} of {state.checks} checks FAILED");
+        return 1;
+    }
+    fmt.println(f"all {state.checks} checks passed");
+    return 0;
+}
+""",
+            "all 45 checks passed");
+
+        // A watcher job that is owed keeps the thread alive, also the one a
+        // panic left without its task.
+        s.run(
+            "rx watchers: main returns with watcher jobs pending",
+            """
+fn main(): int {
+    let a = rx.reactive<int>(0);
+    let b = rx.reactive<int>(0);
+    let h1 = rx.watchBySpawn(() => a, (v, old) => { fmt.println(f"a {v}"); });
+    let h2 = rx.watchBySpawn(() => b, (v, old) => { fmt.println(f"b {v}"); });
+    a := 1;
+    sys.yield();
+    attempt {
+        sys.limitAllocations({ count: 0 }, () => { b := 1; });
+    } recover e {
+        fmt.println("panicked");
+    };
+    fmt.println("end of main");
+    return 0;
+}
+""",
+            "a 1\npanicked\nend of main\nb 1");
+    }
+}

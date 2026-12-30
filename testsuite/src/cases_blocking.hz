@@ -1,0 +1,983 @@
+// ============================================================================
+// Blocking calls (docs/async-decisions.md S6-9): the two primitives and what
+// waits. hzstd_task_run_blocking runs a C function on libuv's thread pool
+// while the calling task is suspended, and hzstd_completion_t suspends a task
+// until any thread signals it. Waits of unbounded length (a child process,
+// stdin from a pipe, socket or terminal) hold no thread: they are handles of
+// the task's loop, so no other task of the thread stops meanwhile. A case that
+// needs a child runs its own binary with a mode argument. Linux only where the
+// case raises or sleeps in POSIX terms.
+// ============================================================================
+
+namespace cases_blocking {
+
+    // Shared by every case: the command line, and a ticker task that counts
+    // how often it ran while the calling task waited.
+    fn prelude(): str {
+        return """
+fn arguments(): []str {
+    return attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
+}
+
+// A task that yields in a loop until `stop` is set, counting its turns in
+// `ticks`: if the thread were blocked it would count none.
+fn ticker(ticks: mut []int, stop: sys.Flag): Future<int> {
+    return task.spawn(() => {
+        while !stop.isSet() {
+            ticks.push(1);
+            sys.yield();
+        }
+        return 0;
+    });
+}
+
+fn describe(result: Result<none, int>): str {
+    if result {
+        return "ok";
+    }
+    return f"err {result}";
+}
+
+fn text(r: process.RunCapturedResult): str {
+    return attempt { r.stdoutText()?! } else { sys.panic("the child wrote text") };
+}
+""";
+    }
+
+    export fn register(s: mut testsuite.Suite) {
+
+        // The child sleeps 200 ms, then prints: while the parent's task waits
+        // in runCaptured another task on the same thread keeps running, and
+        // the captured output and the exit code are exact.
+        s.run(
+            "blocking: runCaptured on a sleeping child leaves the other tasks of the thread running",
+            prelude() + """
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "child" {
+        time.sleep(0.2);
+        fmt.println("child output");
+        return 4;
+    }
+    let ticks: mut []int = [];
+    let stop = sys.Flag();
+    let t = ticker(ticks, stop);
+    let r = process.runCaptured(args[0], ["child"]);
+    let during = ticks.length;
+    stop.set();
+    let joined = t.join();
+    fmt.println(f"{r.exitCode} {text(r).length} {text(r)} ticked {during > 50}");
+    return 0;
+}
+""",
+            "4 13 child output\n ticked true");
+
+        // process.run and Process.join: exit codes exact, other tasks run.
+        s.run(
+            "blocking: process.run and Process.join leave the other tasks running, exit codes exact",
+            prelude() + """
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "three" {
+        time.sleep(0.15);
+        return 3;
+    }
+    if args.length > 1 && args[1] == "five" {
+        time.sleep(0.15);
+        return 5;
+    }
+    let ticks: mut []int = [];
+    let stop = sys.Flag();
+    let t = ticker(ticks, stop);
+    let ran = process.run(args[0], ["three"], { inherit_stdio: false });
+    let afterRun = ticks.length;
+    let runShown = describe(ran);
+    let spawned = process.spawn(args[0], ["five"]);
+    let code = -1;
+    let afterJoinStart = ticks.length;
+    if let p = spawned {
+        code = p.join();
+    }
+    let afterJoin = ticks.length;
+    stop.set();
+    let joined = t.join();
+    fmt.println(f"run {runShown} ticked {afterRun > 50}, join {code} ticked {afterJoin - afterJoinStart > 50}");
+    return 0;
+}
+""",
+            "run err 3 ticked true, join 5 ticked true");
+
+        // A background task is killed at thread end while its pool work still
+        // runs (the child sleeps): the record is abandoned, the thread ends
+        // once the work is done, nothing crashes and nothing of the killed
+        // task runs again. A later run on the main thread still works.
+        s.run(
+            "blocking: a task killed while its blocking work runs leaves the process healthy",
+            prelude() + """
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "slow" {
+        time.sleep(0.4);
+        fmt.println("late");
+        return 0;
+    }
+    if args.length > 1 && args[1] == "quick" {
+        fmt.println("quick");
+        return 0;
+    }
+    let exe = args[0];
+    let t = thread.spawn(() => {
+        let bg = task.spawn(() => {
+            let r = process.runCaptured(exe, ["slow"]);
+            fmt.println("never");
+            return 0;
+        }, { background: true });
+        time.sleep(0.05);
+        fmt.println("thread main returns");
+        return 0;
+    });
+    let r1 = t.join();
+    fmt.println("joined");
+    let later = process.runCaptured(args[0], ["quick"]);
+    fmt.println(f"later {later.exitCode} {text(later)}");
+    return 0;
+}
+""",
+            "thread main returns\njoined\nlater 0 quick");
+
+        // The same for a Process.join that is killed.
+        s.run(
+            "blocking: a task killed inside Process.join leaves the process healthy",
+            prelude() + """
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "slow" {
+        time.sleep(0.4);
+        return 0;
+    }
+    if args.length > 1 && args[1] == "quick" {
+        fmt.println("quick");
+        return 0;
+    }
+    let exe = args[0];
+    let t = thread.spawn(() => {
+        let bg = task.spawn(() => {
+            let spawned = process.spawn(exe, ["slow"]);
+            if let p = spawned {
+                let code = p.join();
+                fmt.println("never");
+            }
+            return 0;
+        }, { background: true });
+        time.sleep(0.05);
+        fmt.println("thread main returns");
+        return 0;
+    });
+    let r1 = t.join();
+    fmt.println("joined");
+    let later = process.runCaptured(args[0], ["quick"]);
+    fmt.println(f"later {later.exitCode} {text(later)}");
+    return 0;
+}
+""",
+            "thread main returns\njoined\nlater 0 quick");
+
+        // A completion signalled from a plain C thread (not made by Haze)
+        // after 50 ms while a task waits on it: the other tasks run meanwhile;
+        // one signalled before the wait returns at once.
+        s.run(
+            "blocking: a completion signalled from a C thread wakes the waiting task, others run meanwhile",
+            prelude() + """
+__c__("#include <pthread.h>\n#include <unistd.h>\nstatic void *signal_later(void *c) { usleep(50000); hzstd_completion_signal((hzstd_completion_t *)c); hzstd_completion_release((hzstd_completion_t *)c); return 0; }\nstatic void *make_completion(void) { return hzstd_completion_new(); }\nstatic void signal_from_thread(void *c) { pthread_t t; pthread_create(&t, 0, signal_later, c); pthread_detach(t); }\nstatic void signal_now(void *c) { hzstd_completion_signal((hzstd_completion_t *)c); hzstd_completion_release((hzstd_completion_t *)c); }\nstatic void wait_on(hzstd_context_t *ctx, void *c) { hzstd_completion_wait(ctx, (hzstd_completion_t *)c); hzstd_completion_release((hzstd_completion_t *)c); }");
+extern C fn make_completion(): cptr :: final;
+extern C fn signal_from_thread(c: cptr): void :: final;
+extern C fn signal_now(c: cptr): void :: final;
+extern C fn wait_on(c: cptr): void :: final, context;
+
+fn main(): int {
+    let ticks: mut []int = [];
+    let stop = sys.Flag();
+    let t = ticker(ticks, stop);
+    let started = time.now();
+    let c = make_completion();
+    signal_from_thread(c);
+    wait_on(c);
+    let waited = time.now() - started;
+    let during = ticks.length;
+    let early = make_completion();
+    signal_now(early);
+    let beforeEarly = time.now();
+    wait_on(early);
+    let early_took = time.now() - beforeEarly;
+    stop.set();
+    let joined = t.join();
+    fmt.println(f"waited at least 40 ms: {waited >= 0.04}, ticked {during > 20}, signalled earlier returned at once: {early_took < 0.02}");
+    return 0;
+}
+""",
+            "waited at least 40 ms: true, ticked true, signalled earlier returned at once: true");
+        s.onlyOn(sys.Platform.Linux, "the signalling thread is a POSIX thread");
+
+        // The second signal of a completion traps (an internal invariant), on
+        // whichever thread it comes: the child dies by the trap.
+        s.run(
+            "blocking: a second signal of a completion traps",
+            prelude() + """
+__c__("static void *make_completion(void) { return hzstd_completion_new(); }\nstatic void signal_twice(void *c) { hzstd_completion_signal((hzstd_completion_t *)c); hzstd_completion_signal((hzstd_completion_t *)c); }");
+extern C fn make_completion(): cptr :: final;
+extern C fn signal_twice(c: cptr): void :: final;
+
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "child" {
+        let c = make_completion();
+        signal_twice(c);
+        fmt.println("not reached");
+        return 0;
+    }
+    let r = process.runCaptured(args[0], ["child"]);
+    let err = attempt { r.stderrText({ replaceInvalid: true })?! } else { sys.panic("a lossy decode never fails") };
+    fmt.println(f"{r.exitCode} {text(r).length} {err.contains("signalled twice")}");
+    return 0;
+}
+""",
+            "-1 0 true");
+        s.onlyOn(sys.Platform.Linux, "the exit code of a trap is the signal's");
+
+        // stdin: the child reads what the parent writes after a pause, while its
+        // other task keeps running.
+        s.run(
+            "blocking: stdin reads leave the other tasks running, the text exact",
+            prelude() + """
+fn show(value: Result<str | none, TextError>): str {
+    let line = attempt { value?! } else { sys.panic("the line is not UTF-8 text") };
+    if let l = line {
+        return f"'{l}'";
+    }
+    return "none";
+}
+
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "child" {
+        let ticks: mut []int = [];
+        let stop = sys.Flag();
+        let t = ticker(ticks, stop);
+        let input = sys.stdin();
+        let first = show(input.readLineText());
+        let during = ticks.length;
+        let raw = input.readBinary(5);
+        let rest = show(input.readLineText());
+        let end = show(input.readLineText());
+        stop.set();
+        let joined = t.join();
+        fmt.println(f"{first} {raw.length} {rest} {end} ticked {during > 20}");
+        return 0;
+    }
+    let spawned = process.spawn(args[0], ["child"]);
+    if let p = spawned {
+        time.sleep(0.15);
+        p.writeStdinText("hello\\nworld, and more\\n");
+        p.closeStdin();
+        let out = "";
+        while !p.stdoutEnded() {
+            let read = p.readStdoutText();
+            if !read {
+                break;
+            }
+            let piece: str = read;
+            out = out + piece;
+            time.sleep(0.005);
+        }
+        let code = p.join();
+        fmt.println(f"{code} {out}");
+    }
+    return 0;
+}
+""",
+            "0 'hello' 5 ', and more' none ticked true");
+
+        // Twelve tasks wait on children that run for a second. Waiting holds no
+        // thread: file work and a call on the thread pool (four threads) both
+        // finish long before the first child.
+        s.run(
+            "blocking: twelve waits on children leave the thread pool free",
+            prelude() + """
+__c__("static void pool_nothing(void *arg) { (void)arg; }\\nstatic void run_on_pool(hzstd_context_t *ctx) { int x = 0; hzstd_blocking_finish(ctx, hzstd_task_run_blocking(ctx, pool_nothing, NULL, &x, sizeof(x))); }");
+extern C fn run_on_pool(): void :: final, context;
+
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "child" {
+        time.sleep(1.0);
+        fmt.println("done");
+        return 0;
+    }
+    let exe = args[0];
+    let finished: mut []int = [];
+    let waits: mut []Future<int> = [];
+    for (let i = 0; i < 12; i++) {
+        waits.push(task.spawn(() => {
+            let r = process.runCaptured(exe, ["child"]);
+            finished.push(r.exitCode + text(r).length);
+            return 0;
+        }));
+    }
+    sys.yield();
+    let path = exe + ".work";
+    fs.writeText(path, "work");
+    let back = attempt { fs.readText(path)?! } else { sys.panic("the file was just written") };
+    run_on_pool();
+    let atWork = finished.length;
+    for wait in waits { let joined = wait.join(); }
+    let sum = 0;
+    for f in finished { sum += f; }
+    fmt.println(f"{back} with {atWork} children done, then {finished.length}, sum {sum}");
+    return 0;
+}
+""",
+            "work with 0 children done, then 12, sum 60");
+
+        // More than a pipe holds, on both streams at once.
+        s.run(
+            "blocking: runCaptured reads both streams of a talkative child to their ends",
+            prelude() + """
+__c__("#include <stdio.h>\\nstatic void write_both(void) { char line[1000]; for (int i = 0; i < 999; i++) { line[i] = 'x'; } line[999] = '\\\\n'; for (int i = 0; i < 400; i++) { fwrite(line, 1, 1000, stdout); fflush(stdout); fwrite(line, 1, 1000, stderr); fflush(stderr); } }");
+
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "child" {
+        do unsafe { __c__("write_both();"); };
+        return 5;
+    }
+    let r = process.runCaptured(args[0], ["child"]);
+    let dropped = process.run(args[0], ["child"], { inherit_stdio: false });
+    fmt.println(f"{r.exitCode} {r.stdoutBinary().length} {r.stderrBinary().length} {describe(dropped)}");
+    return 0;
+}
+""",
+            "5 400000 400000 err 5");
+
+        // Exit codes and death by signal through every way of running a child;
+        // a task that polls isAlive without ever suspending sees the exit.
+        s.run(
+            "blocking: exit codes, death by signal, kill, and polling without suspending",
+            prelude() + """
+__c__("#include <signal.h>\\nstatic void die(void) { raise(SIGKILL); }");
+
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "seven" {
+        return 7;
+    }
+    if args.length > 1 && args[1] == "killed" {
+        do unsafe { __c__("die();"); };
+    }
+    if args.length > 1 && args[1] == "wait" {
+        time.sleep(30.0);
+        return 0;
+    }
+    let exe = args[0];
+    let seven = process.runCaptured(exe, ["seven"]).exitCode;
+    let killed = process.runCaptured(exe, ["killed"]).exitCode;
+    let ran = describe(process.run(exe, ["killed"]));
+    let joined = 0;
+    if let p = process.spawn(exe, ["killed"]) {
+        joined = p.join();
+    }
+    let alive = false;
+    let stopped = 0;
+    if let p = process.spawn(exe, ["wait"]) {
+        alive = p.isAlive();
+        p.kill();
+        stopped = p.join();
+    }
+    let polled = 0;
+    let after = true;
+    if let p = process.spawn(exe, ["seven"]) {
+        while p.isAlive() {}
+        after = p.isAlive();
+        p.kill();
+        polled = p.join();
+    }
+    fmt.println(f"{seven} {killed} {ran} {joined} {alive} {stopped} {after} {polled}");
+    return 0;
+}
+""",
+            "7 -1 err -1 -1 true -1 false 7");
+        s.onlyOn(sys.Platform.Linux, "the child raises a POSIX signal at itself");
+
+        // What the program is looked for, started with and refused for.
+        s.run(
+            "blocking: missing and refused programs, PATH, environment and working directory",
+            prelude() + """
+fn show(r: process.RunCapturedResult): str {
+    let out = attempt { r.stdoutText()?! } else { sys.panic("text") };
+    let err = attempt { r.stderrText()?! } else { sys.panic("text") };
+    let all = out + err;
+    let shown = "";
+    for part in all.split("\\n") {
+        if part.length == 0 { continue; }
+        shown = shown + part;
+    }
+    return f"{r.exitCode} '{shown}'";
+}
+
+fn main(): int {
+    let missing = "haze-no-such-program";
+    fmt.println(describe(process.run(missing, [])));
+    fmt.println(show(process.runCaptured(missing, [])));
+    let spawned = process.spawn(missing, []);
+    if let p = spawned {
+        fmt.println("started");
+    } else {
+        fmt.println("not started");
+    }
+    fmt.println(show(process.runCaptured("sh", ["-c", "echo found"])));
+    fmt.println(show(process.runCaptured("env", [], { env: ["ONLY=1"] })));
+    fmt.println(show(process.runCaptured("pwd", [], { cwd: "/" })));
+    fmt.println(show(process.runCaptured("usr/bin/env", [], { cwd: "/", env: ["B=2"] })));
+    fmt.println(show(process.runCaptured("pwd", [], { cwd: "/haze/no/such/folder" })));
+    fmt.println(show(process.runCaptured("/etc/passwd", [])));
+    return 0;
+}
+""",
+            "err -1\n-1 'No such file or directory'\nnot started\n0 'found'\n0 'ONLY=1'\n0 '/'\n0 'B=2'\n-1 'No such file or directory'\n-1 'Permission denied'\n");
+        s.onlyOn(sys.Platform.Linux, "the programs and error texts are POSIX ones");
+
+        // A Process whose output nobody reads: the child waits in its write,
+        // as on a full pipe, and a reader that never suspends then gets all.
+        s.run(
+            "blocking: a Process holds a bounded amount of unread output, then hands out all of it",
+            prelude() + """
+__c__("#include <stdio.h>\\nstatic void write_much(void) { char line[1024]; for (int i = 0; i < 1023; i++) { line[i] = 'y'; } line[1023] = '\\\\n'; for (int i = 0; i < 4096; i++) { fwrite(line, 1, 1024, stdout); } fflush(stdout); }");
+
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "child" {
+        do unsafe { __c__("write_much();"); };
+        return 0;
+    }
+    if let p = process.spawn(args[0], ["child"]) {
+        time.sleep(0.5);
+        let waiting = p.isAlive();
+        let first = p.readStdoutBinary().length;
+        let total = first;
+        while !p.stdoutEnded() {
+            total += p.readStdoutBinary().length;
+        }
+        let code = p.join();
+        fmt.println(f"{waiting} {first < 2 * 1024 * 1024} {total} {code}");
+    }
+    return 0;
+}
+""",
+            "true true 4194304 0");
+
+        // A write the child is not ready for suspends the writing task only.
+        s.run(
+            "blocking: writing more than the pipe holds leaves the other tasks running",
+            prelude() + """
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "child" {
+        time.sleep(0.3);
+        let input = sys.stdin();
+        let total = 0;
+        while true {
+            let got = input.readBinary(100000);
+            if got.length == 0 { break; }
+            total += got.length;
+        }
+        fmt.println(f"{total}");
+        return 0;
+    }
+    if let p = process.spawn(args[0], ["child"]) {
+        let ticks: mut []int = [];
+        let stop = sys.Flag();
+        let t = ticker(ticks, stop);
+        let chunk = "0123456789";
+        for (let i = 0; i < 5; i++) { chunk = chunk + chunk + chunk + chunk; }
+        for (let i = 0; i < 2; i++) { chunk = chunk + chunk; }
+        let first = p.writeStdinText(chunk);
+        let second = p.writeStdinText(chunk);
+        let during = ticks.length;
+        stop.set();
+        let joined = t.join();
+        p.closeStdin();
+        let late = p.writeStdinText("more");
+        let out = "";
+        while !p.stdoutEnded() {
+            let read = p.readStdoutText();
+            if !read { break; }
+            let piece: str = read;
+            out = out + piece;
+            time.sleep(0.005);
+        }
+        let code = p.join();
+        fmt.println(f"{first} {second} {late} ticked {during > 50} read {out} {code}");
+    }
+    return 0;
+}
+""",
+            "true true false ticked true read 81920\n 0");
+
+        // Stdin from a file, a pipe (in pieces, and one whose writer is gone
+        // before the first read), /dev/null, a socket and a terminal: the same
+        // lines, an end that stays, and the stream never left non-blocking.
+        s.run(
+            "blocking: stdin from a file, a pipe, a socket, a terminal and at its end",
+            prelude() + """
+__c__("#include <fcntl.h>\\n#include <spawn.h>\\n#include <stdlib.h>\\n#include <sys/socket.h>\\n#include <sys/wait.h>\\n#include <unistd.h>\\nstatic int stdin_flags_blocking(void) { return (fcntl(0, F_GETFL) & O_NONBLOCK) == 0; }\\nstatic void run_reading(const char *exe, int from, int to, const char *bytes, int length) { posix_spawn_file_actions_t a; posix_spawn_file_actions_init(&a); posix_spawn_file_actions_adddup2(&a, from, 0); posix_spawn_file_actions_addclose(&a, to); char *argv[] = { (char *)exe, (char *)\\"lines\\", 0 }; extern char **environ; pid_t pid; if (posix_spawn(&pid, exe, &a, 0, argv, environ) != 0) { abort(); } close(from); if (write(to, bytes, length) != length) { abort(); } int status; socklen_t size = sizeof(socket); int type; if (getsockopt(to, SOL_SOCKET, SO_TYPE, &type, &size) == 0) { close(to); } waitpid(pid, &status, 0); posix_spawn_file_actions_destroy(&a); }\\nstatic void run_on_socket(const char *exe) { int sv[2]; if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) { abort(); } run_reading(exe, sv[1], sv[0], \\"a\\\\nbb\\\\n\\\\nlast\\", 10); }\\nstatic void run_on_terminal(const char *exe) { int master = posix_openpt(O_RDWR | O_NOCTTY); if (master < 0 || grantpt(master) != 0 || unlockpt(master) != 0) { abort(); } int slave = open(ptsname(master), O_RDWR | O_NOCTTY); run_reading(exe, slave, master, \\"a\\\\nbb\\\\n\\\\nlast\\\\004\\\\004\\", 12); close(master); }");
+
+fn blocking(): bool {
+    let answer = 0;
+    do unsafe { __c__("answer = stdin_flags_blocking();"); };
+    return answer == 1;
+}
+
+fn lines(): str {
+    let input = sys.stdin();
+    let out = "";
+    while true {
+        let read = attempt { input.readLineText()?! } else { sys.panic("the input is text") };
+        if let line = read {
+            out = out + f"'{line}' ";
+        } else {
+            break;
+        }
+    }
+    let again = input.readBinary(4).length;
+    return f"{out}{again} {blocking()}";
+}
+
+fn drain(p: mut process.Process): str {
+    let out = "";
+    while !p.stdoutEnded() {
+        let read = p.readStdoutText();
+        if !read { break; }
+        let piece: str = read;
+        out = out + piece;
+        time.sleep(0.005);
+    }
+    let code = p.join();
+    return out;
+}
+
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "lines" {
+        fmt.println(lines());
+        return 0;
+    }
+    if args.length > 1 && args[1] == "late" {
+        time.sleep(0.2);
+        fmt.println(lines());
+        return 0;
+    }
+    let exe = args[0];
+    let path = exe + ".input";
+    fs.writeText(path, "a\\nbb\\n\\nlast");
+    let fromFile = process.runCaptured("sh", ["-c", "exec \\"$0\\" lines < \\"$1\\"", exe, path]);
+    fmt.print(text(fromFile));
+    let fromNull = process.runCaptured("sh", ["-c", "exec \\"$0\\" lines < /dev/null", exe]);
+    fmt.print(text(fromNull));
+    if let p = process.spawn(exe, ["lines"]) {
+        p.writeStdinText("a\\nbb");
+        time.sleep(0.1);
+        p.writeStdinText("\\n\\nlast");
+        p.closeStdin();
+        fmt.print(drain(p));
+    }
+    if let p = process.spawn(exe, ["late"]) {
+        p.writeStdinText("a\\nbb\\n\\nlast");
+        p.closeStdin();
+        fmt.print(drain(p));
+    }
+    do unsafe { __c__("{ HZSTD_SCRATCH_CSTR(path_c, exe); run_on_socket(path_c); run_on_terminal(path_c); }"); };
+    return 0;
+}
+""",
+            "'a' 'bb' '' 'last' 0 true\n0 true\n'a' 'bb' '' 'last' 0 true\n'a' 'bb' '' 'last' 0 true\n'a' 'bb' '' 'last' 0 true\n'a' 'bb' '' 'last' 0 true\n");
+        s.onlyOn(sys.Platform.Linux, "the case builds sockets and terminals with POSIX calls");
+
+        // A read nobody feeds does not hold the program: sys.exit from another
+        // task, or a read on another thread, ends it at once.
+        s.run(
+            "blocking: a pending stdin read does not delay sys.exit",
+            prelude() + """
+fn ends(p: mut process.Process): str {
+    for (let i = 0; i < 500 && p.isAlive(); i++) { time.sleep(0.01); }
+    if p.isAlive() {
+        p.closeStdin();
+        let code = p.join();
+        return "hung";
+    }
+    return f"{p.join()}";
+}
+
+fn main(): int {
+    let args = arguments();
+    if args.length > 2 && args[1] == "child" {
+        if args[2] == "task" {
+            let reader = task.spawn(() => { let line = sys.stdin().readLineBinary(); return 0; });
+        } else {
+            let t = thread.spawn(() => { let line = sys.stdin().readLineBinary(); });
+        }
+        time.sleep(0.1);
+        sys.exit(3);
+    }
+    let out = "";
+    let modes: []str = ["task", "thread"];
+    for mode in modes {
+        if let p = process.spawn(args[0], ["child", mode]) {
+            out = out + ends(p) + " ";
+        }
+    }
+    fmt.println(out);
+    return 0;
+}
+""",
+            "3 3 ");
+
+        // A killed reader gives up its turn and loses nothing that comes later.
+        s.run(
+            "blocking: a task killed while it reads stdin leaves it readable",
+            prelude() + """
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "child" {
+        let t = thread.spawn(() => {
+            let first = task.spawn(() => { let line = sys.stdin().readLineBinary(); fmt.println("never"); return 0; }, { background: true });
+            let second = task.spawn(() => { let line = sys.stdin().readLineBinary(); fmt.println("never"); return 0; }, { background: true });
+            time.sleep(0.05);
+        });
+        let joined = t.join();
+        fmt.println("ready");
+        let read = attempt { sys.stdin().readLineText()?! } else { sys.panic("text") };
+        if let line = read {
+            fmt.println(f"got {line}");
+        }
+        return 0;
+    }
+    if let p = process.spawn(args[0], ["child"]) {
+        let out = "";
+        let sent = false;
+        let turns = 0;
+        while !p.stdoutEnded() {
+            let read = p.readStdoutText();
+            if !read { break; }
+            let piece: str = read;
+            out = out + piece;
+            turns++;
+            // Also after a second without "ready": a child that hangs still ends.
+            if !sent && (out.contains("ready") || turns > 200) {
+                sent = true;
+                p.writeStdinText("hello\\n");
+                p.closeStdin();
+            }
+            time.sleep(0.005);
+        }
+        let code = p.join();
+        fmt.println(f"{code} {out}");
+    }
+    return 0;
+}
+""",
+            "0 ready\ngot hello\n");
+
+        // A thread that ends does not wait for the children its killed tasks
+        // waited for, nor for one nobody joined, and ends none of them.
+        s.run(
+            "blocking: a thread's end leaves its children running and does not wait for them",
+            prelude() + """
+fn marks(base: str): str {
+    let out = "";
+    let names: []str = ["joined", "captured", "loose"];
+    for name in names {
+        let there = attempt { fs.exists(base + "." + name)?! } else { sys.panic("the folder is readable") };
+        out = out + f"{there} ";
+    }
+    return out;
+}
+
+fn main(): int {
+    let args = arguments();
+    if args.length > 2 && args[1] == "child" {
+        time.sleep(0.6);
+        fs.writeText(args[2], "done");
+        return 0;
+    }
+    let exe = args[0];
+    let names: []str = ["joined", "captured", "loose"];
+    for name in names {
+        if let removed = fs.removeFile(exe + "." + name) {}
+    }
+    let t = thread.spawn(() => {
+        let joiner = task.spawn(() => {
+            if let p = process.spawn(exe, ["child", exe + ".joined"]) {
+                let code = p.join();
+                fmt.println("never");
+            }
+            return 0;
+        }, { background: true });
+        let runner = task.spawn(() => {
+            let r = process.runCaptured(exe, ["child", exe + ".captured"]);
+            fmt.println("never");
+            return 0;
+        }, { background: true });
+        let loose = process.spawn(exe, ["child", exe + ".loose"]);
+        time.sleep(0.05);
+    });
+    let joined = t.join();
+    fmt.println(marks(exe));
+    time.sleep(1.5);
+    fmt.println(marks(exe));
+    return 0;
+}
+""",
+            "false false false \ntrue true true ");
+
+        // Several threads spawn and wait at once: every exit reaches its task.
+        s.run(
+            "blocking: many threads run children at the same time",
+            prelude() + """
+fn main(): int {
+    let args = arguments();
+    if args.length > 2 && args[1] == "child" {
+        return if_two(args[2]);
+    }
+    let exe = args[0];
+    let threads: mut []Future<int> = [];
+    for (let i = 0; i < 4; i++) {
+        threads.push(thread.spawn(() => {
+            let sum = 0;
+            for (let j = 0; j < 10; j++) {
+                sum += process.runCaptured(exe, ["child", "two"]).exitCode;
+                if let p = process.spawn(exe, ["child", "one"]) {
+                    sum += p.join();
+                }
+            }
+            return sum;
+        }));
+    }
+    let total = 0;
+    for t in threads {
+        total += attempt { t.join()?! } else { sys.panic("the thread ran") };
+    }
+    fmt.println(f"{total}");
+    return 0;
+}
+
+fn if_two(word: str): int {
+    if word == "two" {
+        return 2;
+    }
+    return 1;
+}
+""",
+            "120");
+
+        // A child that closed its stdin: a write returns false, the direct one,
+        // one that already waits and one whose end a poll finds, and SIGPIPE
+        // does not end the program. Its own output to a reader that is gone
+        // still does.
+        s.run(
+            "blocking: writing to a child that closed its stdin returns false",
+            prelude() + """
+fn big(): str {
+    let chunk = "0123456789";
+    for (let i = 0; i < 17; i++) { chunk = chunk + chunk; }
+    return chunk;
+}
+
+fn main(): int {
+    let args = arguments();
+    let exe = args[0];
+    let chunk = big();
+    let small = true;
+    let direct = true;
+    if let p = process.spawn("sh", ["-c", "exec <&-; sleep 1"]) {
+        time.sleep(0.3);
+        small = p.writeStdinText("small");
+        direct = p.writeStdinText(chunk);
+        p.join();
+    }
+    if args.length > 1 && args[1] == "after" {
+        for (let i = 0; i < 100000; i++) { fmt.println("filling the pipe"); }
+        return 0;
+    }
+    let waiting = true;
+    let ticked = false;
+    if let p = process.spawn("sh", ["-c", "sleep 0.3; exec <&-; sleep 1"]) {
+        let ticks: mut []int = [];
+        let stop = sys.Flag();
+        let t = ticker(ticks, stop);
+        waiting = p.writeStdinText(chunk);
+        ticked = ticks.length > 50;
+        stop.set();
+        let joined = t.join();
+        p.join();
+    }
+    let polled = true;
+    let code = -1;
+    if let p = process.spawn("sh", ["-c", "sleep 0.3; exec <&-; sleep 1"]) {
+        let child: mut process.Process = p;
+        let writer = task.spawn(() => {
+            return child.writeStdinText(chunk);
+        });
+        sys.yield();
+        while p.isAlive() {}
+        polled = attempt { writer.join()?! } else { sys.panic("the writer ran") };
+        code = p.join();
+    }
+    let own = process.runCaptured("env", ["--default-signal=PIPE", "sh", "-c", "{ \\"$0\\" after; echo $? >&2; } | head -c 1 > /dev/null", exe]);
+    let status = attempt { own.stderrText()?! } else { sys.panic("text") };
+    fmt.println(f"{small} {direct} {waiting} {ticked} {polled} {code}");
+    fmt.print(status);
+    return 0;
+}
+""",
+            "false false false true false 0\n141\n");
+        s.onlyOn(sys.Platform.Linux, "SIGPIPE is POSIX");
+
+        // What the program started with reaches its children: a signal it was
+        // started ignoring stays ignored in them, its startup signal mask is
+        // theirs, and the two signals Haze routes are not blocked in them.
+        s.run(
+            "blocking: children inherit ignored signals and the startup signal mask",
+            prelude() + """
+fn has(status: str, name: str, signal: int): bool {
+    do unsafe {
+        let answer = false;
+        __c__("{ HZSTD_SCRATCH_CSTR(s, status); HZSTD_SCRATCH_CSTR(n, name); const char *at = strstr(s, n); if (!at) { abort(); } answer = (strtoull(at + strlen(n), 0, 16) >> (signal - 1)) & 1; }");
+        return answer;
+    };
+}
+
+fn signals(status: str): str {
+    let hup = has(status, "SigIgn:", 1);
+    let usr1 = has(status, "SigBlk:", 10);
+    let interrupt = has(status, "SigBlk:", 2);
+    let terminate = has(status, "SigBlk:", 15);
+    return f"{hup} {usr1} {interrupt} {terminate}";
+}
+
+fn main(): int {
+    let args = arguments();
+    let exe = args[0];
+    if args.length > 1 && args[1] == "middle" {
+        fmt.println("captured: " + signals(text(process.runCaptured("cat", ["/proc/self/status"]))));
+        if let p = process.spawn("cat", ["/proc/self/status"]) {
+            let all = "";
+            while !p.stdoutEnded() {
+                if let read = p.readStdoutText() {
+                    let piece: str = read;
+                    all = all + piece;
+                }
+                time.sleep(0.005);
+            }
+            p.join();
+            fmt.println("spawned: " + signals(all));
+        }
+        return 0;
+    }
+    let middle = process.runCaptured("env", ["--default-signal", "--ignore-signal=HUP", "--block-signal=USR1", exe, "middle"]);
+    fmt.print(text(middle));
+    return 0;
+}
+""",
+            "captured: true true false false\nspawned: true true false false\n");
+        s.onlyOn(sys.Platform.Linux, "the case reads /proc and uses POSIX signals");
+
+        // The system (SIGCHLD ignored) or foreign C code may collect a child's
+        // exit before the runtime does: its code is then -1, and nothing hangs.
+        s.run(
+            "blocking: a child someone else reaped ends with -1",
+            prelude() + """
+__c__("#include <signal.h>\\n#include <unistd.h>");
+
+fn main(): int {
+    do unsafe { __c__("signal(SIGCHLD, SIG_IGN); alarm(30);"); };
+    let sum = 0;
+    for (let i = 0; i < 20; i++) {
+        if let p = process.spawn("true", []) {
+            sum += p.join();
+        }
+    }
+    let ran = describe(process.run("sh", ["-c", "exit 3"]));
+    let captured = process.runCaptured("echo", ["hi"]);
+    let out = text(captured);
+    fmt.println(f"{sum} {ran} {captured.exitCode}");
+    fmt.print(out);
+    return 0;
+}
+""",
+            "-20 err -1 -1\nhi\n");
+        s.onlyOn(sys.Platform.Linux, "the case ignores SIGCHLD");
+
+        // A program started with standard streams closed: the pipes to its
+        // children take none of their numbers, so each one still ends.
+        s.run(
+            "blocking: children work when the program's standard streams are closed",
+            prelude() + """
+__c__("#include <unistd.h>");
+
+fn main(): int {
+    let saved = 0;
+    do unsafe { __c__("alarm(30); saved = dup(1); close(0); close(1);"); };
+    let echoed = text(process.runCaptured("echo", ["from echo"]));
+    let through = "";
+    let code = -1;
+    if let p = process.spawn("cat", []) {
+        p.writeStdinText("through cat");
+        p.closeStdin();
+        while !p.stdoutEnded() {
+            if let read = p.readStdoutText() {
+                let piece: str = read;
+                through = through + piece;
+            }
+            time.sleep(0.005);
+        }
+        code = p.join();
+    }
+    do unsafe { __c__("dup2(saved, 1);"); };
+    fmt.print(echoed);
+    fmt.println(f"{through} {code}");
+    return 0;
+}
+""",
+            "from echo\nthrough cat 0\n");
+        s.onlyOn(sys.Platform.Linux, "the case closes POSIX file descriptors");
+
+        // Whatever a child needed is closed once it was waited for.
+        s.run(
+            "blocking: waiting for children leaves no file open",
+            prelude() + """
+__c__("#include <dirent.h>\\nstatic int open_files(void) { DIR *d = opendir(\\"/proc/self/fd\\"); if (!d) { abort(); } int n = 0; while (readdir(d)) { n++; } closedir(d); return n; }");
+extern C fn open_files(): i32 :: final;
+
+fn children(count: int) {
+    for (let i = 0; i < count; i++) {
+        process.run("true", []);
+        process.runCaptured("echo", ["x"]);
+        if let p = process.spawn("true", []) {
+            p.join();
+        }
+        let missing = process.spawn("/does/not/exist", []);
+    }
+}
+
+fn main(): int {
+    children(1);
+    let before = open_files();
+    children(20);
+    let after = open_files();
+    fmt.println(f"{after - before}");
+    return 0;
+}
+""",
+            "0");
+        s.onlyOn(sys.Platform.Linux, "the case counts /proc/self/fd");
+    }
+}

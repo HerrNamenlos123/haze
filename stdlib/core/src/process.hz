@@ -23,7 +23,7 @@ namespace process {
                         envp: []str, // empty → inherit
                         cwd: str, // empty → use current working directory
                         inherit_stdio: bool,
-                        out: hzstd_process_result_t): int :: final;
+                        out: hzstd_process_result_t): int :: final, context;
 
   export ref struct Options {
     env: []str = [];
@@ -31,6 +31,14 @@ namespace process {
     inherit_stdio: bool = true;
   }
 
+  // Runs `exe` with `args` to its end: the calling task is suspended meanwhile,
+  // other tasks of the thread run. An `exe` without a slash is looked for in
+  // PATH. By default the child shares this program's stdin, stdout and stderr;
+  // with `inherit_stdio: false` its output is read and dropped. Err holds the
+  // exit code, -1 when the program could not be started or a signal ended it.
+  // A task killed while it waits leaves the child running. Meant for a program
+  // whose result is only its exit code; runCaptured() gives its output, spawn()
+  // lets this one go on beside it.
   export fn run(exe: str, args: []str, options: Options = {}): Result<none, int> {
     // TODO: The c function expects env variables like ["CC=asdf", "CXX=asdfasdf"]. The stdlib API
     // should have an interface like env: { CC: "asdf", CXX: "asdfasdf" }. Need to find a way
@@ -82,9 +90,12 @@ namespace process {
     }
   }
 
-  // Like run(), but always pipes stdio and returns the captured stdout/stderr
-  // instead of discarding them, regardless of exit code. Both streams are
-  // read while the child runs, until both end.
+  // Like run(), but always pipes stdout and stderr and returns them instead of
+  // discarding them, regardless of exit code. Both streams are read while the
+  // child runs, until both end: a process the child left behind that still
+  // holds one keeps the call waiting. The child's stdin is this program's
+  // (on Windows it has none). A program that could not be started gives exit
+  // code -1 with the reason on stderr.
   export fn runCaptured(exe: str, args: []str, options: Options = {}): RunCapturedResult {
     let cwd = "";
     let userCwd = options.cwd;
@@ -114,7 +125,7 @@ namespace process {
   extern C noemit fn hzstd_process_spawn(exe: str,
                         argv: []str,
                         envp: []str, // empty → inherit
-                        cwd: str): hzstd_process_spawn_result_t :: final; // empty → use current working directory
+                        cwd: str): hzstd_process_spawn_result_t :: final, context; // empty → use current working directory
 
   extern C noemit struct hzstd_process_output_t {
     data: cptr;
@@ -124,12 +135,11 @@ namespace process {
 
   extern C noemit fn hzstd_process_read_stdout(handle: cptr): hzstd_process_output_t :: final;
   extern C noemit fn hzstd_process_read_stderr(handle: cptr): hzstd_process_output_t :: final;
-  extern C noemit fn hzstd_process_write_stdin(handle: cptr, data: cptr, length: int): bool :: final;
+  extern C noemit fn hzstd_process_write_stdin(handle: cptr, data: cptr, length: int): bool :: final, context;
   extern C noemit fn hzstd_process_close_stdin(handle: cptr) :: final;
   extern C noemit fn hzstd_process_is_alive(handle: cptr): bool :: final;
   extern C noemit fn hzstd_process_kill(handle: cptr) :: final;
-  extern C noemit fn hzstd_process_join(handle: cptr): int :: final;
-  extern C noemit fn hzstd_process_release(handle: cptr) :: final;
+  extern C noemit fn hzstd_process_join(handle: cptr): int :: final, context;
 
   export ref struct SpawnOptions {
     env: []str = [];
@@ -140,6 +150,10 @@ namespace process {
 
   // A process spawned in the background via process.spawn. stdin/stdout/stderr
   // are always piped, so the process can be interacted with while it runs.
+  // It belongs to the thread that spawned it: using it from another one panics.
+  // About 1 MiB of each output is held until it is read; past that the child
+  // waits in its write. A Process never joined stays until its thread ends; the
+  // program's end does not wait for the child and does not end it.
   //
   // Each output stream is read either as text or as bytes, by name, call by
   // call. A text read hands out every complete code point (TextStream): only
@@ -159,7 +173,7 @@ namespace process {
     _stdoutEnded: bool = false;
     _stderrEnded: bool = false;
 
-    // Non-blocking. Reaps the child if it has already exited.
+    // Whether the child still runs. Never waits.
     fn isAlive(): bool {
       assert(!this.released, "process.Process used after join() released it");
       return hzstd_process_is_alive(this.handle);
@@ -219,13 +233,14 @@ namespace process {
     }
 
     // Writes the text's bytes to the child's stdin, unconverted. Returns
-    // false if the pipe is closed or the write failed.
+    // false if the pipe is closed or the write failed (the child closed its
+    // stdin or ended). What the pipe does not take at once suspends the calling
+    // task until the child read it.
     fn writeStdinText(text: str): bool {
       return this.writeStdinBinary(Bytes(text));
     }
 
-    // Writes the bytes to the child's stdin. Returns false if the pipe is
-    // closed or the write failed.
+    // writeStdinText() for bytes.
     fn writeStdinBinary(data: Bytes): bool {
       assert(!this.released, "process.Process used after join() released it");
       let pointer = none as cptr;
@@ -244,21 +259,24 @@ namespace process {
       hzstd_process_close_stdin(this.handle);
     }
 
-    // Blocks until the process exits and returns its exit code. Releases the
-    // underlying OS resources, so the Process must not be used afterwards.
-    // Ask the process to stop (SIGTERM / TerminateProcess) without waiting
-    // for it. It still has to be reaped: poll isAlive(), then join().
+    // Asks the process to stop (SIGTERM / TerminateProcess) without waiting
+    // for it. It still has to be joined.
     fn kill() {
       assert(!this.released, "process.Process used after join() released it");
       hzstd_process_kill(this.handle);
     }
 
+    // Waits until the process exits and returns its exit code, -1 when a signal
+    // ended it or its status was collected elsewhere (a C library waiting for
+    // any child, SIGCHLD ignored); the task is suspended meanwhile, other tasks
+    // of the thread run.
+    // Releases the underlying OS resources, so the Process must not be used
+    // afterwards: output that was not read is gone. A task killed while it
+    // waits releases them too and leaves the child running.
     mut fn join(): int {
       assert(!this.released, "process.Process.join() called twice");
       this.released = true;
-      let code = hzstd_process_join(this.handle);
-      hzstd_process_release(this.handle);
-      return code;
+      return hzstd_process_join(this.handle);
     }
 
     fn memoryInfo() {

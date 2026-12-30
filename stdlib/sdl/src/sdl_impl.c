@@ -1119,10 +1119,16 @@ bool haze_sdl_init(bool platform_decorations) {
      program being asked to quit. SDL also sends SDL_EVENT_QUIT when the last
      visible window is closed while no tray is up, which ended a program that
      hides its window on close (AppOptions.hideOnClose) the moment the window
-     manager closed it. SDL_EVENT_QUIT stays what the system sends: SIGINT,
-     SIGTERM, the end of the session. */
+     manager closed it. SDL_EVENT_QUIT stays what the system sends: the end
+     of the session. */
   SDL_SetHintWithPriority(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0",
                           SDL_HINT_OVERRIDE);
+  /* SIGINT and SIGTERM belong to the Haze runtime (sys.onSignal: the process
+     blocks them in every thread and one hidden thread takes them), so SDL
+     must not install its own handlers, which would turn them into
+     SDL_EVENT_QUIT behind the program's back. Override priority, so that an
+     SDL_NO_SIGNAL_HANDLERS in the environment cannot switch them back on. */
+  SDL_SetHintWithPriority(SDL_HINT_NO_SIGNAL_HANDLERS, "1", SDL_HINT_OVERRIDE);
   return SDL_Init(SDL_INIT_VIDEO);
 }
 

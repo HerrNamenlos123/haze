@@ -1685,8 +1685,8 @@ export fn ui_focusVisible(element: mut ui_elements.Element): bool {
 // going through a reactive cell: a programmatic focus request (below), a
 // layout-size change (ui_runtime.Runtime.resize), or a host that mutated
 // plain state behind the UI's back. Reactive writes need none of this --
-// they invalidate the template or trip a watcher's scheduler on their own,
-// which is what opens the gate for them.
+// they invalidate the template or queue a watcher on their own, which is what
+// opens the gate for them.
 //
 // One flag, not a count: it means "run one more frame", and one frame is
 // enough no matter how many requests piled up before it.
@@ -1903,50 +1903,63 @@ export enum WatchFlush {
     Pre,
     // After the template pass, once this frame's element refs are bound.
     Post,
-    // Synchronously, inside the very write that triggered it.
-    Sync,
 }
 
-// Vue's job queue (scheduler.ts) for watcher jobs. Sorted by watcher id --
-// creation order, so a parent's watchers run before its children's -- and
-// a job is never queued twice. A job queued while the queue is flushing
-// lands behind the cursor and runs in the same flush; a job that keeps
-// re-queueing itself is cut off after Vue's 100 runs and skipped, which
-// breaks the cycle.
+// Vue's job queue (scheduler.ts) for watcher jobs. A write that reaches a
+// watcher puts it into `incoming`; the queue's flush moves what arrived there
+// into `jobs`, sorted by watcher id -- creation order, so a parent's watchers
+// run before its children's -- and never lists a job twice. A job that arrives
+// while the queue is flushing lands behind the cursor and runs in the same
+// flush; a job that keeps re-queueing itself is cut off after Vue's 100 runs
+// and skipped, which breaks the cycle.
 //
-// A job carries the component whose watcher it is: it runs as that
+// A job carries the component whose watcher it is (its tag): it runs as that
 // component's code (runComponentCode), so a panic in the getter or the
 // callback crashes the component and the flush goes on with the next job.
-export struct QueuedWatchJob {
-    job: mut rx.WatchJob;
-    owner: mut ComponentInstance | null;
-}
-
 export ref struct WatchJobQueue {
-    jobs: mut []QueuedWatchJob = [];
+    incoming: mut rx.WatchQueue<mut ComponentInstance | null> = rx.WatchQueue<mut ComponentInstance | null> {};
+    jobs: mut []mut rx.QueuedWatch<mut ComponentInstance | null> = [];
     flushing: bool = false;
     cursor: int = 0;
     generation: int = 0;
 
-    fn queue(job: mut rx.WatchJob, owner: mut ComponentInstance | null) {
+    // Whether no watcher waits to run.
+    fn isEmpty(): bool {
+        return this.jobs.length == 0 && this.incoming.isEmpty();
+    }
+
+    // Moves what the rx queue holds into the sorted list.
+    mut fn intake() {
+        while true {
+            let queued = this.incoming.pop();
+            if queued is none {
+                return;
+            }
+            this.insert(queued);
+        }
+    }
+
+    mut fn insert(queued: mut rx.QueuedWatch<mut ComponentInstance | null>) {
         let i = 0;
         if this.flushing {
             i = this.cursor + 1;
         }
+        let id = queued.job.id;
         while i < this.jobs.length {
-            let queued = this.jobs[i].job;
-            if queued.id == job.id {
+            let listed = this.jobs[i].job.id;
+            if listed == id {
                 return;
             }
-            if queued.id > job.id {
+            if listed > id {
                 break;
             }
             i = i + 1;
         }
-        this.jobs.insert(i, { job: job, owner: owner });
+        this.jobs.insert(i, queued);
     }
 
     mut fn flush() {
+        this.intake();
         this.flushing = true;
         this.generation = this.generation + 1;
         this.cursor = 0;
@@ -1961,12 +1974,21 @@ export ref struct WatchJobQueue {
                 fmt.println("[ui] Maximum recursive updates exceeded. A watcher keeps writing state that triggers it again.");
             } else {
                 job.runs = job.runs + 1;
-                runWatchJob(job, entry.owner);
+                runWatchJob(job, entry.tag);
             }
+            // While the cursor is still on the job that ran: what it triggered
+            // goes behind it.
+            this.intake();
             this.cursor = this.cursor + 1;
         }
         this.jobs.clear();
         this.flushing = false;
+    }
+
+    // Drops every waiting job without running it.
+    mut fn clear() {
+        this.intake();
+        this.jobs.clear();
     }
 }
 
@@ -2129,7 +2151,7 @@ fn runComponentCode(component: mut ComponentInstance, what: str, body: immediate
         return;
     }
     // A watcher callback that panics never puts the previous active watcher
-    // back (rx.watch's job does that after the callback returns).
+    // back (the watcher's job does that after the callback returns).
     let activeWatcher = rx.activeWatcher();
     attempt {
         body();
@@ -2785,10 +2807,9 @@ export opaque ref struct UIContext {
     _noTextChunks: []str = [];
 
     renderStack: mut []RenderContext = [];
-    // Watcher jobs waiting for this frame's flush -- see flushJobs. A job
-    // lands here the moment a write triggers its watcher (UIContext.watch's
-    // scheduler), whether that write came from a handler, a hook, or the
-    // host between frames.
+    // Watcher jobs waiting for this frame's flush -- see flushJobs. A watcher
+    // lands here the moment a write reaches it (rx.watchByQueue), whether that
+    // write came from a handler, a hook, or the host between frames.
     _preJobs: mut WatchJobQueue;
     _postJobs: mut WatchJobQueue;
     // Every live component that registered an onFrame hook, in creation
@@ -5202,15 +5223,14 @@ export opaque ref struct UIContext {
     //    hzstd_reactive.c walks dependents transitively.
     //
     //  - A WATCHER is a computed of its own and deliberately NOT part of
-    //    that chain: rx.watch evaluates its source with the watcher's node
+    //    that chain: a watcher evaluates its source with the watcher's node
     //    as the only tracking context, precisely so a watch() call inside a
     //    setup does not make the parent template depend on whatever it
     //    watches. So a watched source changing does not touch rootTemplate,
     //    and the template being clean says nothing about whether a watcher
-    //    is owed a run. What the write DOES do is call the watcher's
-    //    scheduler the instant it lands (hzstd_computed_set_scheduler ->
-    //    UIContext.watch's scheduler), which queues the job right here. A
-    //    non-empty queue therefore IS the "a watcher fired" signal, and it
+    //    is owed a run. What the write DOES do is put the watcher into the rx
+    //    queue it was registered with (rx.watchByQueue), one of the two here.
+    //    A non-empty queue therefore IS the "a watcher fired" signal, and it
     //    is readable without evaluating anything.
     //
     //    That is what keeps a watched property from going stale. Without
@@ -5222,7 +5242,7 @@ export opaque ref struct UIContext {
     //    callback, the callback's writes dirty the template, and the same
     //    flush re-runs it before the frame ends. The watcher's dependency
     //    does not need to be mirrored onto the template to achieve that --
-    //    the scheduler already delivered the invalidation, and reusing it
+    //    the queue already carries the invalidation, and reusing it
     //    here keeps the template's dependency set honest (a `post` watcher,
     //    or one whose callback only talks to the host, still must not force
     //    a re-render of a tree that did not change).
@@ -5351,7 +5371,7 @@ export opaque ref struct UIContext {
         if ui_updateRequested() {
             return true;
         }
-        if this._preJobs.jobs.length > 0 || this._postJobs.jobs.length > 0 {
+        if !this._preJobs.isEmpty() || !this._postJobs.isEmpty() {
             return true;
         }
         return rx.isDirty(this.rootTemplate);
@@ -5378,7 +5398,7 @@ export opaque ref struct UIContext {
         while true {
             this._preJobs.flush();
             rx.get(this.rootTemplate);
-            if this._preJobs.jobs.length == 0 {
+            if this._preJobs.isEmpty() {
                 this._postJobs.flush();
             }
             // The template is re-checked, not just the queues: a `post`
@@ -5389,14 +5409,14 @@ export opaque ref struct UIContext {
             // callback wrote, until something unrelated happened to
             // invalidate it again. Another round costs one cached read when
             // there is nothing to redo.
-            if this._preJobs.jobs.length == 0 && this._postJobs.jobs.length == 0 && !rx.isDirty(this.rootTemplate) {
+            if this._preJobs.isEmpty() && this._postJobs.isEmpty() && !rx.isDirty(this.rootTemplate) {
                 return;
             }
             rounds++;
             if rounds > 100 {
                 fmt.println("[ui] Maximum recursive updates exceeded. A watcher keeps writing state that triggers it (or the template) again.");
-                this._preJobs.jobs.clear();
-                this._postJobs.jobs.clear();
+                this._preJobs.clear();
+                this._postJobs.clear();
                 return;
             }
         }
@@ -5943,14 +5963,6 @@ export opaque ref struct UIContext {
         }
     }
 
-    // watch()'s `sync` scheduler, which runs the job inside the write. A
-    // method, not a call to runWatchJob from there: watch() is generic, so
-    // it is elaborated in the importing module, where this module's own
-    // functions are out of scope.
-    fn runSyncWatchJob(job: rx.WatchJob, owner: mut ComponentInstance | null) {
-        runWatchJob(job, owner);
-    }
-
     ref struct WatchOptions {
         immediate?: bool;
         deep?: bool;
@@ -5961,8 +5973,9 @@ export opaque ref struct UIContext {
     }
 
     // Vue's watch(), scheduled on the frame. `callback(value, oldValue)`
-    // runs when the value `getter` returns changes; see rx.watch for the
-    // full semantics (immediate, deep, once, onWatcherCleanup, the handle's
+    // runs when the value `getter` returns changes, during a frame, never
+    // inside the write; see rx.watchByQueue for the full semantics
+    // (immediate, deep, once, onWatcherCleanup, the handle's
     // stop/pause/resume) -- this adds only the flush timing and the
     // component binding.
     //
@@ -5981,30 +5994,23 @@ export opaque ref struct UIContext {
         }
 
         // The component whose setup this is, if any: the watcher runs as its
-        // code (see QueuedWatchJob) and is stopped with it.
+        // code (see WatchJobQueue) and is stopped with it.
         let owner = null as mut ComponentInstance | null;
         if this.renderStack.length > 0 {
             owner = this.getCurrentComponent();
         }
 
-        let scheduler: (job: mut rx.WatchJob) => none = (job: mut rx.WatchJob): none => {
-            this._preJobs.queue(job, owner);
-        };
+        let queue = this._preJobs.incoming;
         if flush == WatchFlush.Post {
-            scheduler = (job: mut rx.WatchJob): none => {
-                this._postJobs.queue(job, owner);
-            };
-        } else if flush == WatchFlush.Sync {
-            scheduler = (job: mut rx.WatchJob): none => {
-                this.runSyncWatchJob(job, owner);
-            };
+            queue = this._postJobs.incoming;
         }
 
-        let handle = rx.watch(getter, callback, {
+        // Explicit type arguments: a getter that returns a reactive gives T = that
+        // reactive, and deducing T from the callback type too conflicts with it.
+        let handle = rx.watchByQueue<T, mut ComponentInstance | null>(queue, owner, getter, callback, {
             immediate: options.immediate,
             deep: options.deep,
             once: options.once,
-            scheduler: scheduler,
         });
 
         if let component = owner {

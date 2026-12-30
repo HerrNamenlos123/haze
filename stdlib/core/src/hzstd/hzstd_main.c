@@ -34,6 +34,10 @@
 #error Unsupported platform for Haze stdlib, compiler defines are not set correctly
 #endif
 
+// After the platform file: child processes and stdin on the loops of the
+// scheduler.
+#include "src/hzstd_streams.c"
+
 void hzstd_initialize() {
   hzstd_init_gc();
   hzstd_initialize_platform();

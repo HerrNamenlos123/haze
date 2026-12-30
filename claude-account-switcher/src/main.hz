@@ -19,7 +19,7 @@ struct Activation {
 // A native picker that is open, and what it was opened for. One at a time:
 // asking for another while one is open does nothing.
 ref struct OpenPicker {
-    dialog: filedialog.PendingDialog | none = none;
+    dialog: Future<filedialog.DialogResult> | none = none;
     kind: claude_account_switcher_ui.PickKind = claude_account_switcher_ui.PickKind.Icon;
 }
 
@@ -303,10 +303,12 @@ fn main(): int {
         let pick = (kind: claude_account_switcher_ui.PickKind): bool => {
             if picker.dialog { return false; }
             picker.kind = kind;
+            // On a task of its own, so the loop goes on while the dialog is
+            // open.
             if kind == claude_account_switcher_ui.PickKind.Folder {
-                picker.dialog = filedialog.pickFolderAsync({});
+                picker.dialog = task.spawn((): filedialog.DialogResult => filedialog.pickFolder({}), { background: true });
             } else {
-                picker.dialog = filedialog.pickFileAsync({ filters: "png,jpg,jpeg,bmp,gif,tga,psd" });
+                picker.dialog = task.spawn((): filedialog.DialogResult => filedialog.pickFile({ filters: "png,jpg,jpeg,bmp,gif,tga,psd" }), { background: true });
             }
             return true;
         };
@@ -539,9 +541,13 @@ fn main(): int {
                 hiddenAt = sdl.getTime();
             }
             if let dialog = picker.dialog {
-                if dialog.done() {
+                if dialog.isDone() {
                     picker.dialog = none;
-                    let result = dialog.result();
+                    let joined = dialog.join();
+                    if joined is TaskError {
+                        sys.panic("The picker's task was killed while the program runs");
+                    }
+                    let result: filedialog.DialogResult = joined;
                     let path: str | none = none;
                     if result is filedialog.DialogSuccess { path = result.path; }
                     else if result is filedialog.DialogError { fmt.println(f"Claude Account Switcher: the picker failed: {result.error}"); }

@@ -227,19 +227,50 @@ fn testImages() {
     }
 }
 
-// A read that does not wait is polled, the way a frame loop would.
-fn finish(reading: mut clipboard.PngRead) {
+// A read on a task of its own is polled, the way a frame loop would.
+fn startRead(): Future<Result<Bytes, clipboard.Error>> {
+    let reading = task.spawn((): Result<Bytes, clipboard.Error> => clipboard.readPng());
+    // The task reads the clipboard now, up to where it waits for a worker.
+    sys.yield();
+    return reading;
+}
+
+fn finish(reading: Future<Result<Bytes, clipboard.Error>>) {
     let deadline = time.now() + 5.0;
-    while !reading.done() && time.now() < deadline {
+    while !reading.isDone() && time.now() < deadline {
         time.sleep(0.001);
     }
 }
 
-fn finishEncode(encoding: image.PngEncode) {
+fn readResult(reading: Future<Result<Bytes, clipboard.Error>>): Result<Bytes, clipboard.Error> {
+    let joined = reading.join();
+    if joined is TaskError {
+        sys.panic("a read task was killed");
+    }
+    return joined;
+}
+
+fn startEncode(picture: image.Image): Future<Result<Bytes, image.Error>> {
+    return task.spawn((): Result<Bytes, image.Error> => image.encodePng(picture));
+}
+
+fn startConvert(data: Bytes): Future<Result<Bytes, image.Error>> {
+    return task.spawn((): Result<Bytes, image.Error> => image.convertToPng(data));
+}
+
+fn finishEncode(encoding: Future<Result<Bytes, image.Error>>) {
     let deadline = time.now() + 5.0;
-    while !encoding.done() && time.now() < deadline {
+    while !encoding.isDone() && time.now() < deadline {
         time.sleep(0.001);
     }
+}
+
+fn encodeResult(encoding: Future<Result<Bytes, image.Error>>): Result<Bytes, image.Error> {
+    let joined = encoding.join();
+    if joined is TaskError {
+        sys.panic("an encode task was killed");
+    }
+    return joined;
 }
 
 // 64x64 RGBA: past the size the image module encodes on the calling thread.
@@ -271,14 +302,14 @@ fn testAsyncImages() {
     let picture = bigPicture();
     clipboard.writeImage(picture);
     let direct = clipboard.readPng();
-    let reading = clipboard.readPngAsync();
+    let reading = startRead();
     finish(reading);
-    check(reading.done(), "readPngAsync finishes");
-    if reading.done() {
-        let png = reading.result();
-        check(png as bool, "readPngAsync");
+    check(reading.isDone(), "readPng on a task finishes");
+    if reading.isDone() {
+        let png = readResult(reading);
+        check(png as bool, "readPng on a task");
         if png && direct {
-            check(png == direct, "readPngAsync gives the file readPng does");
+            check(png == direct, "readPng on a task gives the file readPng does");
         }
         if png {
             let info = image.info(png);
@@ -292,11 +323,11 @@ fn testAsyncImages() {
     // What was on the clipboard at the call is what is read, whatever is
     // copied before the result is collected.
     clipboard.writeImage(testPicture());
-    let early = clipboard.readPngAsync();
+    let early = startRead();
     clipboard.writeText("copied afterwards");
     finish(early);
-    if early.done() {
-        let png = early.result();
+    if early.isDone() {
+        let png = readResult(early);
         check(png as bool, "a later copy does not take the image away");
         if png {
             let info = image.info(png);
@@ -306,10 +337,10 @@ fn testAsyncImages() {
         }
     }
 
-    let absent = clipboard.readPngAsync();
+    let absent = startRead();
     finish(absent);
-    if absent.done() {
-        let png = absent.result();
+    if absent.isDone() {
+        let png = readResult(absent);
         check(!png, "no image in plain text");
         if !png {
             check(png.kind == clipboard.ErrorKind.NotFound, "as NotFound");
@@ -317,15 +348,15 @@ fn testAsyncImages() {
     }
 
     section("image module: sizes and PNGs off the calling thread");
-    let encoding = image.encodePngAsync(picture);
+    let encoding = startEncode(picture);
     finishEncode(encoding);
-    check(encoding.done(), "encodePngAsync finishes");
+    check(encoding.isDone(), "encodePng on a task finishes");
     let expected = image.encodePng(picture);
-    if encoding.done() {
-        let png = encoding.result();
-        check(png as bool, "encodePngAsync");
+    if encoding.isDone() {
+        let png = encodeResult(encoding);
+        check(png as bool, "encodePng on a task");
         if png && expected {
-            check(png == expected, "encodePngAsync gives the file encodePng does");
+            check(png == expected, "encodePng on a task gives the file encodePng does");
         }
         if png {
             let back = image.decode(png);
@@ -337,11 +368,11 @@ fn testAsyncImages() {
     }
 
     // A single byte of pixels is the Bytes edge case (it may be held inline).
-    let tiny = image.encodePngAsync(image.Image.fromPixels(1, 1, 1, Bytes(77 as u8)));
+    let tiny = startEncode(image.Image.fromPixels(1, 1, 1, Bytes(77 as u8)));
     finishEncode(tiny);
-    if tiny.done() {
-        let png = tiny.result();
-        check(png as bool, "encodePngAsync of a 1x1 grey picture");
+    if tiny.isDone() {
+        let png = encodeResult(tiny);
+        check(png as bool, "encodePng of a 1x1 grey picture");
         if png {
             let back = image.decode(png, 1);
             if back {
@@ -350,11 +381,11 @@ fn testAsyncImages() {
         }
     }
 
-    let converting = image.convertToPngAsync(testBmp());
+    let converting = startConvert(testBmp());
     finishEncode(converting);
-    if converting.done() {
-        let png = converting.result();
-        check(png as bool, "convertToPngAsync of a BMP");
+    if converting.isDone() {
+        let png = encodeResult(converting);
+        check(png as bool, "convertToPng of a BMP");
         if png {
             check(png.length > 8 && png[1] == b"P" && png[2] == b"N" && png[3] == b"G", "gives a PNG file");
             let back = image.decode(png);
@@ -365,13 +396,14 @@ fn testAsyncImages() {
         }
     }
 
-    let garbage = image.convertToPngAsync(Bytes("this is not an image, however long it goes on"));
+    let garbage = startConvert(Bytes("this is not an image, however long it goes on"));
     finishEncode(garbage);
-    if garbage.done() {
-        check(!garbage.result(), "convertToPngAsync fails for a non-image");
+    if garbage.isDone() {
+        check(!encodeResult(garbage), "convertToPng fails for a non-image");
     }
-    let oneByte = image.convertToPngAsync(Bytes(7 as u8));
-    check(oneByte.done() && !oneByte.result(), "and for a single byte");
+    let oneByte = startConvert(Bytes(7 as u8));
+    finishEncode(oneByte);
+    check(oneByte.isDone() && !encodeResult(oneByte), "and for a single byte");
 
     let bmpInfo = image.info(testBmp());
     check(bmpInfo as bool, "image.info reads a BMP's header");
@@ -578,11 +610,11 @@ fn testInterop() {
     if png {
         check(png[1] == b"P", "into a PNG file");
     }
-    let reading = clipboard.readPngAsync();
+    let reading = startRead();
     finish(reading);
-    if reading.done() {
-        let converted = reading.result();
-        check(converted as bool, "readPngAsync converts the BMP");
+    if reading.isDone() {
+        let converted = readResult(reading);
+        check(converted as bool, "readPng on a task converts the BMP");
         if converted {
             check(converted[1] == b"P", "into a PNG file");
             let info = image.info(converted);

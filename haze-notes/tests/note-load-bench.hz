@@ -4,7 +4,7 @@
 //
 // Run: RELEASE=1 haze-notes/tests/run-test.sh haze-notes/tests/note-load-bench.hz hznote.hz documents.hz tiles.hz persistence.hz -- <folder>
 
-fn notesUnder(folder: str, out: []str): void :: final {
+fn notesUnder(folder: str, out: mut []str): void :: final {
     let listed = fs.listDir(folder);
     if !listed {
         return;
@@ -29,7 +29,7 @@ fn main(): int {
         fmt.println("usage: note-load-bench <folder>");
         return 2;
     }
-    let notes: []str = [];
+    let notes: mut []str = [];
     notesUnder(args[1], notes);
     let failed = 0;
     let total = 0.0;

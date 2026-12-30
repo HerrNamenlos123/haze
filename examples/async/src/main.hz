@@ -272,48 +272,16 @@ fn demoAtomic() {
     fmt.println(f"  += from 4 threads: {c.exact} of 400000; = x + 1: {c.racy} (lost updates are likely)");
 }
 
-// ── queue: a mutex-guarded queue feeding worker threads ─────────────────────
-
-// Its unsafe fields are touched only while its mutex is held: the promise
-// `unsafe` makes. A condition reads them without suspending.
-atomic opaque ref struct WorkQueue {
-    // Private: a mutex stored over this one would let two threads in at
-    // once, so only these methods can reach it (readonly fields: C554).
-    private lock: sys.Mutex;
-    private unsafe items: mut []int = [];
-    private unsafe closed: bool = false;
-
-    fn constructor(): mut WorkQueue { return WorkQueue { lock: sys.Mutex() }; }
-
-    mut fn push(job: int) {
-        let me = this;
-        this.lock.lock(() => { me.items.push(job); });
-    }
-
-    mut fn close() {
-        let me = this;
-        this.lock.lock(() => { me.closed = true; });
-    }
-
-    // The next job, waiting while there is none; -1 once closed and empty.
-    mut fn take(): int {
-        let me = this;
-        return this.lock.lockWhen(() => me.items.length > 0 || me.closed, () => {
-            if me.items.length > 0 { return me.items.pop(); }
-            return -1;
-        });
-    }
-}
+// ── queue: an AtomicQueue feeding worker threads ────────────────────────────
 
 fn demoQueue() {
-    let queue = WorkQueue();
+    let queue = AtomicQueue<int>();
     let workers: mut []Future<int> = [];
     for (let t = 0; t < 4; t++) {
         workers.push(thread.spawn(() => {
             let primes = 0;
-            while true {
-                let job = queue.take();
-                if job < 0 { break; }
+            // waits for the next job; none once closed and drained
+            while let job = queue.popFrontOrWait() {
                 primes += primesIn(job * 1000, job * 1000 + 1000);
             }
             return primes;

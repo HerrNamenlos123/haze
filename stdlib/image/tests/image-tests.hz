@@ -1,0 +1,390 @@
+// image.decode, image.encodePng and image.convertToPng suspend the calling
+// task: large images are converted on a thread of their own
+// (ffi/haze_image.c). Results around the threshold, other tasks running
+// meanwhile, tasks killed while their worker runs, errors and calls that must
+// not suspend.
+//
+//   scripts/run-stdlib-test.sh stdlib/image/tests/image-tests.hz image
+
+import image
+
+__c__("#include <stdio.h>");
+
+ref struct State {
+    checks: int = 0;
+    failures: int = 0;
+
+    mut fn check(name: str, ok: bool) {
+        this.checks = this.checks + 1;
+        if !ok {
+            this.failures = this.failures + 1;
+            fmt.println(f"FAIL: {name}");
+        }
+    }
+}
+
+// `value` as one byte; it is one.
+fn byteOf(value: int): u8 {
+    if value < 0 || value > 255 {
+        sys.panic(f"not a byte: {value}");
+    }
+    return value as u8;
+}
+
+// `length` bytes of a fixed pseudo-random sequence.
+fn noise(length: int, seed: int): Bytes {
+    let buffer = ByteBuffer();
+    let x = seed + 1;
+    for (let i = 0; i < length; i++) {
+        x = (x * 1103515245 + 12345) % 2147483648;
+        buffer.push(Bytes(byteOf((x / 65536) % 256)));
+    }
+    buffer.commit();
+    return buffer.bytes();
+}
+
+fn bytesOf(values: []int): Bytes {
+    let buffer = ByteBuffer();
+    for v in values {
+        buffer.push(Bytes(byteOf(v)));
+    }
+    buffer.commit();
+    return buffer.bytes();
+}
+
+fn picture(width: int, height: int, channels: int, seed: int): image.Image {
+    return image.Image.fromPixels(width, height, channels, noise(width * height * channels, seed));
+}
+
+fn pngOf(img: image.Image): Bytes {
+    let png = image.encodePng(img);
+    if !png {
+        sys.panic(f"encodePng failed: {png.message}");
+    }
+    return png;
+}
+
+fn testRoundTrips(state: mut State) {
+    // Around the threshold of 4096 bytes of pixels, and large.
+    let shapes: [][]int = [
+        [1, 1, 1], [1, 1, 4], [31, 32, 4], [32, 32, 4], [33, 32, 4], [64, 64, 1], [64, 64, 2], [64, 64, 3],
+        [1365, 1, 3], [1366, 1, 3], [300, 200, 4],
+    ];
+    for shape in shapes {
+        let img = picture(shape[0], shape[1], shape[2], shape[0]);
+        let name = f"{shape[0]}x{shape[1]}x{shape[2]}";
+        let png = image.encodePng(img);
+        state.check(f"encodePng {name}", png as bool);
+        if png {
+            state.check(f"a PNG {name}", png.length > 8 && png[1] == b"P" && png[2] == b"N" && png[3] == b"G");
+            let same = image.decode(png, 0);
+            state.check(f"decode {name}", same as bool);
+            if same {
+                state.check(f"shape {name}", same.width == shape[0] && same.height == shape[1] && same.channels == shape[2] && same.sourceChannels == shape[2]);
+                state.check(f"pixels {name}", same.pixels == img.pixels);
+            }
+            let rgba = image.decode(png);
+            if rgba {
+                state.check(f"rgba {name}", rgba.channels == 4 && rgba.sourceChannels == shape[2] && rgba.pixels.length == shape[0] * shape[1] * 4);
+                if shape[2] == 4 {
+                    state.check(f"rgba pixels {name}", rgba.pixels == img.pixels);
+                }
+            }
+            let converted = image.convertToPng(png);
+            state.check(f"convertToPng {name}", converted as bool);
+            if converted {
+                state.check(f"converted file {name}", converted == png);
+            }
+        }
+    }
+}
+
+// The big-endian bytes of `value`.
+fn be32(value: int): []int {
+    return [(value / 16777216) % 256, (value / 65536) % 256, (value / 256) % 256, value % 256];
+}
+
+fn chunk(out: mut []int, kind: str, data: []int) {
+    for b in be32(data.length) {
+        out.push(b);
+    }
+    let name = kind as Bytes;
+    for (let i = 0; i < 4; i++) {
+        out.push(name[i] as int);
+    }
+    for b in data {
+        out.push(b);
+    }
+    // stb_image reads no checksum.
+    for (let i = 0; i < 4; i++) {
+        out.push(0);
+    }
+}
+
+// An RGB PNG with a transparent colour (tRNS): it decodes to 4 channels. Black
+// pixels are transparent.
+fn pngWithTransparency(side: int): Bytes {
+    let raw: mut []int = [];
+    for (let y = 0; y < side; y++) {
+        raw.push(0);
+        for (let x = 0; x < side; x++) {
+            let value = (x + y) % 2 == 0 ? 0 : 200;
+            raw.push(value);
+            raw.push(value);
+            raw.push(value);
+        }
+    }
+    // zlib with one stored block.
+    let data: mut []int = [120, 1, 1, raw.length % 256, raw.length / 256, 255 - raw.length % 256, 255 - raw.length / 256];
+    for b in raw {
+        data.push(b);
+    }
+    for (let i = 0; i < 4; i++) {
+        data.push(0);
+    }
+    let out: mut []int = [137, 80, 78, 71, 13, 10, 26, 10];
+    let header: mut []int = [];
+    for b in be32(side) {
+        header.push(b);
+    }
+    for b in be32(side) {
+        header.push(b);
+    }
+    let tail: []int = [8, 2, 0, 0, 0];
+    for b in tail {
+        header.push(b);
+    }
+    chunk(out, "IHDR", header);
+    chunk(out, "tRNS", [0, 0, 0, 0, 0, 0]);
+    chunk(out, "IDAT", data);
+    chunk(out, "IEND", []);
+    return bytesOf(out);
+}
+
+fn testTransparency(state: mut State) {
+    let sides: []int = [4, 100];
+    for side in sides {
+        let png = pngWithTransparency(side);
+        let header = image.info(png);
+        state.check(f"the header counts the transparency ({side})", header as bool && header.channels == 4);
+        let own = image.decode(png, 0);
+        state.check(f"decode with tRNS {side}", own as bool);
+        if own {
+            state.check(f"4 channels {side}", own.channels == 4 && own.pixels.length == side * side * 4);
+            state.check(f"transparent and opaque {side}", own.pixels[3] == 0 as u8 && own.pixels[4] == 200 as u8 && own.pixels[7] == 255 as u8);
+            state.check(f"last pixel {side}", own.pixels[side * side * 4 - 1] == 0 as u8);
+        }
+        let grey = image.decode(png, 1);
+        state.check(f"one channel {side}", grey as bool && grey.channels == 1 && grey.pixels.length == side * side);
+        let converted = image.convertToPng(png);
+        if converted {
+            let back = image.decode(converted, 0);
+            state.check(f"converted keeps transparency {side}", back as bool && own as bool && back.pixels == own.pixels);
+        }
+        else {
+            state.check(f"convertToPng with tRNS {side}", false);
+        }
+    }
+}
+
+fn decodeError(data: Bytes): str {
+    let result = image.decode(data);
+    if !result {
+        return result.message;
+    }
+    return "";
+}
+
+fn convertError(data: Bytes): str {
+    let result = image.convertToPng(data);
+    if !result {
+        return result.message;
+    }
+    return "";
+}
+
+// A PNG of a large image, cut short: its header reads, its pixels do not.
+fn truncated(): Bytes {
+    let png = pngOf(picture(200, 200, 4, 9));
+    return png.slice(0, 200);
+}
+
+fn testErrors(state: mut State) {
+    let text = "this is not an image, however long it goes on" as Bytes;
+    let longNoise = noise(100000, 1);
+    let inputs: []Bytes = [Bytes(), Bytes(7 as u8), text, longNoise, truncated()];
+    for input in inputs {
+        state.check(f"decode fails for {input.length} bytes", decodeError(input).length > 0);
+        state.check(f"convertToPng fails for {input.length} bytes", convertError(input).length > 0);
+        state.check(f"the same reason for {input.length} bytes", decodeError(input) == convertError(input));
+    }
+    state.check("a named reason", decodeError(text) == "unknown image type");
+    state.check("desiredChannels", !image.decode(pngOf(picture(2, 2, 3, 1)), 5));
+}
+
+ref struct Ticker {
+    stop: bool = false;
+    longest: real = 0.0;
+    ticks: int = 0;
+}
+
+// Ticks every millisecond and keeps the longest time it was held up.
+fn startTicker(ticker: mut Ticker): Future<none> {
+    let running = task.spawn(() => {
+        let last = time.now();
+        while !ticker.stop {
+            time.sleep(0.001);
+            let now = time.now();
+            if now - last > ticker.longest {
+                ticker.longest = now - last;
+            }
+            last = now;
+            ticker.ticks = ticker.ticks + 1;
+        }
+    });
+    // It takes its first timestamp before the caller goes on.
+    sys.yield();
+    return running;
+}
+
+fn testOthersRun(state: mut State) {
+    let pictures: mut []image.Image = [];
+    for (let i = 0; i < 10; i++) {
+        pictures.push(picture(512, 512, 4, i));
+    }
+    let ticker = Ticker {};
+    let ticking = startTicker(ticker);
+    let jobs: mut []Future<bool> = [];
+    for one in pictures {
+        let img = one;
+        jobs.push(task.spawn((): bool => {
+            let back = image.decode(pngOf(img));
+            if back {
+                return back.pixels == img.pixels;
+            }
+            return false;
+        }));
+    }
+    let results = sys.joinAll(jobs);
+    ticker.stop = true;
+    ticking.join();
+    for result in results {
+        state.check("a concurrent round trip", result);
+    }
+    state.check("the ticker ran", ticker.ticks > 5);
+    state.check(f"the ticker was held up {ticker.longest * 1000.0} ms, less than 100", ticker.longest < 0.1);
+}
+
+// Resident memory in MB.
+fn residentMb(): int {
+    let pages = 0;
+    __c__("""
+        FILE *statm = fopen("/proc/self/statm", "r");
+        long total = 0, resident = 0;
+        if (statm) {
+            if (fscanf(statm, "%ld %ld", &total, &resident) == 2) pages = resident;
+            fclose(statm);
+        }
+    """);
+    return pages * 4 / 1024;
+}
+
+fn testKilled(state: mut State) {
+    // A thread ends with background tasks in it whose workers still run, over
+    // and over, while the collector runs: the workers must finish on memory
+    // that is still their own, and what they made must be freed.
+    let before = 0;
+    for (let round = 0; round < 100; round++) {
+        if round == 10 {
+            before = residentMb();
+        }
+        let ended = thread.spawn((): int => {
+            let img = picture(256, 256, 4, 3);
+            let png = pngOf(img);
+            task.spawn(() => {
+                let again = image.encodePng(picture(256, 256, 4, 4));
+                fmt.println("FAIL: a killed task went on");
+            }, { background: true });
+            task.spawn(() => {
+                let again = image.convertToPng(png);
+                fmt.println("FAIL: a killed task went on");
+            }, { background: true });
+            task.spawn(() => {
+                let again = image.decode(png, 0);
+                fmt.println("FAIL: a killed task went on");
+            }, { background: true });
+            // They start their workers and wait.
+            sys.yield();
+            return png.length;
+        });
+        let length = ended.join();
+        state.check("the thread ended", length as bool);
+        sys.forceGc();
+    }
+    time.sleep(0.2);
+    for (let i = 0; i < 3; i++) {
+        noise(100000, i);
+        sys.forceGc();
+    }
+    let grown = residentMb() - before;
+    // 90 rounds of two PNGs of 256 KB and one decoded image of 256 KB would
+    // leave 70 MB behind if nothing freed them.
+    state.check(f"what killed jobs made is freed (grew by {grown} MB)", grown < 45);
+    let img = picture(256, 256, 4, 5);
+    let back = image.decode(pngOf(img));
+    state.check("conversions still work", back as bool && back.pixels == img.pixels);
+}
+
+// The panic message of `body`, "" when it returns.
+fn panicOf(body: () => int): str {
+    let message = attempt {
+        body();
+        ""
+    } recover e { e.message };
+    return message;
+}
+
+fn testComputed(state: mut State) {
+    let small = picture(2, 2, 4, 1);
+    let large = picture(100, 100, 4, 1);
+    let smallPng = pngOf(small);
+    let largePng = pngOf(large);
+    let cases: [](() => int) = [
+        (): int => image.decode(smallPng) ? 1 : 0,
+        (): int => image.decode(largePng) ? 1 : 0,
+        (): int => image.decode(Bytes("junk")) ? 1 : 0,
+        (): int => image.encodePng(small) ? 1 : 0,
+        (): int => image.encodePng(large) ? 1 : 0,
+        (): int => image.convertToPng(smallPng) ? 1 : 0,
+        (): int => image.convertToPng(largePng) ? 1 : 0,
+    ];
+    for body in cases {
+        let call = body;
+        let value = rx.computed<int>(() => call());
+        let message = panicOf((): int => rx.get(value));
+        state.check(f"a computed cannot: '{message}'", message.contains("a computed cannot"));
+    }
+    let counts: []int = [
+        sys.traceSuspensions(() => { image.decode(smallPng); }).count,
+        sys.traceSuspensions(() => { image.decode(largePng); }).count,
+        sys.traceSuspensions(() => { image.encodePng(small); }).count,
+        sys.traceSuspensions(() => { image.encodePng(large); }).count,
+        sys.traceSuspensions(() => { image.convertToPng(smallPng); }).count,
+        sys.traceSuspensions(() => { image.convertToPng(largePng); }).count,
+    ];
+    for count in counts {
+        state.check(f"one suspension point, not {count}", count == 1);
+    }
+}
+
+fn main(): int {
+    let state = State {};
+    testRoundTrips(state);
+    testTransparency(state);
+    testErrors(state);
+    testComputed(state);
+    testOthersRun(state);
+    testKilled(state);
+    fmt.println(f"{state.checks} checks, {state.failures} failed");
+    return state.failures == 0 ? 0 : 1;
+}

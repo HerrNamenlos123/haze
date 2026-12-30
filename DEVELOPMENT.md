@@ -376,7 +376,8 @@ Rules for C and inline C:
 - Haze and `extern C` function types never convert into each other; a
   function becomes a `cptr` only with `as cptr` (H7224), and a `cptr` never
   becomes a function (H7223).
-- A reactive write runs the schedulers it triggers under its own context.
+- A reactive write runs no Haze code: a spawn watcher's job runs with its
+  registering code's settings, a queue watcher's under whoever runs the job.
 
 Errors: H7221 `let stackref r = context`, H7222 a declaration named
 `context`, H7223 / H7224 the `cptr` conversions, H7245 `:: context` outside a

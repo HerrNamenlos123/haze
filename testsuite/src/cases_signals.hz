@@ -1,0 +1,447 @@
+// ============================================================================
+// Signals (docs/async-decisions.md S6-7, S6-2): sys.onSignal runs a handler as
+// a task on the registering thread, at the front of its ready tasks; with no
+// handler anywhere the process ends gracefully with 130 (Interrupt) or 143
+// (Terminate). Linux only: the cases raise the signal at the process itself.
+// A case that must observe the process end runs its own binary as a child.
+// ============================================================================
+
+namespace cases_signals {
+
+    // Shared by every case: the C that raises a signal at the process (a
+    // process-directed signal, as a terminal's Ctrl+C is), a blocking sleep
+    // that suspends nothing, and the output flattened to one line.
+    fn prelude(): str {
+        return """
+__c__("#include <signal.h>\n#include <unistd.h>\nstatic void raise_at_self(int sig) { kill(getpid(), sig); }\nstatic void block_thread(int ms) { usleep((useconds_t)ms * 1000); }\nstatic void raise_and_wait_taken(int sig) { sigset_t pending; kill(getpid(), sig); do { sigpending(&pending); if (sigismember(&pending, sig)) { usleep(500); } } while (sigismember(&pending, sig)); }");
+
+fn raiseSignal(n: int) { do unsafe { __c__("raise_at_self(n);"); }; }
+// Returns once the runtime's signal thread took the signal, so the next one
+// raised is a second arrival and is not merged with this one by the system.
+fn raiseTaken(n: int) { do unsafe { __c__("raise_and_wait_taken(n);"); }; }
+fn blockThread(ms: int) { do unsafe { __c__("block_thread(ms);"); }; }
+
+// The lines of `text`, joined with '/'.
+fn lines(text: str): str {
+    let out = "";
+    for part in text.split("\\n") {
+        if part.length == 0 { continue; }
+        if out.length > 0 { out = out + "/"; }
+        out = out + part;
+    }
+    return out;
+}
+
+fn show(r: process.RunCapturedResult): str {
+    let text = attempt { r.stdoutText()?! } else { sys.panic("the child wrote text") };
+    return f"{r.exitCode} {lines(text)}";
+}
+
+fn arguments(): []str {
+    return attempt { sys.args()?! } else { sys.panic("The command line is not UTF-8 text") };
+}
+""";
+    }
+
+    export fn register(s: mut testsuite.Suite) {
+
+        // No handler on any thread: the signal ends the process gracefully
+        // with 128 plus its number. The child is suspended in a sleep when it
+        // is stopped, so what follows the sleep never runs.
+        s.run(
+            "signals: with no handler Interrupt ends the process with 130 and Terminate with 143",
+            prelude() + """
+fn main(): int {
+    let args = arguments();
+    if args.length > 2 && args[1] == "child" {
+        fmt.println("before");
+        if args[2] == "int" { raiseSignal(2); } else { raiseSignal(15); }
+        time.sleep(1.0);
+        fmt.println("after");
+        return 0;
+    }
+    let a = process.runCaptured(args[0], ["child", "int"]);
+    let b = process.runCaptured(args[0], ["child", "term"]);
+    fmt.println(f"{show(a)} | {show(b)}");
+    return 0;
+}
+""",
+            "130 before | 143 before");
+        s.onlyOn(sys.Platform.Linux, "the cases raise POSIX signals at themselves");
+
+        // A handler on the main thread runs as a task, once; the program goes
+        // on and ends with 0 although the registration is still there. Main
+        // waits on a flag only the handler sets: a thread waiting for that is
+        // not a deadlock while a signal can still come.
+        s.run(
+            "signals: a handler on the main thread runs once as a task and the program goes on",
+            prelude() + """
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "child" {
+        let log: mut []str = [];
+        let fired = sys.Flag();
+        let h = sys.onSignal(sys.Signal.Interrupt, () => {
+            log.push("handler");
+            fired.set();
+        });
+        raiseSignal(2);
+        fired.wait();
+        time.sleep(0.1);
+        fmt.println(f"handled {log.length}");
+        for e in log { fmt.println(e); }
+        return 0;
+    }
+    fmt.println(show(process.runCaptured(args[0], ["child"])));
+    return 0;
+}
+""",
+            "0 handled 1/handler");
+        s.onlyOn(sys.Platform.Linux, "the cases raise POSIX signals at themselves");
+
+        // The handler task is at the highest level: it runs before tasks at
+        // the standard level that were ready before it. The thread is blocked
+        // (no suspension) until the signal has surely reached the scheduler,
+        // so the handler is spawned in the same turn the others are ready in.
+        s.run(
+            "signals: the handler task runs before ready tasks of the standard priority",
+            prelude() + """
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "child" {
+        let log: mut []str = [];
+        let h = sys.onSignal(sys.Signal.Interrupt, () => { log.push("signal"); });
+        let a = task.spawn(() => { log.push("A"); });
+        let b = task.spawn(() => { log.push("B"); });
+        raiseSignal(2);
+        blockThread(300);
+        let ra = a.join();
+        let rb = b.join();
+        for e in log { fmt.println(e); }
+        return 0;
+    }
+    fmt.println(show(process.runCaptured(args[0], ["child"])));
+    return 0;
+}
+""",
+            "0 signal/A/B");
+        s.onlyOn(sys.Platform.Linux, "the cases raise POSIX signals at themselves");
+
+        // Each registration is one task; both run once, in the order they
+        // were registered.
+        s.run(
+            "signals: two handlers on one thread both run, once each, in registration order",
+            prelude() + """
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "child" {
+        let log: mut []str = [];
+        let one = sys.onSignal(sys.Signal.Interrupt, () => { log.push("one"); });
+        let two = sys.onSignal(sys.Signal.Interrupt, () => { log.push("two"); });
+        let other = sys.onSignal(sys.Signal.Terminate, () => { log.push("terminate"); });
+        raiseSignal(2);
+        time.sleep(0.2);
+        for e in log { fmt.println(e); }
+        return 0;
+    }
+    fmt.println(show(process.runCaptured(args[0], ["child"])));
+    return 0;
+}
+""",
+            "0 one/two");
+        s.onlyOn(sys.Platform.Linux, "the cases raise POSIX signals at themselves");
+
+        // Only the threads that registered get the signal. Main has none, so
+        // the process neither ends nor runs anything of main's.
+        s.run(
+            "signals: a handler only on a spawned thread runs there, and the process does not end",
+            prelude() + """
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "child" {
+        let ready = sys.Flag();
+        let done = sys.Flag();
+        let t = thread.spawn(() => {
+            let h = sys.onSignal(sys.Signal.Interrupt, () => {
+                fmt.println("thread handler");
+                done.set();
+            });
+            ready.set();
+            done.wait();
+            return 0;
+        });
+        ready.wait();
+        raiseSignal(2);
+        let r = t.join();
+        time.sleep(0.1);
+        fmt.println("main goes on");
+        return 0;
+    }
+    fmt.println(show(process.runCaptured(args[0], ["child"])));
+    return 0;
+}
+""",
+            "0 thread handler/main goes on");
+        s.onlyOn(sys.Platform.Linux, "the cases raise POSIX signals at themselves");
+
+        // stop() ends one registration and no other; with none left the signal
+        // is unhandled again.
+        s.run(
+            "signals: stop ends a registration, then the signal ends the process with 130",
+            prelude() + """
+fn main(): int {
+    let args = arguments();
+    if args.length > 2 && args[1] == "child" {
+        fmt.println("before");
+        let one = sys.onSignal(sys.Signal.Interrupt, () => { fmt.println("one"); });
+        let two = sys.onSignal(sys.Signal.Interrupt, () => { fmt.println("two"); });
+        one.stop();
+        one.stop();
+        if args[2] == "all" { two.stop(); }
+        raiseSignal(2);
+        time.sleep(1.0);
+        fmt.println("after");
+        return 0;
+    }
+    let a = process.runCaptured(args[0], ["child", "all"]);
+    let b = process.runCaptured(args[0], ["child", "one"]);
+    fmt.println(f"{show(a)} | {show(b)}");
+    return 0;
+}
+""",
+            "130 before | 0 before/two/after");
+        s.onlyOn(sys.Platform.Linux, "the cases raise POSIX signals at themselves");
+
+        // A registration keeps nothing alive: a thread whose only remaining
+        // thing is one ends, and so does the main thread.
+        s.run(
+            "signals: a registration is background, a thread with only one ends without the signal",
+            prelude() + """
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "child" {
+        let t = thread.spawn(() => {
+            let h = sys.onSignal(sys.Signal.Terminate, () => { fmt.println("never"); });
+            return 7;
+        });
+        let main = sys.onSignal(sys.Signal.Interrupt, () => { fmt.println("never"); });
+        let r = t.join();
+        if r is int { fmt.println(f"joined {r}"); }
+        return 0;
+    }
+    fmt.println(show(process.runCaptured(args[0], ["child"])));
+    return 0;
+}
+""",
+            "0 joined 7");
+        s.onlyOn(sys.Platform.Linux, "the cases raise POSIX signals at themselves");
+
+        // A thread C made, running its own loop, is not given the signal: the
+        // mask the generated main set is inherited. Twenty signals, each
+        // handled before the next, so a thread without the mask would be hit.
+        s.run(
+            "signals: a plain C thread of the program does not take the signal",
+            prelude() + """
+__c__("#include <pthread.h>\n#undef pthread_create\nstatic void *spin(void *a) { (void)a; for (;;) { usleep(500); } return NULL; }\nstatic void start_spinner(void) { pthread_t t; pthread_create(&t, NULL, spin, NULL); pthread_detach(t); }");
+
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "child" {
+        do unsafe { __c__("start_spinner();"); };
+        let log: mut []str = [];
+        let fired = sys.Flag();
+        let h = sys.onSignal(sys.Signal.Interrupt, () => {
+            log.push("x");
+            fired.set();
+        });
+        for (let i = 0; i < 20; i++) {
+            raiseSignal(2);
+            fired.wait();
+            fired.clear();
+        }
+        fmt.println(f"handled {log.length}");
+        return 0;
+    }
+    fmt.println(show(process.runCaptured(args[0], ["child"])));
+    return 0;
+}
+""",
+            "0 handled 20");
+        s.onlyOn(sys.Platform.Linux, "the cases raise POSIX signals at themselves");
+
+        // Every signal runs the handler, however busy the thread is meanwhile:
+        // the thread never suspends while they arrive. Without
+        // exitOnRepeat no number of them ends the program.
+        s.run(
+            "signals: each of several arrivals on a busy thread runs the handler once",
+            prelude() + """
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "child" {
+        let log: mut []str = [];
+        let one = sys.onSignal(sys.Signal.Interrupt, () => { log.push("i"); });
+        let two = sys.onSignal(sys.Signal.Terminate, () => { log.push("t"); });
+        for (let i = 0; i < 5; i++) { raiseTaken(2); }
+        for (let i = 0; i < 3; i++) { raiseTaken(15); }
+        fmt.println("alive");
+        for (let i = 0; i < 300 && log.length < 8; i++) { time.sleep(0.01); }
+        time.sleep(0.1);
+        let interrupts = 0;
+        let terminates = 0;
+        for e in log {
+            if e == "i" { interrupts++; } else { terminates++; }
+        }
+        fmt.println(f"handled {interrupts} {terminates}");
+        return 0;
+    }
+    fmt.println(show(process.runCaptured(args[0], ["child"])));
+    return 0;
+}
+""",
+            "0 alive/handled 5 3");
+        s.onlyOn(sys.Platform.Linux, "the cases raise POSIX signals at themselves");
+
+        // One task per handler and arrival: the arrivals in the order they
+        // came (also across the two signals), the handlers of one arrival in
+        // registration order.
+        s.run(
+            "signals: two handlers per signal run arrival by arrival, in registration order",
+            prelude() + """
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "child" {
+        let log: mut []str = [];
+        let i1 = sys.onSignal(sys.Signal.Interrupt, () => { log.push("i1"); });
+        let t1 = sys.onSignal(sys.Signal.Terminate, () => { log.push("t1"); });
+        let i2 = sys.onSignal(sys.Signal.Interrupt, () => { log.push("i2"); });
+        let t2 = sys.onSignal(sys.Signal.Terminate, () => { log.push("t2"); });
+        raiseTaken(15);
+        raiseTaken(2);
+        raiseTaken(15);
+        for (let i = 0; i < 300 && log.length < 6; i++) { time.sleep(0.01); }
+        time.sleep(0.1);
+        for e in log { fmt.println(e); }
+        return 0;
+    }
+    fmt.println(show(process.runCaptured(args[0], ["child"])));
+    return 0;
+}
+""",
+            "0 t1/t2/i1/i2/t1/t2");
+        s.onlyOn(sys.Platform.Linux, "the cases raise POSIX signals at themselves");
+
+        // exitOnRepeat: the second arrival since the registration ends the
+        // process at once, while the thread never suspends. A later
+        // registration without it does not undo it; stop() of the flagged one
+        // does; and only arrivals after the registration count.
+        s.run(
+            "signals: exitOnRepeat ends a busy program at the second arrival since its registration",
+            prelude() + """
+fn main(): int {
+    let args = arguments();
+    if args.length > 2 && args[1] == "child" {
+        let what = args[2];
+        let number = 2;
+        let signal = sys.Signal.Interrupt;
+        if what == "term" {
+            number = 15;
+            signal = sys.Signal.Terminate;
+        }
+        if what == "late" {
+            let early = sys.onSignal(signal, () => {});
+            raiseTaken(number);
+        }
+        let flagged = sys.onSignal(signal, () => {}, { exitOnRepeat: true });
+        let unflagged = sys.onSignal(signal, () => {});
+        if what == "stopped" { flagged.stop(); }
+        raiseTaken(number);
+        fmt.println("first");
+        if what == "late" {
+            blockThread(200);
+            fmt.println("still alive");
+        }
+        raiseTaken(number);
+        blockThread(1000);
+        fmt.println("second");
+        return 0;
+    }
+    let a = process.runCaptured(args[0], ["child", "int"]);
+    let b = process.runCaptured(args[0], ["child", "term"]);
+    let c = process.runCaptured(args[0], ["child", "stopped"]);
+    let d = process.runCaptured(args[0], ["child", "late"]);
+    fmt.println(f"{show(a)} | {show(b)} | {show(c)} | {show(d)}");
+    return 0;
+}
+""",
+            "130 first | 143 first | 0 first/second | 130 first/still alive");
+        s.onlyOn(sys.Platform.Linux, "the cases raise POSIX signals at themselves");
+
+        // The flag is the registration's, whichever thread made it: main,
+        // which has none, is busy, and the spawned thread's flag ends it.
+        s.run(
+            "signals: exitOnRepeat of another thread's registration ends the process",
+            prelude() + """
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "child" {
+        let ready = sys.Flag();
+        let t = thread.spawn(() => {
+            let h = sys.onSignal(sys.Signal.Terminate, () => {}, { exitOnRepeat: true });
+            ready.set();
+            time.sleep(3.0);
+        });
+        ready.wait();
+        raiseTaken(15);
+        fmt.println("first");
+        raiseTaken(15);
+        blockThread(1000);
+        fmt.println("second");
+        return 0;
+    }
+    fmt.println(show(process.runCaptured(args[0], ["child"])));
+    return 0;
+}
+""",
+            "143 first");
+        s.onlyOn(sys.Platform.Linux, "the cases raise POSIX signals at themselves");
+
+        // A graceful exit that hangs: the first signal's handler calls
+        // sys.exit, main's registration is released, and another thread never
+        // reaches a switch. The second signal still ends the process.
+        s.run(
+            "signals: exitOnRepeat still ends a graceful exit that hangs on a busy thread",
+            prelude() + """
+fn main(): int {
+    let args = arguments();
+    if args.length > 1 && args[1] == "child" {
+        let h = sys.onSignal(sys.Signal.Interrupt, () => {
+            fmt.println("exiting");
+            // Behind a condition: a lambda that always exits is typed
+            // noreturn, which onSignal's `() => none` does not take.
+            let status = args.length - 2;
+            if status == 0 { sys.exit(status); }
+        }, { exitOnRepeat: true });
+        let ready = sys.Flag();
+        let t = thread.spawn(() => {
+            ready.set();
+            do unsafe { __c__("while (hzstd_exit_status() < 0) { usleep(1000); }"); };
+            // Main's loop has ended and released its registrations by now.
+            blockThread(500);
+            raiseSignal(2);
+            blockThread(5000);
+            fmt.println("survived");
+        });
+        // The thread must be running its task, or sys.exit stops it first.
+        ready.wait();
+        raiseSignal(2);
+        time.sleep(60.0);
+        return 0;
+    }
+    fmt.println(show(process.runCaptured(args[0], ["child"])));
+    return 0;
+}
+""",
+            "130 exiting");
+        s.onlyOn(sys.Platform.Linux, "the cases raise POSIX signals at themselves");
+    }
+}

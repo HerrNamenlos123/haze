@@ -12,14 +12,14 @@ import ui_elements
 //
 //   2. A WATCHER must still be able to open that gate. A watcher is a
 //      computed of its own, deliberately not a dependency of any template
-//      (rx.watch runs its source under the watcher's own node), so writing
+//      (a watcher evaluates its source under its own node), so writing
 //      a watched value leaves every template clean. If the gate only asked
 //      "is the template dirty", such a write would be skipped forever --
 //      the callback that would have dirtied the template is exactly the one
 //      not running -- and the component would render permanently stale
-//      state. What actually carries the invalidation is the watcher's
-//      scheduler, which queues the job at write time; needsUpdate() reads
-//      that queue, and these cases pin that down.
+//      state. What actually carries the invalidation is the watcher queue
+//      (rx.watchByQueue) the write appends to; needsUpdate() reads that
+//      queue, and these cases pin that down.
 //
 // No layout engine and no renderer are wired up (measureText is optional and
 // nothing here measures text), so nothing has a bounding box and no hit test
@@ -161,8 +161,8 @@ fn main(): int {
     state.checkInt("no extra watcher run", state.watcherRuns, 1);
     state.checkInt("no extra template run", state.childRuns, 3);
 
-    // Writing the same value again still schedules the job (the node went
-    // dirty), but rx.watch's own hasChanged check must stop the callback --
+    // Writing the same value again still queues the watcher (the node went
+    // dirty), but the job's own hasChanged check must stop the callback --
     // and with nothing written, the frame after it must idle again.
     watched := 3;
     ui.process();

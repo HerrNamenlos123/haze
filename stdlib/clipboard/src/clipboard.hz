@@ -42,7 +42,7 @@ import image
 //   image/png       readPng / readImage / writePng / writeImage. Offered
 //                   whenever ANY image is on the clipboard -- a Windows
 //                   bitmap, a JPEG from a browser -- and converted on read
-//                   (readPngAsync converts off the calling thread).
+//                   (readPng does not hold up other tasks meanwhile).
 //   image/svg+xml   readSvg / write({ svg })
 //   text/uri-list   readFiles / writeFiles, plus the raw list via readData.
 //   anything else   readData / write({ data: [...] }), stored natively under
@@ -85,7 +85,15 @@ import image
 //
 // Reading from another program is synchronous: it asks the owner and waits
 // for the answer (for at most 1.5 seconds at a time, if the owner hangs).
-// readPngAsync is the exception, for a frame loop that must not wait.
+// readPng and readImage are the exceptions: where the transfer can be handed to
+// a thread, only the calling task waits.
+//
+// === Suspension ===========================================================
+//
+// readPng and readImage suspend the calling task. So does write with a picture,
+// or with a png where the platform needs its pixels, which encodes or decodes
+// on the way: see image.encodePng and image.decode. None of these may run
+// inside a computed or a template.
 //
 // === Allocation ===========================================================
 //
@@ -169,10 +177,7 @@ namespace clipboard_ffi {
     export extern C fn haze_clipboard_html_fragment(markup: str): haze_clipboard_range_t :: final;
     export extern C fn haze_clipboard_read_files(selection: i32): haze_clipboard_files_t :: final;
     export extern C fn haze_clipboard_file_uri(path: str): haze_clipboard_bytes_t :: final;
-    export extern C fn haze_clipboard_read_image(selection: i32): haze_clipboard_image_t :: final;
-    export extern C fn haze_clipboard_read_image_start(selection: i32): cptr :: final;
-    export extern C fn haze_clipboard_read_image_done(job: cptr): bool :: final;
-    export extern C fn haze_clipboard_read_image_result(job: cptr): haze_clipboard_image_t :: final;
+    export extern C noemit fn haze_clipboard_read_image_suspending(selection: i32): haze_clipboard_image_t :: final, context;
     export extern C fn haze_clipboard_change_count(selection: i32): int :: final;
     export extern C fn haze_clipboard_owns(selection: i32): bool :: final;
     export extern C fn haze_clipboard_available(selection: i32): bool :: final;
@@ -492,25 +497,31 @@ fn setPixels(native: cptr, picture: image.Image): bool {
     return clipboard_ffi.haze_clipboard_content_set_pixels(native, picture.width, picture.height, picture.channels, ptr);
 }
 
-// The PNG representation of a write, and -- on platforms whose native image
-// format is a bitmap (Windows) -- the decoded pixels to build it from.
-fn addImage(native: cptr, content: Content): Error | none {
+// The picture of a write in the forms the platform takes: the PNG, and -- on
+// platforms whose native image format is a bitmap (Windows) -- the decoded
+// pixels to build it from.
+struct WriteImage {
+    png: Bytes;
+    pixels: image.Image | none = none;
+}
+
+// Encodes or decodes what `content`'s picture needs. This can suspend, so it
+// is done before the native content exists, which a task killed meanwhile
+// would never free.
+fn prepareImage(content: Content): Result<WriteImage | none, Error> {
     let needsPixels = clipboard_ffi.haze_clipboard_needs_pixels();
     if content.png {
         let png = content.png;
-        if !addBytes(native, mime.Png, png) {
-            return Error { message: "out of memory" };
-        }
+        let prepared = WriteImage { png: png };
         if needsPixels {
             let decoded = image.decode(png);
             if !decoded {
                 return invalid(f"png is not a readable image: {decoded.message}");
             }
-            if !setPixels(native, decoded) {
-                return invalid("png has an unusable size");
-            }
+            prepared.pixels = decoded;
         }
-        return none;
+        let result: WriteImage | none = prepared;
+        return result;
     }
     if content.picture {
         let picture = content.picture;
@@ -518,17 +529,30 @@ fn addImage(native: cptr, content: Content): Error | none {
         if !png {
             return invalid(f"cannot encode the picture: {png.message}");
         }
-        if !addBytes(native, mime.Png, png) {
-            return Error { message: "out of memory" };
+        let prepared = WriteImage { png: png };
+        if needsPixels {
+            prepared.pixels = picture;
         }
-        if needsPixels && !setPixels(native, picture) {
-            return invalid("the picture has an unusable size");
+        let result: WriteImage | none = prepared;
+        return result;
+    }
+    let nothing: WriteImage | none = none;
+    return nothing;
+}
+
+fn addImage(native: cptr, content: Content, prepared: WriteImage): Error | none {
+    if !addBytes(native, mime.Png, prepared.png) {
+        return Error { message: "out of memory" };
+    }
+    if let picture = prepared.pixels {
+        if !setPixels(native, picture) {
+            return invalid(content.png ? "png has an unusable size" : "the picture has an unusable size");
         }
     }
     return none;
 }
 
-fn fill(native: cptr, content: Content): Error | none {
+fn fill(native: cptr, content: Content, picture: WriteImage | none): Error | none {
     let ok = true;
     let hasText = false;
     if content.text {
@@ -547,9 +571,11 @@ fn fill(native: cptr, content: Content): Error | none {
     if !ok {
         return Error { message: "out of memory" };
     }
-    let imageError = addImage(native, content);
-    if imageError {
-        return imageError;
+    if let prepared = picture {
+        let imageError = addImage(native, content, prepared);
+        if imageError {
+            return imageError;
+        }
     }
     if content.data {
         let entries: []Data = content.data;
@@ -597,8 +623,12 @@ fn fill(native: cptr, content: Content): Error | none {
 }
 
 fn writeTo(selection: i32, content: Content): Result<none, Error> {
+    let picture = prepareImage(content);
+    if !picture {
+        return picture;
+    }
     let native = clipboard_ffi.haze_clipboard_content_new();
-    let failure = fill(native, content);
+    let failure = fill(native, content, picture);
     if failure {
         clipboard_ffi.haze_clipboard_content_free(native);
         return failure;
@@ -766,9 +796,30 @@ export fn readSvg(options: TextOptions = {}): Result<str, Error> {
     return readStringFrom(CLIPBOARD, mime.Svg, options);
 }
 
-// The clipboard's image as a PNG file, whatever form the source put it in.
+// The clipboard's image as a PNG file, whatever form the source put it in. It
+// takes what is on the clipboard at this call, whatever is copied afterwards.
+//
+// Suspends the calling task, so other tasks run meanwhile:
+//
+//   - On Wayland the image is transferred from the program that owns it on a
+//     worker thread: megabytes of screenshot take tens of milliseconds to
+//     arrive, more from a busy owner. Elsewhere the clipboard is read on the
+//     calling task (on Windows that is a copy out of system memory; on X11 it
+//     waits for the owner, see Platform notes).
+//   - An image that is not a PNG already -- a Windows bitmap, a JPEG -- is
+//     converted on a thread of its own, which takes a hundred milliseconds and
+//     more per megapixel.
+//
+// It panics inside a computed or a template. To go on while it reads, spawn a
+// task:
+//
+//     let reading = task.spawn((): Result<Bytes, clipboard.Error> => clipboard.readPng());
+//     // ... each frame:
+//     if reading.isDone() {
+//         if let read = reading.join() { ... }
+//     }
 export fn readPng(): Result<Bytes, Error> {
-    let found = clipboard_ffi.haze_clipboard_read_image(CLIPBOARD);
+    let found = clipboard_ffi.haze_clipboard_read_image_suspending(CLIPBOARD);
     if found.status != 0 {
         return errorOf(found.status, messageOf(found.message, found.messageLength));
     }
@@ -776,105 +827,21 @@ export fn readPng(): Result<Bytes, Error> {
     if found.kind == IMAGE_PNG {
         return data;
     }
-    let picture = pictureOf(found, data);
-    if !picture {
-        return picture;
-    }
-    let png = image.encodePng(picture);
+    let png = found.kind == IMAGE_ENCODED
+        ? image.convertToPng(data)
+        : image.encodePng(image.Image.fromPixels(found.width, found.height, found.channels, data));
     if !png {
-        return invalid(f"cannot encode the clipboard image: {png.message}");
+        return invalid(f"cannot convert the clipboard image: {png.message}");
     }
     return png;
 }
 
-// The clipboard's image on its way to being a PNG file -- see readPngAsync.
-export ref struct PngRead {
-    // The read, until done() has collected what it found.
-    job: cptr;
-    reading: bool = true;
-    // The PNG, when the source provided one.
-    png?: Bytes;
-    // Anything else, being converted on a worker thread.
-    converting?: image.PngEncode;
-    // The clipboard held no image, or could not be read.
-    failure?: Error;
-
-    // Whether result() is there. This is also what moves the read along, so
-    // it has to be polled.
-    mut fn done(): bool {
-        if this.reading {
-            if !clipboard_ffi.haze_clipboard_read_image_done(this.job) {
-                return false;
-            }
-            this.reading = false;
-            this.take(clipboard_ffi.haze_clipboard_read_image_result(this.job));
-        }
-        if let job = this.converting {
-            return job.done();
-        }
-        return true;
-    }
-
-    mut fn take(found: clipboard_ffi.haze_clipboard_image_t) {
-        if found.status != 0 {
-            this.failure = errorOf(found.status, messageOf(found.message, found.messageLength));
-            return;
-        }
-        let data = bytesOf(found.data, found.length);
-        if found.kind == IMAGE_PNG {
-            this.png = data;
-        }
-        else if found.kind == IMAGE_ENCODED {
-            this.converting = image.convertToPngAsync(data);
-        }
-        else {
-            this.converting = image.encodePngAsync(image.Image.fromPixels(found.width, found.height, found.channels, data));
-        }
-    }
-
-    // What readPng() would have returned. Panics before done().
-    mut fn result(): Result<Bytes, Error> {
-        if !this.done() {
-            sys.panic("PngRead.result() before the image is read -- check done() first");
-        }
-        if let failure = this.failure {
-            return failure;
-        }
-        if let png = this.png {
-            return png;
-        }
-        if let job = this.converting {
-            let png = job.result();
-            if !png {
-                return invalid(f"cannot convert the clipboard image: {png.message}");
-            }
-            return png;
-        }
-        return Error { kind: ErrorKind.NotFound, message: "the clipboard holds no image" };
-    }
-}
-
-// readPng() for a caller that must not wait -- a frame loop. It takes what
-// is on the clipboard at this call, whatever is copied afterwards, but none
-// of the slow parts happen on the calling thread:
+// The clipboard's image, decoded (RGBA). Suspends the calling task, as readPng
+// does: it must not run inside a computed or a template.
 //
-//   - On Wayland the image is transferred from the program that owns it on
-//     a worker thread: megabytes of screenshot take tens of milliseconds to
-//     arrive, more from a busy owner. Elsewhere the clipboard is read before
-//     this returns (on Windows that is a copy out of system memory; on X11
-//     it waits for the owner, see Platform notes).
-//   - An image that is not a PNG already -- a Windows bitmap, a JPEG -- is
-//     converted on a worker thread, which takes a hundred milliseconds and
-//     more per megapixel.
-//
-// Poll done() (once a frame, say), then take the result().
-export fn readPngAsync(): mut PngRead {
-    return PngRead { job: clipboard_ffi.haze_clipboard_read_image_start(CLIPBOARD) };
-}
-
-// The clipboard's image, decoded (RGBA).
+//     if let picture = clipboard.readImage() { fmt.println(picture.width); }
 export fn readImage(): Result<image.Image, Error> {
-    let found = clipboard_ffi.haze_clipboard_read_image(CLIPBOARD);
+    let found = clipboard_ffi.haze_clipboard_read_image_suspending(CLIPBOARD);
     if found.status != 0 {
         return errorOf(found.status, messageOf(found.message, found.messageLength));
     }

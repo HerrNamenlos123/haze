@@ -14,8 +14,7 @@
 #include <hzstd/include/hzstd_memory.h>
 #include <hzstd/include/hzstd_platform.h>
 #include <hzstd/include/hzstd_string.h>
-
-#include <stdatomic.h>
+#include <hzstd/include/hzstd_worker_job.h>
 
 #include "hzcb_common.c"
 #if defined(HAZE_PLATFORM_WIN32)
@@ -306,7 +305,7 @@ haze_clipboard_bytes_t haze_clipboard_file_uri(hzstd_str_t path)
   return result;
 }
 
-haze_clipboard_image_t haze_clipboard_read_image(hzstd_i32_t selection)
+static haze_clipboard_image_t haze_clipboard_read_image(hzstd_i32_t selection)
 {
   haze_clipboard_image_t result = { 0 };
   hzcb_error_t err = { 0 };
@@ -337,63 +336,60 @@ haze_clipboard_image_t haze_clipboard_read_image(hzstd_i32_t selection)
   return result;
 }
 
-// An image being read without the caller waiting for it. GC memory: it holds
-// the result for the Haze side.
+// The transfer of an image from the program that owns it, on a worker thread
+// (hzstd_worker_job.h).
 typedef struct {
+  hzstd_worker_job_t job;
   int transfer;
-  haze_clipboard_image_t result;
-  atomic_int done;
+  int status;
+  int kind;
+  // malloc memory, until the task has copied it (haze_clipboard_image_job_dispose).
+  hzcb_buf_t encoded;
+  hzcb_error_t error;
 } haze_clipboard_image_job_t;
+
+static void haze_clipboard_image_job_dispose(void *job_)
+{
+  haze_clipboard_image_job_t *job = job_;
+  hzcb_buf_free(&job->encoded);
+}
 
 static void haze_clipboard_image_job_run(void *job_)
 {
   haze_clipboard_image_job_t *job = job_;
-  hzcb_error_t err = { 0 };
-  hzcb_buf_t encoded = { 0 };
-  int kind = 0;
-  job->result.status = hzcb_read_image_finish(job->transfer, &kind, &encoded, &err);
-  if (job->result.status == HZCB_OK) {
-    job->result.kind = kind;
-    job->result.data = haze_clipboard_copy(encoded.data, encoded.size);
-    job->result.length = (hzstd_int_t)encoded.size;
+  job->status = hzcb_read_image_finish(job->transfer, &job->kind, &job->encoded, &job->error);
+}
+
+// haze_clipboard_read_image for a caller that must not hold up the other
+// tasks: where the platform can hand the transfer over (see
+// hzcb_read_image_begin), a worker thread waits for the clipboard's owner while
+// the task is suspended; where it cannot, the image is read here. Either way it
+// is what was on the clipboard at this call. A suspension point.
+haze_clipboard_image_t haze_clipboard_read_image_suspending(hzstd_context_t *ctx, hzstd_i32_t selection)
+{
+  hzstd_suspension_point(ctx);
+  int transfer = hzcb_read_image_begin(selection);
+  if (transfer < 0) {
+    return haze_clipboard_read_image(selection);
+  }
+  haze_clipboard_image_job_t *job = hzstd_worker_job_new(
+      sizeof(haze_clipboard_image_job_t), haze_clipboard_image_job_dispose, "clipboard image read");
+  job->transfer = transfer;
+  hzstd_worker_job_await(ctx, job, haze_clipboard_image_job_run);
+
+  haze_clipboard_image_t result = { 0 };
+  result.status = job->status;
+  if (result.status == HZCB_OK) {
+    result.kind = job->kind;
+    result.data = haze_clipboard_copy(job->encoded.data, job->encoded.size);
+    result.length = (hzstd_int_t)job->encoded.size;
+    haze_clipboard_image_job_dispose(job);
   }
   else {
-    HAZE_CLIPBOARD_SET_MESSAGE(job->result, &err);
+    HAZE_CLIPBOARD_SET_MESSAGE(result, &job->error);
+    haze_clipboard_image_job_dispose(job);
   }
-  hzcb_buf_free(&encoded);
-  atomic_store_explicit(&job->done, 1, memory_order_release);
-}
-
-// haze_clipboard_read_image for a caller that must not wait: where the
-// platform can hand the transfer over (see hzcb_read_image_begin), a worker
-// thread waits for the clipboard's owner; where it cannot, the image is read
-// here, before this returns. Either way the job has what was on the clipboard
-// at this call. (Jobs are passed as hzstd_cptr_t, which is how the Haze side
-// declares them.)
-hzstd_cptr_t haze_clipboard_read_image_start(hzstd_i32_t selection)
-{
-  haze_clipboard_image_job_t *job = hzstd_heap_allocate(sizeof(haze_clipboard_image_job_t), "clipboard image read");
-  atomic_init(&job->done, 0);
-  job->transfer = hzcb_read_image_begin(selection);
-  if (job->transfer < 0) {
-    job->result = haze_clipboard_read_image(selection);
-    atomic_store_explicit(&job->done, 1, memory_order_release);
-  }
-  else if (!hzstd_run_on_worker_thread(haze_clipboard_image_job_run, job)) {
-    haze_clipboard_image_job_run(job);
-  }
-  return job;
-}
-
-hzstd_bool_t haze_clipboard_read_image_done(hzstd_cptr_t job)
-{
-  return atomic_load_explicit(&((haze_clipboard_image_job_t *)job)->done, memory_order_acquire) != 0;
-}
-
-// Only once haze_clipboard_read_image_done.
-haze_clipboard_image_t haze_clipboard_read_image_result(hzstd_cptr_t job)
-{
-  return ((haze_clipboard_image_job_t *)job)->result;
+  return result;
 }
 
 // ---------- state ----------

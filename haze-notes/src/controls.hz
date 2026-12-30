@@ -182,7 +182,7 @@ fn eraserTouches(polygon: []Vec2, start: Vec2, end: Vec2, radius: real): bool {
 // A screenshot is megabytes, so that happens on a worker thread; a step
 // collects it once it is done.
 ref struct ImagePaste {
-    reading?: mut clipboard.PngRead;
+    reading: Future<Result<Bytes, clipboard.Error>> | none = none;
     // The image's size, in its own pixels.
     width: int = 0;
     height: int = 0;
@@ -190,17 +190,25 @@ ref struct ImagePaste {
     failed: bool = false;
 
     fn constructor(): mut ImagePaste {
-        return ImagePaste { reading: clipboard.readPngAsync(), png: Bytes() };
+        let reading = task.spawn((): Result<Bytes, clipboard.Error> => clipboard.readPng(), { background: true });
+        // The task reads the clipboard now, up to where it waits for a
+        // worker thread.
+        sys.yield();
+        return ImagePaste { reading: reading, png: Bytes() };
     }
 
     // Moves the paste along. True once it has its PNG, or has failed.
     mut fn step(): bool {
         if let read = this.reading {
-            if !read.done() {
+            if !read.isDone() {
                 return false;
             }
             this.reading = none;
-            let png = read.result();
+            let joined = read.join();
+            if joined is TaskError {
+                sys.panic("The clipboard read task was killed while the editor runs");
+            }
+            let png: Result<Bytes, clipboard.Error> = joined;
             if !png {
                 return this.fail(png.message);
             }
@@ -253,7 +261,7 @@ ref struct EditorControls {
     // ── Exporting a PDF ─────────────────────────────────────────────
     // The save dialog while it is open, and the document it is for -- the
     // one open when Export was clicked.
-    exportDialog: filedialog.PendingDialog | none = none;
+    exportDialog: Future<filedialog.DialogResult> | none = none;
     exportDocument: DocumentFile | none = none;
     exporting?: mut PdfExport;
     // What the export button shows, and whether it can be clicked.
@@ -536,7 +544,7 @@ ref struct EditorControls {
         }
         let suggestion = this.path.length > 0 ? pdfPathFor(this.path) : "";
         this.exportDocument = doc;
-        this.exportDialog = filedialog.saveFileAsync({ filters: "pdf", defaultPath: suggestion });
+        this.exportDialog = task.spawn((): filedialog.DialogResult => filedialog.saveFile({ filters: "pdf", defaultPath: suggestion }), { background: true });
         this.exportBusy := true;
         this.setExportLabel("Choose where to save...");
     }
@@ -549,13 +557,17 @@ ref struct EditorControls {
 
     mut fn stepExport() {
         if let dialog = this.exportDialog {
-            if !dialog.done() {
+            if !dialog.isDone() {
                 return;
             }
             this.exportDialog = none;
             let doc = this.exportDocument;
             this.exportDocument = none;
-            let result = dialog.result();
+            let joined = dialog.join();
+            if joined is TaskError {
+                sys.panic("The export dialog task was killed while the editor runs");
+            }
+            let result: filedialog.DialogResult = joined;
             if result is filedialog.DialogSuccess {
                 if let d = doc {
                     this.exporting = PdfExport(withPdfExtension(result.path), d);

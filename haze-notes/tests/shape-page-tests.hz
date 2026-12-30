@@ -31,8 +31,8 @@ fn near(a: real, b: real): bool {
 }
 
 // The A4 document the web app makes, with these pages.
-fn documentOf(pages: [][]Shape): DocumentFile {
-    let list: []Page = [];
+fn documentOf(pages: []mut []mut Shape): DocumentFile {
+    let list: mut []mut Page = [];
     for shapes in pages {
         list.push(Page { shapes: shapes });
     }
@@ -51,20 +51,20 @@ fn documentOf(pages: [][]Shape): DocumentFile {
 
 // `count` blank pages.
 fn blankDocument(count: int): DocumentFile {
-    let pages: [][]Shape = [];
+    let pages: mut []mut []mut Shape = [];
     for (let i = 0; i < count; i++) {
-        let blank: []Shape = [];
+        let blank: mut []mut Shape = [];
         pages.push(blank);
     }
     return documentOf(pages);
 }
 
-fn image(x: real, y: real, w: real, h: real): ImageShape {
+fn image(x: real, y: real, w: real, h: real): mut ImageShape {
     return ImageShape { variant: "Image", position: Vec2(x, y), size: Vec2(w, h), png: Bytes("\u0000\u0000\u0000") };
 }
 
-fn stroke(x: real, y: real): LineShape {
-    let points: []Point = [
+fn stroke(x: real, y: real): mut LineShape {
+    let points: mut []Point = [
         Point { x: x, y: y, pressure: 0.5 },
         Point { x: x + 10.0, y: y + 2.0, pressure: 0.5 },
         Point { x: x + 20.0, y: y - 1.0, pressure: 0.5 },
@@ -158,12 +158,12 @@ fn loadedFrom(state: mut State, name: str, path: str): DocumentFile | none {
 }
 
 // A two-point stroke: the one the load cases were measured with.
-fn shortStroke(x: real, y: real): Shape {
-    let points: []Point = [Point { x: x, y: y, pressure: 0.5 }, Point { x: x + 10.0, y: y + 2.0, pressure: 0.5 }];
+fn shortStroke(x: real, y: real): mut Shape {
+    let points: mut []Point = [Point { x: x, y: y, pressure: 0.5 }, Point { x: x + 10.0, y: y + 2.0, pressure: 0.5 }];
     return LineShape { variant: "Line", points: points, penColor: "#000000", penThickness: 0.5 };
 }
 
-fn imageShape(x: real, y: real, w: real, h: real): Shape {
+fn imageShape(x: real, y: real, w: real, h: real): mut Shape {
     return image(x, y, w, h);
 }
 
@@ -174,10 +174,10 @@ fn yOf(page: Page, i: int): real {
         return -1000000.0;
     }
     let shape = page.shapes[i];
-    if shape is ImageShape {
+    if shape is mut ImageShape {
         return shape.position.y;
     }
-    if shape is LineShape {
+    if shape is mut LineShape {
         return shape.points[0].y;
     }
     return -1000000.0;
@@ -195,7 +195,7 @@ fn main(): int {
     let pasted = image(4.4, 30.0, 200.0, 42.2);
     doc.data.pages[0].shapes.push(pasted);
     translateShape(pasted, Vec2(0.0, 291.3));
-    let selection: []Shape = [pasted];
+    let selection: []mut Shape = [pasted];
     let page = settleShapes(doc, 0, selection);
     state.check("dragged: now on the second page", page == 1);
     state.check("dragged: gone from the first", doc.data.pages[0].shapes.length == 0);
@@ -209,7 +209,7 @@ fn main(): int {
     let kept = image(10.0, 10.0, 50.0, 50.0);
     within.data.pages[1].shapes.push(kept);
     translateShape(kept, Vec2(20.0, 200.0));
-    let keptSelection: []Shape = [kept];
+    let keptSelection: []mut Shape = [kept];
     state.check("within: stays on its page", settleShapes(within, 1, keptSelection) == 1);
     state.check("within: still there once", timesOn(within.data.pages[1], kept) == 1);
     state.check("within: not moved", near(kept.position.y, 210.0) && near(kept.position.x, 30.0));
@@ -222,8 +222,8 @@ fn main(): int {
     let lower = image(10.0, 297.0 + 5.1 - 1.0, 20.0, 2.0);
     gap.data.pages[0].shapes.push(upper);
     gap.data.pages[0].shapes.push(lower);
-    let upperSelection: []Shape = [upper];
-    let lowerSelection: []Shape = [lower];
+    let upperSelection: []mut Shape = [upper];
+    let lowerSelection: []mut Shape = [lower];
     state.check("gap: nearer the first page, stays", settleShapes(gap, 0, upperSelection) == 0);
     state.check("gap: nearer the second, goes", settleShapes(gap, 0, lowerSelection) == 1);
     state.check("gap: the second holds only that one",
@@ -233,7 +233,7 @@ fn main(): int {
     let above = blankDocument(2);
     let high = image(10.0, -150.0, 20.0, 20.0);
     above.data.pages[0].shapes.push(high);
-    let highSelection: []Shape = [high];
+    let highSelection: []mut Shape = [high];
     state.check("above: no page before the first", settleShapes(above, 0, highSelection) == 0);
     state.check("above: not moved", near(high.position.y, -150.0) && timesOn(above.data.pages[0], high) == 1);
 
@@ -245,7 +245,7 @@ fn main(): int {
     let picture = image(40.0, 300.0, 100.0, 100.0);
     pair.data.pages[0].shapes.push(line);
     pair.data.pages[0].shapes.push(picture);
-    let pairSelection: []Shape = [line, picture];
+    let pairSelection: []mut Shape = [line, picture];
     state.check("pair: to the second page", settleShapes(pair, 0, pairSelection) == 1);
     state.check("pair: both went", timesOn(pair.data.pages[1], line) == 1 && timesOn(pair.data.pages[1], picture) == 1 && pair.data.pages[0].shapes.length == 0);
     state.check("pair: the stroke's points went along", near(line.points[0].y, 290.0 - 307.0) && near(line.points[2].y, 289.0 - 307.0) && near(line.points[1].x, 40.0));
@@ -254,7 +254,7 @@ fn main(): int {
     // Pasting a clipboard with no shapes in it settles nothing.
     fmt.println("case: nothing selected");
     let nothing = blankDocument(3);
-    let noShapes: []Shape = [];
+    let noShapes: mut []mut Shape = [];
     state.check("nothing: the page it was given", settleShapes(nothing, 2, noShapes) == 2);
     state.check("nothing: no page added", nothing.data.pages.length == 3);
 
@@ -263,7 +263,7 @@ fn main(): int {
     let past = blankDocument(2);
     let far = image(10.0, 3.0 * 307.0 + 100.0, 20.0, 20.0);
     past.data.pages[0].shapes.push(far);
-    let farSelection: []Shape = [far];
+    let farSelection: []mut Shape = [far];
     state.check("past: on the page it lies on", settleShapes(past, 0, farSelection) == 3);
     state.check("past: pages up to it, and one more", past.data.pages.length == 5);
     state.check("past: there, once", past.data.pages.length > 3 && timesOn(past.data.pages[3], far) == 1 && shapeCount(past) == 1);
@@ -285,10 +285,10 @@ fn main(): int {
         for (let i = 0; i < bystanders; i++) {
             doc.data.pages[source].shapes.push(image(random.between(0.0, 200.0), random.between(0.0, 280.0), 5.0, 5.0));
         }
-        let moved: []Shape = [];
+        let moved: mut []mut Shape = [];
         let count = 1 + random.below(3);
         for (let i = 0; i < count; i++) {
-            let shape: Shape = random.next() < 0.5
+            let shape: mut Shape = random.next() < 0.5
                 ? stroke(random.between(0.0, 190.0), random.between(5.0, 290.0))
                 : image(random.between(0.0, 200.0), random.between(0.0, 280.0), random.between(1.0, 150.0), random.between(1.0, 150.0));
             doc.data.pages[source].shapes.push(shape);
@@ -299,7 +299,7 @@ fn main(): int {
             translateShape(shape, d);
         }
         let box = moved[0].getBBox();
-        let worldTops: []real = [];
+        let worldTops: mut []real = [];
         for shape in moved {
             box = combineBBox(box, shape.getBBox());
             worldTops.push(source as real * 307.0 + shape.getBBox().top);
@@ -341,9 +341,9 @@ fn main(): int {
     // What the report's file holds: the image dragged onto the second page is
     // still in the first page's shapes, 14 mm into the second.
     fmt.println("case: a file with an image left behind");
-    let leftBehindFirst: []Shape = [imageShape(4.9, 4.5, 200.0, 29.7), imageShape(4.4, 321.3, 200.0, 42.2)];
-    let leftBehindSecond: []Shape = [shortStroke(20.0, 100.0)];
-    let leftBehindThird: []Shape = [];
+    let leftBehindFirst: mut []mut Shape = [imageShape(4.9, 4.5, 200.0, 29.7), imageShape(4.4, 321.3, 200.0, 42.2)];
+    let leftBehindSecond: mut []mut Shape = [shortStroke(20.0, 100.0)];
+    let leftBehindThird: mut []mut Shape = [];
     let leftBehind = documentOf([leftBehindFirst, leftBehindSecond, leftBehindThird]);
     if let doc = loaded(state, "left-behind", leftBehind) {
         state.check("left behind: no page added", doc.data.pages.length == 3);
@@ -368,9 +368,9 @@ fn main(): int {
     // A dot 3.5 mm below its page's bottom edge, from the web app: the gap's
     // nearer page is its own.
     fmt.println("case: a dot just below its page");
-    let dotPages: [][]Shape = [];
+    let dotPages: mut []mut []mut Shape = [];
     for (let i = 0; i < 8; i++) {
-        let shapes: []Shape = [];
+        let shapes: mut []mut Shape = [];
         if i == 4 {
             shapes.push(shortStroke(50.0, 300.5));
         }
@@ -382,8 +382,8 @@ fn main(): int {
     }
 
     fmt.println("case: a stroke above its page");
-    let aboveFirst: []Shape = [];
-    let aboveSecond: []Shape = [shortStroke(20.0, -100.0)];
+    let aboveFirst: mut []mut Shape = [];
+    let aboveSecond: mut []mut Shape = [shortStroke(20.0, -100.0)];
     if let doc = loaded(state, "above", documentOf([aboveFirst, aboveSecond])) {
         state.check("above: on the page before", doc.data.pages[0].shapes.length == 1 && doc.data.pages[1].shapes.length == 0);
         state.check("above: where it lies", near(yOf(doc.data.pages[0], 0), 207.0));
@@ -391,8 +391,8 @@ fn main(): int {
 
     // A load adds no pages: beyond the last page, the last one has it.
     fmt.println("case: beyond the last page");
-    let beyondFirst: []Shape = [imageShape(10.0, 1000.0, 20.0, 20.0)];
-    let beyondSecond: []Shape = [];
+    let beyondFirst: mut []mut Shape = [imageShape(10.0, 1000.0, 20.0, 20.0)];
+    let beyondSecond: mut []mut Shape = [];
     if let doc = loaded(state, "beyond", documentOf([beyondFirst, beyondSecond])) {
         state.check("beyond: no page added", doc.data.pages.length == 2);
         state.check("beyond: on the last page", doc.data.pages[1].shapes.length == 1);
@@ -401,7 +401,7 @@ fn main(): int {
 
     // Shapes on their own page are left alone, in their order.
     fmt.println("case: everything on its page");
-    let inPlace: []Shape = [imageShape(1.0, 1.0, 5.0, 5.0), shortStroke(20.0, 280.0), imageShape(1.0, 2.0, 5.0, 5.0)];
+    let inPlace: mut []mut Shape = [imageShape(1.0, 1.0, 5.0, 5.0), shortStroke(20.0, 280.0), imageShape(1.0, 2.0, 5.0, 5.0)];
     if let doc = loaded(state, "in-place", documentOf([inPlace])) {
         state.check("in place: all three, in order",
             doc.data.pages[0].shapes.length == 3 && near(yOf(doc.data.pages[0], 0), 1.0)

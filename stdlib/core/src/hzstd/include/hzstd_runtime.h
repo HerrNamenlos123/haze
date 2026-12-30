@@ -24,27 +24,137 @@ void hzstd_initialize_main_thread(void);
 // thread's scheduler until no task keeps the thread alive, then `end_fn` (if
 // not NULL) as one more task; returns what `main_fn` returned.
 int32_t hzstd_sched_run_main(int32_t (*main_fn)(hzstd_context_t *ctx), void (*end_fn)(hzstd_context_t *ctx));
-// A new task on the thread of `ctx`, running entry(its context, arg) with a
-// copy of the context's settings and of the task's task-local values; it
-// starts when the spawner suspends (C384). `future` (or NULL) is settled as
-// killed or never ran if the task is killed; the entry completes it otherwise.
 // The profiler's record of the scheduler (hzstd_sched.c, docs/profiler-timelines.md).
 void hzstd_sched_trace_begin(void);
 void hzstd_sched_trace_end(hzstd_profiling_result_t *result, double time_ref);
 // Seconds per tick of the threads' CPU clocks (Windows: the TSC, learnt by the watchdog).
 double hzstd_cpu_seconds_per_tick(void);
 
+// A new task on the thread of `ctx`, running entry(its context, arg) with a
+// copy of the context's settings and of the task's task-local values; it
+// starts when the spawner suspends (C384). `priority` (0 to 255, higher runs
+// first, S6-1) is the level it is ready at. `future` (or NULL) is settled as
+// killed or never ran if the task is killed; the entry completes it otherwise.
 void hzstd_task_spawn(hzstd_context_t *ctx,
                       hzstd_task_entry_t entry,
                       void *arg,
                       bool background,
+                      hzstd_int_t priority,
                       hzstd_future_core_t *future,
                       hzstd_source_location_t spawned_at);
+// The calling task's own priority.
+hzstd_int_t hzstd_task_priority(hzstd_context_t *ctx);
+
+// ── Event registrations (docs/async-decisions.md S6-2) ──────────────────────
+//
+// What runs Haze code on an event later (a signal handler, a watcher, a window
+// handler) records at registration where and how that code runs: the thread of
+// the registering task, a copy of its settings and the priority its task will
+// have. The event's task is then made from C on that thread, running no Haze
+// code of its own. The struct is plain data: the user keeps it in memory that
+// lives as long as the registration (a signal registration embeds it in
+// uncollectable memory).
+typedef struct {
+  hzstd_thread_t *thread;
+  hzstd_context_settings_t settings;
+  hzstd_int_t priority; // 0 to 255
+} hzstd_event_registration_t;
+// Records the thread of `ctx`, a copy of its settings and `priority` (0 to 255,
+// else it is an internal error); a caller that wants the registering task's own
+// level passes hzstd_task_priority(ctx).
+void hzstd_event_registration_init(hzstd_event_registration_t *registration, hzstd_context_t *ctx, hzstd_int_t priority);
+// A new task running entry(its context, arg) on the registration's thread with
+// its settings and priority, started when the thread's running task suspends
+// or at the top of its next turn. It has no parent task and no task-local
+// values. `background`: it does not keep the thread alive. Only the
+// registration's own thread calls it (anything else is an internal error, the
+// process ends); another thread asks that thread, through its inbox or a
+// pending flag the thread's loop reads.
+void hzstd_event_spawn(const hzstd_event_registration_t *registration, hzstd_task_entry_t entry, void *arg, bool background);
+
+// ── Signals (docs/async-decisions.md S6-7) ──────────────────────────────────
+//
+// The two signals a program can handle, on both systems (sys.Signal).
+#define HZSTD_SIGNAL_INTERRUPT 0
+#define HZSTD_SIGNAL_TERMINATE 1
+#define HZSTD_SIGNAL_COUNT 2
+typedef struct hzstd_signal_registration_t hzstd_signal_registration_t;
+// A handler for `signal` on the thread of `ctx`: each time the signal arrives
+// this thread spawns a background task at the highest priority running
+// entry(its context, arg). With `exit_on_repeat` the second arrival since this
+// call ends the process at once (_exit, no cleanup). The registration is
+// uncollectable memory that keeps `arg` alive; stop it with
+// hzstd_signal_unregister, or it ends with the thread.
+hzstd_signal_registration_t *hzstd_signal_register(hzstd_context_t *ctx, hzstd_int_t signal, bool exit_on_repeat, hzstd_task_entry_t entry, void *arg);
+// Ends a registration of the calling thread and frees it. It must be live.
+void hzstd_signal_unregister(hzstd_context_t *ctx, hzstd_signal_registration_t *registration);
+// A signal reached the process: called by the platform's signal thread (Linux:
+// the one in sigwait, Windows: the console control routine), which is a thread
+// Haze does not manage and which runs no Haze code. Routes it to the threads
+// that registered for it, or, when none did, ends the process gracefully
+// (status 130 or 143). When a registration with exit_on_repeat already saw
+// the signal (or one released by a graceful exit had), it ends the process at
+// once with that status.
+void hzstd_signal_arrived(hzstd_int_t signal);
 // Lets every task that is ready run first (C243). A suspension point.
 void hzstd_task_yield(hzstd_context_t *ctx);
 // Suspends the calling task for `ms` milliseconds of the thread's event loop
 // (time.sleep, C301): a libuv timer readies it.
 void hzstd_task_sleep_ms(hzstd_context_t *ctx, uint64_t ms);
+// hzstd_task_sleep_ms for a caller that has counted its suspension point
+// itself: a call that waits in steps is one suspension point.
+void hzstd_task_sleep_ms_counted(hzstd_context_t *ctx, uint64_t ms);
+// Blocking calls (S6-9, hzstd_sched.c "Blocking calls"). A short blocking
+// system call runs on libuv's thread pool: `fn(arg)` runs on a pool thread,
+// the calling task is suspended until it returned. `fn` runs no Haze code,
+// never panics, allocates no GC or arena memory, and reports errors as values
+// (its errno read there). `arg` is a block of `arg_size` bytes in the call's
+// record, which is uncollectable memory (scanned, so what the block points to
+// stays alive) that the task does not own while work runs: a task killed
+// meanwhile abandons it, and the thread's loop frees it once `fn` returned.
+// The task takes what it keeps and hands the record back with
+// hzstd_blocking_finish, which calls `free_arg(arg)` (NULL: nothing to free;
+// it must accept what the caller left in the block) and frees the record.
+// `free_arg` also runs, on the thread's loop, for the record of a killed task
+// and of a panic a recovery caught (hzstd_blocking_discard). A thread ends
+// only after its pool work finished.
+typedef void (*hzstd_blocking_fn_t)(void *arg);
+typedef void (*hzstd_blocking_free_t)(void *arg);
+// One job: copies `arg_size` bytes from `arg_init` into a new record, runs
+// `fn` on them and returns the record's block, which `fn` filled. A suspension
+// point.
+void *hzstd_task_run_blocking(hzstd_context_t *ctx, hzstd_blocking_fn_t fn, hzstd_blocking_free_t free_arg, const void *arg_init, size_t arg_size);
+// The same in steps, for a block whose size is only known at the call and for
+// more than one job on one record. None of them counts a suspension point:
+// the caller has, with hzstd_suspension_point. hzstd_blocking_new gives the
+// zeroed block of a new record (a task holds at most one at a time);
+// hzstd_blocking_run runs `fn` on it and suspends until it returned, any
+// number of times. No Haze code may run between the first run and the finish.
+void *hzstd_blocking_new(hzstd_context_t *ctx, size_t arg_size, hzstd_blocking_free_t free_arg);
+void hzstd_blocking_run(hzstd_context_t *ctx, void *arg, hzstd_blocking_fn_t fn);
+void hzstd_blocking_finish(hzstd_context_t *ctx, void *arg);
+// A panic recovery: frees the record a panic left behind, if any.
+void hzstd_blocking_discard(hzstd_context_t *ctx);
+// Whether `pointer` is inside the calling task's own stack, which is reused
+// once the task is killed: what a job reads from there is copied into it.
+bool hzstd_task_stack_holds(hzstd_context_t *ctx, const void *pointer);
+
+// A completion (S6-9): one task waits for one signal from any thread,
+// including a thread Haze does not manage. Malloc memory, two references: the
+// waiter's and the signaller's, each given back with hzstd_completion_release
+// (the waiter's by the waiting task after hzstd_completion_wait returned, or by
+// the kill if the task is killed while it waits).
+typedef struct hzstd_completion_t hzstd_completion_t;
+hzstd_completion_t *hzstd_completion_new(void);
+// Suspends the calling task until the completion is signalled, returns at once
+// if it was. At most one wait per completion. A suspension point.
+void hzstd_completion_wait(hzstd_context_t *ctx, hzstd_completion_t *c);
+// hzstd_completion_wait for a caller that has counted the suspension point
+// itself, before it started what signals the completion (hzstd_worker_job.h).
+void hzstd_completion_wait_counted(hzstd_context_t *ctx, hzstd_completion_t *c);
+// Any thread, once: a second signal traps.
+void hzstd_completion_signal(hzstd_completion_t *c);
+void hzstd_completion_release(hzstd_completion_t *c);
 // A future's shared core: its state and the tasks waiting for it. Every
 // function here may be called from any thread (S5-11).
 hzstd_future_core_t *hzstd_future_core_new(void);
@@ -354,6 +464,8 @@ _Noreturn void hzstd_panic_bad_stackref(hzstd_thread_t *thread, hzstd_stackref_t
       /* First: the allocation windows the longjmp left open are closed before anything can allocate. */             \
       hzstd_alloc_windows_restore(__hz_frame_##id->saved_alloc_window_depth);                                          \
       hzstd_panic_recovered(__hz_ctx);                                                                                 \
+      /* The record of a blocking call the panic left between its job and its finish. */                                \
+      hzstd_blocking_discard(__hz_ctx);                                                                                \
       /* The suspension windows and the mutex holds of the discarded code (holds: released, poisoned). */             \
       hzstd_suspension_windows_restore(__hz_ctx, __hz_frame_##id->saved_suspension_window_depth);                     \
       hzstd_held_locks_restore(__hz_ctx, __hz_frame_##id->saved_held_lock_count);                                      \
